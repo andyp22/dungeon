@@ -24,14 +24,22 @@ interface FoundryChatMessage {
   content: string;
   /** User ids. */
   whisper: string[];
+  /** `base`, or a sub-type of the system: dnd5e has `request`, `rest` and `turn`. */
+  type: string;
+  /** `CONST.CHAT_MESSAGE_STYLES`: 0 other, 1 out of character, 2 in character, 3 emote. */
+  style: number;
+  rolls: object[];
+  sound: string | null;
 }
 
 declare const ChatMessage: {
   implementation: {
     /** Gives undefined if a hook cancels the creation. */
-    create(data: { content: string; speaker: { alias: string } }): Promise<FoundryChatMessage | undefined>;
+    create(data: { content: string; speaker: { alias: string }; whisper: string[] }): Promise<FoundryChatMessage | undefined>;
   };
 };
+
+declare const CONFIG: { sounds: { notification: string } };
 
 declare const game: {
   version: string;

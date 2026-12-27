@@ -7,9 +7,15 @@ import { type ChatEvent, MODULE_ID } from '@dungeon/shared';
 import type { Browser, Page } from 'playwright';
 import { afterAll, beforeAll, describe, expect, it, vi } from 'vitest';
 import { installModule } from '../module/build/install.ts';
-import { type Bridge, startBridge } from '../service/src/bridge/server';
+import { type Bridge, type ModuleClient, startBridge } from '../service/src/bridge/server';
+import { gameStore } from '../service/src/db/store';
+import { migrateDatabase } from '../service/src/db/migrate';
+import { createDungeonMaster } from '../service/src/dm/dungeon-master';
+import { createProvider } from '../service/src/dm/providers';
+import { CANNED } from '../service/src/dm/providers/fake';
 import { runKeeper } from '../service/src/keeper/keeper';
 import { createSignIn } from '../service/src/keeper/sign-in';
+import { openEmptyTestDatabase } from '../service/test/database';
 import { FOUNDRY_URL, WORLD, assertFoundryClosed, createWorld, dataPath, killFoundry, removeWorld, startFoundry } from './foundry';
 
 const TOKEN = randomBytes(32).toString('hex');
@@ -28,7 +34,28 @@ const loggedCount = (text: string) => log.mock.calls.filter(([line]) => line.inc
 let browser: Browser;
 let player: Page;
 let bridge: Bridge | null = null;
+let database: Awaited<ReturnType<typeof openEmptyTestDatabase>> | null = null;
+let dm: ReturnType<typeof createDungeonMaster> | null = null;
+let connected: ModuleClient | null = null;
 let stopKeeper = async () => {};
+
+/** Has the fake DM answer chat from now on, as GM_PROVIDER=fake does. */
+function startDm() {
+  if (!database || !connected) throw new Error('not ready');
+  const { db } = database;
+  dm = createDungeonMaster({
+    storeFor: (game) => gameStore(db, game),
+    provider: createProvider({ provider: 'fake', model: 'none', apiKey: undefined }),
+    model: 'none',
+    execute: (command, game) => (bridge ? bridge.execute(command, game) : Promise.reject(new Error('no bridge'))),
+    log,
+  });
+  dm.wake(connected);
+}
+async function stopDm() {
+  await dm?.stop();
+  dm = null;
+}
 
 const signIn = (who: { user: string; password: string } = DM) =>
   createSignIn({
@@ -42,9 +69,13 @@ async function openBridge() {
     host: '127.0.0.1',
     port: BRIDGE_PORT,
     token: TOKEN,
-    onChat: (event) => {
+    onChat: async (event, game) => {
+      if (dm) await dm.receive(event, game);
       chats.push(event);
-      return Promise.resolve();
+    },
+    onConnect: (game) => {
+      connected = game;
+      dm?.wake(game);
     },
     log,
   });
@@ -64,8 +95,8 @@ function startKeeper() {
 const healthy = (since = Date.now()) =>
   vi.waitFor(() => expect(bridge?.lastHealthyAt()).toBeGreaterThan(since), { timeout: HEALTHY_WITHIN_MS, interval: 200 });
 const post = (id: string, text: string) => {
-  if (!bridge) throw new Error('no bridge');
-  return bridge.execute({ id, name: 'post_chat', args: { text } });
+  if (!bridge || !connected) throw new Error('no bridge');
+  return bridge.execute({ id, name: 'post_chat', args: { text } }, connected);
 };
 
 /** Signs a person in, in a browser of their own. */
@@ -108,13 +139,17 @@ beforeAll(async () => {
   assertFoundryClosed();
   installModule(fileURLToPath(new URL(`../module/dist/${MODULE_ID}`, import.meta.url)), dataPath);
   createWorld();
+  database = await openEmptyTestDatabase();
+  await migrateDatabase(database.db);
   process.env.PLAYWRIGHT_BROWSERS_PATH = '0';
   const { chromium } = await import('playwright');
   browser = await chromium.launch({ channel: 'chromium' });
 });
 afterAll(async () => {
+  await stopDm();
   await stopKeeper();
   await closeBridge();
+  await database?.close();
   await browser?.close();
   await killFoundry();
   removeWorld();
@@ -227,6 +262,56 @@ describe('playing', () => {
     expect(found.storage + found.world).not.toContain(TOKEN);
     expect(found.world).not.toContain('"once"');
     expect(found.databases.filter(({ name }) => name?.startsWith(MODULE_ID))).toEqual([]);
+  });
+});
+
+describe('the fake DM', () => {
+  /** Its replies as the player's client has them: the names of those they are whispered to. */
+  const replies = () =>
+    player.evaluate((canned) => {
+      const { users } = game as unknown as { users: Map<string, { name: string }> };
+      return [...game.messages].filter(({ content }) => content === canned).map(({ whisper }) => whisper.map((id) => users.get(id)?.name));
+    }, CANNED);
+  const answers = (expected: unknown[]) => vi.waitFor(async () => expect(await replies()).toEqual(expected), { timeout: 30_000, interval: 200 });
+
+  it('answers what the player types, in public', async () => {
+    startDm();
+    await type('What do I see?');
+    await answers([[]]);
+    await player.locator('#chat .message-content', { hasText: CANNED }).first().waitFor();
+  });
+
+  it('answers a whisper with a whisper to its author', async () => {
+    await type(`/w [${DM.user}] Is it cursed?`);
+    await answers([[], [PLAYER.user]]);
+  });
+
+  it('answers what was typed while it was away', async () => {
+    await stopDm();
+    await closeBridge();
+    await type('Are you still there?');
+    startDm();
+    await openBridge();
+    await answers([[], [PLAYER.user], []]);
+  });
+
+  it('leaves rolls and dnd5e cards alone', async () => {
+    const seen = chats.length;
+    await type('/roll 1d20');
+    await type('/gmroll 1d20');
+    await player.evaluate(async () => {
+      const { ChatMessage: Chat } = globalThis as unknown as {
+        ChatMessage: { create: (data: object) => Promise<unknown>; getWhisperRecipients: (name: string) => { id: string }[] };
+      };
+      // As dnd5e posts a card: no style, no flag, and in private roll mode whispered to the Game Masters.
+      await Chat.create({ content: '<div class="dnd5e2 chat-card">A card</div>' });
+      await Chat.create({ content: '<div class="dnd5e2 chat-card">A card</div>', whisper: Chat.getWhisperRecipients('GM').map(({ id }) => id) });
+    });
+    // Typed last, so that when it has arrived the others would have too.
+    await type('And now?');
+    await answers([[], [PLAYER.user], [], []]);
+    expect(chats.slice(seen).map(({ content }) => content)).toEqual(['And now?']);
+    await stopDm();
   });
 });
 

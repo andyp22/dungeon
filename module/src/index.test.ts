@@ -1,3 +1,4 @@
+import { PROTOCOL_VERSION } from '@dungeon/shared';
 import { IDBFactory } from 'fake-indexeddb';
 import { afterEach, beforeEach, expect, it, vi } from 'vitest';
 
@@ -32,6 +33,7 @@ function stubFoundry({ isGM = true, bridge = { url: 'ws://127.0.0.1:3100', token
     WebSocket: FakeWebSocket,
     indexedDB: new IDBFactory(),
     location: { reload },
+    CONFIG: { sounds: { notification: 'sounds/notify.wav' } },
     ChatMessage: { implementation: { create } },
     game: {
       version: '13.351',
@@ -100,7 +102,7 @@ it('connects the DM, relays chat and posts as the DM', async () => {
     }),
   ]);
 
-  socket.emit('message', { data: JSON.stringify({ type: 'welcome', protocol: 2 }) });
+  socket.emit('message', { data: JSON.stringify({ type: 'welcome', protocol: PROTOCOL_VERSION }) });
   messages.push({
     id: 'message000000001',
     author: { id: 'player0000000001', name: 'Ann', isGM: false },
@@ -108,6 +110,10 @@ it('connects the DM, relays chat and posts as the DM', async () => {
     speaker: { actor: 'actor00000000001' },
     content: 'I open the door',
     whisper: [DM],
+    type: 'base',
+    style: 0,
+    rolls: [],
+    sound: 'sounds/notify.wav',
   });
   hooks.get('createChatMessage')?.();
   expect(parsed(socket.sent)[1]).toEqual({
@@ -123,12 +129,18 @@ it('connects the DM, relays chat and posts as the DM', async () => {
     socket.emit('message', { data: JSON.stringify({ type: 'command', id, name: 'post_chat', args: { text: '<Hi>' } }) });
   post('c1');
   await vi.waitFor(() => expect(parsed(socket.sent)[2]).toMatchObject({ ok: true, data: { messageId: 'posted0000000001' } }));
-  expect(create).toHaveBeenCalledWith({ content: '&lt;Hi&gt;', speaker: { alias: 'Dungeon Master' } });
+  expect(create).toHaveBeenCalledWith({ content: '&lt;Hi&gt;', speaker: { alias: 'Dungeon Master' }, whisper: [] });
+
+  socket.emit('message', {
+    data: JSON.stringify({ type: 'command', id: 'private', name: 'post_chat', args: { text: 'Psst', to: ['player0000000001'] } }),
+  });
+  await vi.waitFor(() => expect(create).toHaveBeenLastCalledWith(expect.objectContaining({ whisper: ['player0000000001'] })));
+  await vi.waitFor(() => expect(parsed(socket.sent)).toHaveLength(4));
 
   // Another module may cancel the creation; Foundry then gives nothing.
   create.mockResolvedValueOnce(undefined);
   post('c2');
-  await vi.waitFor(() => expect(parsed(socket.sent)[3]).toMatchObject({ ok: false, error: { code: 'failed' } }));
+  await vi.waitFor(() => expect(parsed(socket.sent)[4]).toMatchObject({ ok: false, error: { code: 'failed' } }));
 });
 
 it('loads the page again when Foundry reconnects, even while the game is still loading', async () => {

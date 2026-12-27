@@ -42,6 +42,8 @@ export interface BridgeOptions {
    * after a rejected one do not wait for it.
    */
   onChat: (event: ChatEvent, client: ModuleClient) => Promise<void>;
+  /** Called each time a module has been let in. */
+  onConnect: (client: ModuleClient) => void;
   log: (message: string) => void;
   timing?: typeof TIMING;
 }
@@ -54,10 +56,11 @@ export interface Bridge {
   /** Why the module cannot connect until the user does something, or null. */
   blocked: () => string | null;
   /**
-   * Has the module run a command, waiting for it to connect if need be. Rejects when no answer comes
+   * Has the module of the given game run a command, waiting for it to connect if need be. Another
+   * world can be connected meanwhile, and never sees it. Rejects when no answer comes
    * in time; whether it was applied is then unknown, and trying again with the same id is safe.
    */
-  execute: (command: Command) => Promise<CommandResult>;
+  execute: (command: Command, game: ModuleClient) => Promise<CommandResult>;
   close: () => Promise<void>;
 }
 
@@ -65,17 +68,21 @@ const digest = (text: string) => createHash('sha256').update(text).digest();
 const sameToken = (a: string, b: string) => timingSafeEqual(digest(a), digest(b));
 
 /** The WebSocket server the module connects to. Has one authenticated client at a time. */
-export async function startBridge({ host, port, token, onChat, log, timing = TIMING }: BridgeOptions): Promise<Bridge> {
-  let active: WebSocket | null = null;
+export async function startBridge({ host, port, token, onChat, onConnect, log, timing = TIMING }: BridgeOptions): Promise<Bridge> {
+  let active: { socket: WebSocket; client: ModuleClient } | null = null;
   let healthyAt = 0;
   let blocked: string | null = null;
   const pending = new Map<
     string,
-    { command: Command; result: Promise<CommandResult>; settle: (result: CommandResult | Error) => void }
+    { command: Command; game: ModuleClient; result: Promise<CommandResult>; settle: (result: CommandResult | Error) => void }
   >();
 
   const send = (socket: WebSocket, message: ServiceMessage) => socket.send(JSON.stringify(message));
-  const sendCommand = (socket: WebSocket, command: Command) => send(socket, { type: 'command', ...command });
+  /** Sends a command if its game is the one connected. */
+  const sendCommand = (command: Command, game: ModuleClient) => {
+    if (active?.client.worldId !== game.worldId || active.client.userId !== game.userId) return;
+    send(active.socket, { type: 'command', ...command });
+  };
 
   /** Pings until the connection closes, and closes it when an answer takes too long. */
   function heartbeat(socket: WebSocket) {
@@ -122,11 +129,12 @@ export async function startBridge({ host, port, token, onChat, log, timing = TIM
   }
 
   function welcome(socket: WebSocket, client: ModuleClient) {
-    active?.close(CLOSE_REPLACED);
-    active = socket;
+    active?.socket.close(CLOSE_REPLACED);
+    active = { socket, client };
     send(socket, { type: 'welcome', protocol: PROTOCOL_VERSION });
     const pong = heartbeat(socket);
-    for (const { command } of pending.values()) sendCommand(socket, command);
+    for (const { command, game } of pending.values()) sendCommand(command, game);
+    onConnect(client);
 
     socket.on('message', (data: Buffer) => {
       const parsed = parseModuleMessage(data.toString());
@@ -151,7 +159,7 @@ export async function startBridge({ host, port, token, onChat, log, timing = TIM
     socket.on('error', (error) => log(`Connection error: ${error.message}`));
     socket.on('close', () => {
       clearTimeout(tooLate);
-      if (socket !== active) return;
+      if (socket !== active?.socket) return;
       active = null;
       log('The module disconnected');
     });
@@ -191,7 +199,7 @@ export async function startBridge({ host, port, token, onChat, log, timing = TIM
     port: actualPort,
     lastHealthyAt: () => healthyAt,
     blocked: () => blocked,
-    execute(command) {
+    execute(command, game) {
       const running = pending.get(command.id);
       if (running) return running.result;
       const { promise, resolve, reject } = Promise.withResolvers<CommandResult>();
@@ -205,8 +213,8 @@ export async function startBridge({ host, port, token, onChat, log, timing = TIM
         () => settle(new Error(`No answer to command ${command.id} (${command.name}) in time`)),
         timing.commandMs,
       );
-      pending.set(command.id, { command, result: promise, settle });
-      if (active) sendCommand(active, command);
+      pending.set(command.id, { command, game, result: promise, settle });
+      sendCommand(command, game);
       return promise;
     },
     close() {

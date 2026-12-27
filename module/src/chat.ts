@@ -1,4 +1,4 @@
-import { type ChatEvent, LIMITS } from '@dungeon/shared';
+import { type ChatEvent, LIMITS, clip } from '@dungeon/shared';
 
 /** What the bridge needs of a chat message. Read from Foundry in `foundry.ts`. */
 export interface ChatLogEntry {
@@ -11,11 +11,23 @@ export interface ChatLogEntry {
   content: string;
   /** User ids. Empty for a public message. */
   whisper: string[];
+  /** See `isTyped`. */
+  typed: boolean;
 }
 
-/** Cuts text to at most `max` characters, never through the middle of one. */
-export const clip = (text: string, max: number) =>
-  text.length > max ? `${text.slice(0, max - 1).toWellFormed()}…` : text;
+/**
+ * Whether a person typed a message, as opposed to a roll or a card that Foundry or dnd5e made.
+ * Foundry 13.351 marks what is typed in the chat box (`ChatLog#processMessage`) with the style OOC,
+ * IC or EMOTE, but a whisper only with the notification sound. Nothing else in it or in dnd5e 5.2.5
+ * uses either. Item cards and death save results carry no mark at all, so this cannot look for those.
+ */
+export function isTyped(
+  message: { type: string; style: number; whisper: string[]; rolls: number; sound: string | null },
+  notificationSound: string,
+): boolean {
+  if (message.type !== 'base' || message.rolls > 0) return false;
+  return message.style !== 0 || (message.whisper.length > 0 && message.sound === notificationSound);
+}
 
 /**
  * The event for a message the DM should answer, or null. Every client receives every whisper, so
@@ -24,7 +36,7 @@ export const clip = (text: string, max: number) =>
  */
 export function toChatEvent(entry: ChatLogEntry, dmUserId: string): ChatEvent | null {
   const { author, whisper } = entry;
-  if (!author || author.id === dmUserId) return null;
+  if (!entry.typed || !author || author.id === dmUserId) return null;
   if (whisper.length > 0 && !whisper.includes(dmUserId)) return null;
   return {
     type: 'chat',

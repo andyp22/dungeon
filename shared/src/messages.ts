@@ -4,7 +4,7 @@ import { describeIssues } from './issues';
 import { LIMITS } from './limits';
 
 /** Raise this when a change to these messages or to a command would break the other side. */
-export const PROTOCOL_VERSION = 2;
+export const PROTOCOL_VERSION = 3;
 
 /** The WebSocket close code when a newer DM client takes over. The older one must not come back. */
 export const CLOSE_REPLACED = 4001;
@@ -68,6 +68,8 @@ const authorSchema = z.strictObject({ userId: foundryIdSchema, name: z.string().
 const claimedActorSchema = z.strictObject({ id: foundryIdSchema, ownedByAuthor: z.boolean() });
 
 /**
+ * Something a person typed. Dice rolls and the cards Foundry and dnd5e make are not sent.
+ *
  * Sent again on every connection until the service answers `chat-received`, so the service may get
  * one twice. `messageId` is Foundry's id for the chat message, so a repeat can be recognised.
  */

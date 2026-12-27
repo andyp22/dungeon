@@ -5,6 +5,7 @@ import { type Bridge, startBridge } from './server';
 
 const TOKEN = '0123456789abcdef0123456789abcdef';
 const DM = 'dmUser0000000001';
+const GAME = { worldId: 'my-world', userId: DM };
 const hello = {
   type: 'hello' as const,
   protocol: PROTOCOL_VERSION,
@@ -25,6 +26,7 @@ const command = { id: 'c1', name: 'post_chat' as const, args: { text: 'Hello' } 
 const applied = { type: 'command-result' as const, id: 'c1', ok: true as const, data: { messageId: 'posted0000000001' } };
 
 const onChat = vi.fn<(event: unknown, client: unknown) => Promise<void>>();
+const onConnect = vi.fn();
 const log = vi.fn();
 let bridge: Bridge;
 let clients: WebSocket[] = [];
@@ -74,6 +76,7 @@ beforeEach(async () => {
     port: 0,
     token: TOKEN,
     onChat,
+    onConnect,
     log,
     timing: { helloMs: 100, pingMs: 20, pongMs: 100, commandMs: 400, chatRetryMs: 10 },
   });
@@ -131,10 +134,17 @@ describe('the one module client', () => {
     const old = await module();
     const newer = await module();
     expect(await old.closed()).toBe(CLOSE_REPLACED);
-    const result = bridge.execute(command);
+    const result = bridge.execute(command, GAME);
     await newer.got('command');
     newer.send(applied);
     expect(await result).toEqual(applied);
+  });
+
+  it('is announced with its world and user, and a stranger is not', async () => {
+    await (await connect({ ...hello, token: 'wrong' })).closed();
+    expect(onConnect).not.toHaveBeenCalled();
+    await module();
+    expect(onConnect).toHaveBeenCalledExactlyOnceWith(GAME);
   });
 
   it('is not replaced by a stranger', async () => {
@@ -214,7 +224,7 @@ describe('chat', () => {
 
 describe('a command', () => {
   it('waits for the module to connect', async () => {
-    const result = bridge.execute(command);
+    const result = bridge.execute(command, GAME);
     const client = await module();
     expect(await client.got('command')).toEqual([{ type: 'command', ...command }]);
     client.send(applied);
@@ -223,7 +233,7 @@ describe('a command', () => {
 
   it('is sent again with the same id when the connection drops before the answer', async () => {
     const first = await module();
-    const result = bridge.execute(command);
+    const result = bridge.execute(command, GAME);
     await first.got('command');
     first.drop();
     const second = await module();
@@ -232,9 +242,30 @@ describe('a command', () => {
     expect(await result).toEqual(applied);
   });
 
+  it.each([
+    ['world', { ...hello, worldId: 'other-world' }],
+    ['user', { ...hello, userId: 'dmUser0000000002' }],
+  ])('is never sent to another %s', async (_case, other) => {
+    const stranger = await connect(other);
+    await stranger.got('welcome');
+    const result = bridge.execute(command, GAME);
+    const back = await module();
+    await back.got('command');
+    back.send(applied);
+    expect(await result).toEqual(applied);
+    expect(stranger.received).toHaveLength(1);
+
+    void bridge.execute({ ...command, id: 'c2' }, GAME).catch(() => {});
+    await back.got('command', 2);
+    const again = await connect(other);
+    await again.got('welcome');
+    await new Promise((resolve) => setTimeout(resolve, 50));
+    expect(again.received).toHaveLength(1);
+  });
+
   it('is not sent again once answered', async () => {
     const first = await module();
-    const result = bridge.execute(command);
+    const result = bridge.execute(command, GAME);
     await first.got('command');
     first.send(applied);
     await result;
@@ -244,17 +275,17 @@ describe('a command', () => {
 
   it('gives a failure as a result', async () => {
     const client = await module();
-    const result = bridge.execute(command);
+    const result = bridge.execute(command, GAME);
     const failed = { type: 'command-result', id: 'c1', ok: false, error: { code: 'failed', message: 'no' } };
     client.send(failed);
     expect(await result).toEqual(failed);
   });
 
   it('rejects when no answer comes in time, and can then be tried again', async () => {
-    await expect(bridge.execute(command)).rejects.toThrow(/c1/);
+    await expect(bridge.execute(command, GAME)).rejects.toThrow(/c1/);
     const client = await module();
     expect(client.received).toHaveLength(1);
-    const again = bridge.execute(command);
+    const again = bridge.execute(command, GAME);
     await client.got('command');
     client.send(applied);
     expect(await again).toEqual(applied);
@@ -262,14 +293,14 @@ describe('a command', () => {
 
   it('asked for twice at once gives both callers the one answer', async () => {
     const client = await module();
-    const both = Promise.all([bridge.execute(command), bridge.execute(command)]);
+    const both = Promise.all([bridge.execute(command, GAME), bridge.execute(command, GAME)]);
     await client.got('command');
     client.send(applied);
     expect(await both).toEqual([applied, applied]);
   });
 
   it('rejects when the bridge closes', async () => {
-    const result = expect(bridge.execute(command)).rejects.toThrow(/closed/);
+    const result = expect(bridge.execute(command, GAME)).rejects.toThrow(/closed/);
     await bridge.close();
     await result;
   });
@@ -280,6 +311,6 @@ it('listens on the given host only', () => {
 });
 
 it('fails to start when the port is taken', async () => {
-  const again = startBridge({ host: '127.0.0.1', port: bridge.port, token: TOKEN, onChat, log });
+  const again = startBridge({ host: '127.0.0.1', port: bridge.port, token: TOKEN, onChat, onConnect, log });
   await expect(again).rejects.toThrow(/EADDRINUSE/);
 });

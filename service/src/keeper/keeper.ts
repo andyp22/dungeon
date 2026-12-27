@@ -1,3 +1,5 @@
+import { sleep } from '../abort';
+
 /** Without a healthy heartbeat for this long, the DM signs in again. */
 export const SILENCE_MS = 45_000;
 const FIRST_RETRY_MS = 1_000;
@@ -20,19 +22,6 @@ export interface KeeperOptions {
   log: (message: string) => void;
   signal: AbortSignal;
 }
-
-/** Waits, or returns early when told to stop. */
-const sleep = (ms: number, signal: AbortSignal) =>
-  new Promise<void>((resolve) => {
-    const done = () => {
-      clearTimeout(timer);
-      signal.removeEventListener('abort', done);
-      resolve();
-    };
-    const timer = setTimeout(done, ms);
-    signal.addEventListener('abort', done);
-    if (signal.aborted) done();
-  });
 
 /**
  * Keeps the DM signed in until the signal aborts, or until only the user can help. The heartbeat decides: after a server crash the

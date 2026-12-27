@@ -45,6 +45,7 @@ const typed = (id: string): ChatLogEntry => ({
   actorOwnedByAuthor: false,
   content: id,
   whisper: [],
+  typed: true,
 });
 
 let foundry: ReturnType<typeof fakeFoundry>;

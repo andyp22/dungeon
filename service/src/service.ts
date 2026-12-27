@@ -1,20 +1,38 @@
-import type { ChatEvent } from '@dungeon/shared';
-import { type ModuleClient, startBridge } from './bridge/server';
+import { type Bridge, startBridge } from './bridge/server';
 import type { Config } from './config';
+import { openDatabase } from './db/open';
+import { gameStore } from './db/store';
+import { createDungeonMaster } from './dm/dungeon-master';
+import { createProvider } from './dm/providers';
 import { runKeeper } from './keeper/keeper';
 import { createSignIn } from './keeper/sign-in';
 
 export interface ServiceOptions {
   /** Where the DM's browser keeps its profile. */
   profileDir: string;
-  onChat: (event: ChatEvent, client: ModuleClient) => Promise<void>;
   log: (message: string) => void;
 }
 
-/** Starts the bridge and keeps the DM signed in to Foundry. */
-export async function startService({ foundry, bridge: settings }: Config, { profileDir, onChat, log }: ServiceOptions) {
-  const bridge = await startBridge({ ...settings, onChat, log });
-  log(`Listening on ${bridge.address}:${bridge.port}`);
+/** Opens the database, starts the bridge, answers chat and keeps the DM signed in to Foundry. */
+export async function startService({ databaseUrl, gm, foundry, bridge: settings }: Config, { profileDir, log }: ServiceOptions) {
+  const { db, close } = await openDatabase(databaseUrl);
+  const provider = createProvider(gm);
+  const dm = createDungeonMaster({
+    storeFor: (game) => gameStore(db, game),
+    provider,
+    model: gm.model,
+    execute: (command, game) => bridge.execute(command, game),
+    log,
+  });
+  let bridge: Bridge;
+  try {
+    bridge = await startBridge({ ...settings, onChat: dm.receive, onConnect: dm.wake, log });
+  } catch (error) {
+    await close();
+    throw error;
+  }
+  log(`Listening on ${bridge.address}:${bridge.port}. The DM is ${provider.name === 'fake' ? 'a fake, not Claude' : `${gm.model} through ${provider.name}`}`);
+
   const stop = new AbortController();
   const keeper = runKeeper({
     signIn: createSignIn({
@@ -27,13 +45,17 @@ export async function startService({ foundry, bridge: settings }: Config, { prof
     log,
     signal: stop.signal,
   });
-  const stopped = keeper.then(() => bridge.close());
+  // The database last: whatever is called off still says how far it got.
+  const stopped = keeper
+    .then(() => dm.stop())
+    .then(() => bridge.close())
+    .then(close);
   return {
-    bridge,
     /** Resolves once everything is closed: after `stop`, or when only the user can help. */
     stopped,
     stop: () => {
       stop.abort();
+      void dm.stop();
       return stopped;
     },
   };

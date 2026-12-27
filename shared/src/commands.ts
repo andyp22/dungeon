@@ -12,9 +12,16 @@ import { LIMITS } from './limits';
  * (docs/spikes/phase-0.md), so no command may carry unrevealed content.
  */
 export const commands = {
-  /** Posts a public chat message as the DM. `text` is plain text: the module escapes it. */
+  /**
+   * Posts a chat message as the DM. `text` is plain text: the module escapes it. `to` makes it a
+   * whisper to those user ids. It is left out for a public message and never empty, as Foundry
+   * shows a message without recipients to everyone.
+   */
   post_chat: {
-    args: z.strictObject({ text: z.string().min(1).max(LIMITS.content) }),
+    args: z.strictObject({
+      text: z.string().min(1).max(LIMITS.content),
+      to: z.array(foundryIdSchema).min(1).max(LIMITS.whisperTo).optional(),
+    }),
     data: z.strictObject({ messageId: foundryIdSchema }),
   },
 } satisfies Record<string, { args: z.ZodType; data: z.ZodType }>;

@@ -1,11 +1,11 @@
 import { loadDatabaseUrl } from '../config';
-import { connect } from './client';
-import { migrateDatabase } from './migrate';
+import { openDatabase } from './open';
 
-const { db, close } = connect(loadDatabaseUrl(process.env));
 try {
-  await migrateDatabase(db);
-  console.log('Migrations are up to date.');
-} finally {
+  const { close } = await openDatabase(loadDatabaseUrl(process.env));
   await close();
+  console.log('Migrations are up to date.');
+} catch (error) {
+  console.error(error instanceof Error ? error.message : error);
+  process.exitCode = 1;
 }

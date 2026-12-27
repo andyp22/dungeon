@@ -1,6 +1,6 @@
 import { LIMITS, MAX_PAYLOAD_BYTES, parseModuleMessage } from '@dungeon/shared';
 import { describe, expect, it } from 'vitest';
-import { type ChatLogEntry, toChatEvent, toChatHtml } from './chat';
+import { type ChatLogEntry, isTyped, toChatEvent, toChatHtml } from './chat';
 
 const DM = 'dmUser0000000001';
 const PLAYER = 'player0000000001';
@@ -12,6 +12,7 @@ const entry = (changes: Partial<ChatLogEntry> = {}): ChatLogEntry => ({
   actorOwnedByAuthor: true,
   content: '<p>I open the door</p>',
   whisper: [],
+  typed: true,
   ...changes,
 });
 
@@ -48,6 +49,7 @@ describe('toChatEvent', () => {
     ['a whisper the DM is not part of', { whisper: ['player0000000002'] }],
     ["the DM's own message", { author: { id: DM, name: 'Dungeon Master', isGM: true } }],
     ['a message whose author was deleted', { author: null }],
+    ['what a person did not type', { typed: false }],
   ])('leaves out %s', (_case, changes) => {
     expect(toChatEvent(entry(changes), DM)).toBeNull();
   });
@@ -77,6 +79,27 @@ describe('toChatEvent', () => {
     const { whisperTo } = received({ whisper: [...others, DM] });
     expect(whisperTo).toHaveLength(LIMITS.whisperTo);
     expect(whisperTo).toContain(DM);
+  });
+});
+
+// What Foundry 13.351 and dnd5e 5.2.5 create, read from their source.
+describe('isTyped', () => {
+  const NOTIFICATION = 'sounds/notify.wav';
+  const message = { type: 'base', style: 0, whisper: [] as string[], rolls: 0, sound: null as string | null };
+  it.each([
+    ['out of character', { style: 1 }, true],
+    ['in character', { style: 2 }, true],
+    ['an emote', { style: 3 }, true],
+    ['a typed whisper', { whisper: [DM], sound: NOTIFICATION }, true],
+    ['a roll', { rolls: 1, sound: 'sounds/dice.wav' }, false],
+    ['a private roll', { rolls: 1, whisper: [DM], sound: 'sounds/dice.wav' }, false],
+    ['speech with a roll attached', { style: 2, rolls: 1 }, false],
+    ['a dnd5e item card or death save result', {}, false],
+    ['the same in private roll mode', { whisper: [DM] }, false],
+    ['a dnd5e rest, turn or roll request', { type: 'rest' }, false],
+    ['the notification sound on a public card', { sound: NOTIFICATION }, false],
+  ])('%s: %o is %s', (_case, changes, typed) => {
+    expect(isTyped({ ...message, ...changes }, NOTIFICATION)).toBe(typed);
   });
 });
 
