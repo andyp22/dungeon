@@ -1,0 +1,12 @@
+{
+  "name": "@dungeon/module",
+  "version": "0.1.0",
+  "private": true,
+  "type": "module",
+  "scripts": {
+    "build": "vite build --config build/vite.config.ts"
+  },
+  "dependencies": {
+    "@dungeon/shared": "^0.1.0"
+  }
+}

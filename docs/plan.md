@@ -22,6 +22,7 @@ keeper     in service/: a headless browser (Playwright) logged in as the DM user
 
 - **Two Foundry users.** The DM is a GM-role user that only the headless browser uses. You play as a Player-role user. Without this you would see the DM's secrets.
 - **Why the headless browser:** modules run inside a logged-in client and Foundry has no official server API.
+- **The keeper keeps the canvas on** (with it off, deletes apply and then throw) and logs in again when the module's heartbeat stops (after a server crash the browser does not recover by itself).
 - Only the DM's client connects to the service (WebSocket on 127.0.0.1, shared token). Your browser never talks to it.
 - **Chat is the interface.** You type in Foundry chat; a whisper to the DM is the private note. The DM narrates as chat messages.
 - **Your rolls:** the DM posts a roll request card, you click it, the result returns to the waiting turn.
@@ -29,7 +30,8 @@ keeper     in service/: a headless browser (Playwright) logged in as the DM user
 ### Who holds what
 - **Foundry:** actors, HP, items, spells, conditions, initiative, tokens, scenes, revealed journals.
 - **Postgres:** event log, turns, summaries, GM notes, NPC agendas, companion secrets, unrevealed plot.
-- **Secrecy limit:** Foundry sends much of the world data to every client, hiding it only on screen. So secrets stay in Postgres until revealed. Monster sheets and placed hidden tokens could be read by a player using browser developer tools; accept that for friends.
+- **Secrecy limit:** Foundry sends world data to every client and hides it only on screen: journals, GM whispers, blind rolls, hidden tokens, other scenes, world settings and private compendiums can all be read with browser developer tools ([phase 0](spikes/phase-0.md)). So nothing unrevealed is created in Foundry. Monsters, scenes and maps are created when about to be used, and what is in them is then readable; accept that for friends.
+- **Hidden DM rolls** are plain `Roll`s from the formula. `dnd5e` attack and damage rolls update the weapon, which players receive, even when no chat message is posted.
 
 ### DM tools (first set)
 `read_scene`, `search_compendium`, `request_roll`, `roll_npc`, `use_item`, `apply_damage`, `set_condition`, `move_token`, `start_combat`, `next_turn`, `activate_scene`, `spawn_tokens`, `reveal_journal`, `grant_reward`, `add_gm_note`, `update_npc`. No arbitrary script execution.
@@ -80,7 +82,7 @@ Same as Paranoia: one provider interface with Agent SDK (local, your sign-in), M
 | Sound catalogue | `src/content/sounds.ts` |
 
 ## Phases (one branch and pull request each: build, verifier, fixes)
-0. **Spikes, before any design is trusted.** Record Foundry and `dnd5e` versions (current `dnd5e` 6.x needs Foundry 14) and set 2014 rules. Prove: the headless DM login stays connected (disabling its canvas saves memory but has a reported bug with deleting tokens); a module reaches the local service; rolls and damage can be driven from code; what a Player client can actually read. Report before going on.
+0. **Spikes, before any design is trusted.** *Done: Foundry 13.351 and `dnd5e` 5.2.5, [findings](spikes/phase-0.md).* Record Foundry and `dnd5e` versions (current `dnd5e` 6.x needs Foundry 14) and set 2014 rules. Prove: the headless DM login stays connected (disabling its canvas saves memory but has a reported bug with deleting tokens); a module reaches the local service; rolls and damage can be driven from code; what a Player client can actually read. Report before going on.
 1. Scaffold, test tooling, Docker, shared protocol.
 2. Module bridge and keeper, with reconnect.
 3. Database, turn loop, providers: talk to the DM in chat.
@@ -88,8 +90,8 @@ Same as Paranoia: one provider interface with Agent SDK (local, your sign-in), M
 5. Scenes, combat, AI companions.
 6. Generated campaigns: session zero, plot and encounter planning, map library.
 6a. Map generator: layout, drawing, walls, `create_map`. Starts with one dungeon style, approved from samples before more are added.
-7. Run an installed Foundry adventure module (read its journals and scenes).
-8. Import adventure PDFs into journals, actors and encounters.
+7. Run an installed Foundry adventure module (read its journals and scenes). Its content cannot be hidden from a player who looks.
+8. Import adventure PDFs into Postgres; journals, actors and encounters are created in Foundry at reveal.
 8a. Art and audio: style guide, `/prepare-session`, asset library, picture and sound tools. Needs only phase 4, so it can be moved earlier.
 9. Later, on request: multiplayer, then hosting for friends (API key; Anthropic does not allow serving others on your subscription).
 
