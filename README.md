@@ -15,11 +15,11 @@ Claude runs a D&D 5e (2014 rules) game inside FoundryVTT. Nothing is built yet: 
        git add -A
        git commit -m "Add starter kit"
 
-2. Connect the art and audio servers:
+2. Open this folder in Claude Code and say: **Do phase 0 of docs/plan.md**
 
-       claude mcp add --transport http openart https://mcp.openart.ai/mcp
-       claude mcp add --transport http sfx-engine https://api.sfxengine.com/mcp
+The OpenArt and SFX Engine MCP servers are only needed for art and audio. They are already added and kept disabled: enable them through `/mcp` when that work starts, and disable them again afterwards. If `/mcp` does not list them in this folder, add them:
 
-3. Open this folder in Claude Code, sign in to both through `/mcp`, and say: **Do phase 0 of docs/plan.md**
+    claude mcp add --transport http openart https://mcp.openart.ai/mcp
+    claude mcp add --transport http sfx-engine https://api.sfxengine.com/mcp
 
 The design is in [docs/plan.md](docs/plan.md).
