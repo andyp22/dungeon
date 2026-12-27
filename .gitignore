@@ -1,0 +1,29 @@
+# Books, adventures and anything derived from them: copyrighted, never commit
+reference/
+*.pdf
+
+# Imported content, book-derived art, play files. Anchored so source folders named data are kept.
+/data/
+/backups/
+
+# Foundry's own data and code, if ever placed here
+/foundry-data/
+/foundryvtt/
+
+# Secrets
+.env
+.env.*
+!.env.example
+.mcp.json
+
+# Dependencies, builds, caches
+node_modules/
+dist/
+.npm-cache/
+coverage/
+playwright-report/
+test-results/
+*.tsbuildinfo
+
+# Local Claude settings
+.claude/settings.local.json
