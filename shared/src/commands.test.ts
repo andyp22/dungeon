@@ -11,7 +11,15 @@ describe('parseCommand', () => {
     });
   });
 
+  it('takes the recipients of a whisper', () => {
+    const args = { text: 'Psst', to: ['player0000000001'] };
+    expect(parseCommand(envelope('post_chat', args))).toMatchObject({ ok: true, command: { args } });
+  });
+
   it.each([
+    // Foundry shows a message without recipients to everyone.
+    ['an empty list of recipients', 'post_chat', { text: 'Psst', to: [] }, 'to'],
+    ['a recipient that is not a user id', 'post_chat', { text: 'Psst', to: ['Ann'] }, 'to'],
     ['bad arguments', 'post_chat', { text: '' }, 'text'],
     ['missing arguments', 'post_chat', undefined, 'post_chat'],
     ['an unknown argument', 'post_chat', { text: 'Hello', whisper: true }, 'whisper'],

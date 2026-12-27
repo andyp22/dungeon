@@ -14,7 +14,7 @@ export function fakeFoundry() {
     log: [] as ChatLogEntry[],
     connected: () => fake.online,
     chatLog: () => fake.log,
-    postChat: vi.fn((text: string) => {
+    postChat: vi.fn((...[text]: Parameters<Foundry['postChat']>) => {
       fake.posted.push(text);
       return Promise.resolve(`posted${String(fake.posted.length).padStart(10, '0')}`);
     }),

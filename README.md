@@ -1,69 +1,199 @@
 # Claude Dungeon Master for FoundryVTT
 
-Claude runs a D&D 5e (2014 rules) game inside FoundryVTT. So far the service signs the DM in to Foundry and exchanges chat with the module. Nothing answers yet: that is the next phase.
+Claude runs a D&D 5e (2014 rules) game inside FoundryVTT. So far you can talk to the DM in Foundry chat, in public and in private. It cannot roll dice, read sheets or change anything in Foundry yet: that is the next phase.
+
+- [You need](#you-need)
+- [Set up](#set-up)
+- [Play](#play)
+- [Environment variables](#environment-variables)
+- [npm scripts](#npm-scripts)
+- [Other scripts](#other-scripts)
+- [Layout](#layout)
+- [Art and audio accounts](#art-and-audio-accounts)
+
+The design is in [docs/plan.md](docs/plan.md).
 
 ## You need
 
-- FoundryVTT (licensed, on this PC) with the `dnd5e` system
-- Node 22.22, 24.15 or 26 and later, Docker Desktop, Claude Code
-- OpenArt and SFX Engine accounts, for art and audio
+- FoundryVTT 13 (licensed, on this PC) with the `dnd5e` system 5.2.5
+- Node 22.22, 24.15 or 26 and later
+- Docker Desktop, for Postgres
+- Claude Code, signed in with a Claude subscription, or an Anthropic API key
+- OpenArt and SFX Engine accounts, only for art and audio
 
 ## Set up
+
+Run every command from the repository root.
+
+### 1. Install
 
     npm ci
     npm run browser:install
     npm run db:up
-    npm run db:migrate
 
-Before `db:migrate`, copy `.env.example` to `.env` and set `BRIDGE_TOKEN`, the secret the module and the service share, to the output of:
+Run `browser:install` again after every `npm ci`: the browser is kept in `node_modules`.
 
-    node -p "require('crypto').randomBytes(32).toString('hex')"
+### 2. Settings
 
-Postgres listens on 127.0.0.1:5434 only. The first start also creates `dungeon_test`, which the integration tests empty on every run. Run `browser:install` again after every `npm ci`: the browser is kept in `node_modules`.
+Copy `.env.example` to `.env`. `.env` holds secrets and is never committed. Fill in at least:
 
-### In Foundry
+- `BRIDGE_TOKEN`, to the output of `node -p "require('crypto').randomBytes(32).toString('hex')"`
+- `FOUNDRY_DM_USER` and `FOUNDRY_DM_PASSWORD`, the Foundry user you make in the next step
 
-1. In your world, create a user with the role Game Master for the DM, with a password, and a user with the role Player for yourself. Put the DM's name and password in `.env` as `FOUNDRY_DM_USER` and `FOUNDRY_DM_PASSWORD`. Never sign in as the DM yourself: you would see its secrets, and the service could not sign in.
+Then choose who plays the DM.
+
+**Your Claude subscription** (`GM_PROVIDER=agent-sdk`, the default). For playing on this PC only. It uses your Claude Code sign-in, and that way Claude Code also gives the model your account's email address. To keep the email out, give the DM its own token:
+
+1. Run `claude setup-token` in your terminal and approve it in the browser.
+2. Put the token it prints in `.env` as `CLAUDE_CODE_OAUTH_TOKEN`.
+3. In `.env`, set `CLAUDE_CONFIG_DIR` to the full path of `data/claude-config` in this repository. It can be empty or missing. It keeps the DM away from the account details of your normal sign-in.
+
+The token lasts a year. Then make a new one.
+
+**An API key** (`GM_PROVIDER=anthropic-api`). Set `ANTHROPIC_API_KEY`. Usage is billed to the key, apart from any subscription. No email is sent.
+
+### 3. In Foundry
+
+1. In your world, create a user with the role Game Master for the DM, with a password, and a user with the role Player for yourself. Never sign in as the DM yourself: you would see its secrets, and the service could not sign in.
 2. Install the module, giving your Foundry user data folder (the one with `Data` and `Config`):
 
        npm run module:install -- E:/Foundry/UserData
 
-   Or set `FOUNDRY_DATA_PATH` in `.env` and leave the folder out. Only `Data/modules/claude-dungeon-master` is written.
 3. Restart Foundry so that it finds the module, and launch the world.
 4. As a Game Master, enable "Claude Dungeon Master" under Game Settings, Manage Modules, and let the world reload.
 
-After an update, repeat step 2 and restart the service. If the module and the service do not match, the service says so and stops.
-
 ## Play
 
-With Foundry running and the world launched:
+### Start
 
-    npm start
+1. Start Docker Desktop, then run `npm run db:up`.
+2. Start Foundry and launch your world.
+3. Run `npm start` and leave it running.
+4. Join the world as your Player user and type in chat.
 
-The service signs in as the DM in a hidden browser and says what is wrong if it cannot: Foundry closed, no world launched, wrong password, module not enabled. It keeps trying, at least once a minute, so the order in which you start things does not matter. Stop it with Ctrl+C.
+The service signs in as the DM in a hidden browser and says what is wrong if it cannot: Foundry closed, no world launched, wrong password, module not enabled. It keeps trying, at least once a minute, so the order in which you start Foundry and the service does not matter. Without the database it stops and says so.
 
-Type in Foundry chat as your own user. `/w [Dungeon Master] text` is a private note to the DM. What you type while the service is stopped is passed on when it returns, unless the chat log is cleared first. What was in the chat log before the DM first signed in to the world is not.
+### Talk to the DM
 
-`data/keeper` is the hidden browser's profile. It records which commands were applied and which messages were passed on, so do not delete it during a campaign. The record belongs to the address in `FOUNDRY_URL`: changing that starts a new one.
-
-## Checks
-
-| Command | What it does |
+| You type | What happens |
 |---|---|
-| `npm run check` | Type check, lint, unit tests and build. Needs no database and no Foundry. |
-| `npm run typecheck`, `lint`, `test`, `build` | One of those |
-| `npm run test:integration` | Tests against the real Postgres. Needs `db:up` and `.env`. |
-| `npm run test:e2e` | Tests against your installed Foundry, about 5 minutes. **Close Foundry first.** Needs `browser:install`, and `FOUNDRY_DATA_PATH` and `FOUNDRY_APP_PATH` in `.env`. Makes a world `dungeon-test`, removes it afterwards, and leaves the module installed. |
-| `npm run db:down` | Stops Postgres and keeps its data |
+| An ordinary message | The DM answers in chat, for everyone. |
+| `/w [Dungeon Master] text` | A private note. The DM whispers back to you alone, even if you whispered to others as well. Use the DM user's name if yours is different. |
+| A dice roll or an item card | No answer. |
 
-`npm run build` writes the installable module to `module/dist/claude-dungeon-master`, for Foundry 13 and `dnd5e` 5.2.5.
+- What you type while the DM is thinking is answered together in its next reply.
+- If the DM fails three times it says so in chat. Say something again to go on.
+- Foundry hides whispers on screen only: another player could read them with the browser's developer tools.
+- Another Game Master who types in chat is answered like a player, and the DM is told that they help to run the table.
+
+### Stop
+
+Press Ctrl+C in the service's window. `npm run db:down` stops Postgres and keeps the game.
+
+What you type while the service is stopped is passed on when it returns, unless the chat log is cleared first. What was in the chat log before the DM first signed in to the world is not.
+
+### Update
+
+After pulling a new version:
+
+    npm ci
+    npm run browser:install
+    npm run module:install
+
+Restart Foundry, then `npm start`, which also brings the database up to date. If the module and the service do not match, the service says so and stops.
+
+### What is kept where
+
+- **Postgres** (127.0.0.1:5434, a Docker volume): the conversation, the DM's secret notes and the tokens used, kept apart per world and DM user. The notes never reach Foundry. A reply is stored before it is posted, so a restart neither loses it nor posts it twice.
+- **`data/keeper`**: the hidden browser's profile. It records which commands were applied and which messages were passed on, so do not delete it during a campaign. The record belongs to the address in `FOUNDRY_URL`: changing that starts a new one.
+- **`data/claude-config`**: the DM's own Claude Code settings folder, if you set `CLAUDE_CONFIG_DIR` to it.
+- **`%ProgramData%`** (`/tmp` on Linux): with `agent-sdk`, an empty working folder for each reply, removed afterwards. This keeps your user name out of requests.
+
+## Environment variables
+
+Set these in `.env`. A variable already set in your terminal wins over the file. An empty value counts as not set. `npm start`, `module:install`, `db:migrate`, `test:integration` and `test:e2e` read `.env`.
+
+Never commit or share the values marked secret.
+
+### The service
+
+| Variable | Required | Value | Default |
+|---|---|---|---|
+| `DATABASE_URL` | Yes | Postgres URL that names its database. With `docker-compose.yml`: `postgres://dungeon:dungeon@127.0.0.1:5434/dungeon` | none |
+| `BRIDGE_TOKEN` | Yes | **Secret.** A random string of 32 to 256 characters that the module and the service share | none |
+| `FOUNDRY_DM_PASSWORD` | Yes | **Secret.** The password of the DM user in Foundry | none |
+| `FOUNDRY_DM_USER` | No | The name of the DM user in Foundry | `Dungeon Master` |
+| `FOUNDRY_URL` | No | The address of Foundry, `http://` or `https://` | `http://127.0.0.1:30000` |
+| `BRIDGE_PORT` | No | The port the service listens on, 1 to 65535, on 127.0.0.1 only | `3100` |
+| `GM_PROVIDER` | No | `agent-sdk` (your Claude sign-in), `anthropic-api` (API key) or `fake` (one fixed reply, no model) | `agent-sdk` |
+| `GM_MODEL` | No | A Claude model id | `claude-opus-5-6` |
+| `ANTHROPIC_API_KEY` | With `anthropic-api` | **Secret.** An API key from the Anthropic console. `agent-sdk` never passes it on | none |
+| `CLAUDE_CODE_OAUTH_TOKEN` | No | **Secret.** The token from `claude setup-token`, for `agent-sdk` | your normal sign-in |
+| `CLAUDE_CONFIG_DIR` | No | Full path of the settings folder for `agent-sdk`, such as `<repository>/data/claude-config` | `~/.claude` |
+
+### Installing and testing
+
+| Variable | Needed by | Value |
+|---|---|---|
+| `FOUNDRY_DATA_PATH` | `module:install` without a folder argument, `test:e2e` | The Foundry user data folder, which holds `Data` and `Config`, such as `E:/Foundry/UserData` |
+| `FOUNDRY_APP_PATH` | `test:e2e` | The folder Foundry is installed in, such as `E:/Foundry/Foundry Virtual Tabletop` |
+| `TEST_DATABASE_URL` | `test:integration` | Postgres URL of a database whose name ends in `_test` and differs from the one in `DATABASE_URL`. **It is emptied on every run.** With `docker-compose.yml`: `postgres://dungeon:dungeon@127.0.0.1:5434/dungeon_test` |
+
+`dungeon_test` is created when the database volume is first made.
+
+The phase 0 spikes read three of their own: `FOUNDRY_APP_DIR`, `FOUNDRY_DATA_DIR` and `MINUTES`. See [Other scripts](#other-scripts).
+
+## npm scripts
+
+### Running the game
+
+| Command | What it does | Needs |
+|---|---|---|
+| `npm start` | Runs the service until Ctrl+C | `.env`, `db:up`, `browser:install`, Foundry with a launched world |
+| `npm run module:install` | Builds the module and copies it into `Data/modules/claude-dungeon-master`. Nothing else in Foundry's folder is written. Give the folder with `-- <user data folder>`, or set `FOUNDRY_DATA_PATH` | Restart Foundry afterwards |
+| `npm run browser:install` | Downloads the hidden browser (Chromium) into `node_modules` | After every `npm ci` |
+
+### Database
+
+| Command | What it does | Needs |
+|---|---|---|
+| `npm run db:up` | Starts Postgres in Docker and waits until it is ready | Docker Desktop running |
+| `npm run db:down` | Stops Postgres and keeps its data | |
+| `npm run db:migrate` | Applies new migrations. `npm start` does this too | `db:up`, `DATABASE_URL` |
+| `npm run db:generate` | Writes a migration in `service/migrations` after a change to `service/src/db/schema.ts`. For development | |
+
+### Checks and builds
+
+| Command | What it does | Needs |
+|---|---|---|
+| `npm run check` | `typecheck`, `lint`, `test` and `build` | No database, no Foundry |
+| `npm run typecheck` | Type check of every part | |
+| `npm run lint` | ESLint, where a warning fails. `-- --fix` repairs what it can | |
+| `npm test` | Unit tests. `-- <part of a file name>` runs only those files | |
+| `npm run build` | Writes the installable module to `module/dist/claude-dungeon-master`, for Foundry 13 and `dnd5e` 5.2.5 | |
+| `npm run test:integration` | Tests against the real Postgres, and the real Claude libraries against a fake API on this PC. No model is called | `db:up`, `.env` |
+| `npm run test:e2e` | Builds, then tests against your installed Foundry, with the fake DM, for a few minutes. **Close Foundry first.** Makes a world `dungeon-test`, removes it afterwards, and leaves the module installed | `browser:install`, `db:up`, `FOUNDRY_DATA_PATH`, `FOUNDRY_APP_PATH` |
+
+## Other scripts
+
+You do not normally run these yourself.
+
+| Script | Used for |
+|---|---|
+| `node scripts/run-from-real-path.mjs <JavaScript file> [arguments]` | Runs a tool from the folder as the file system spells it. Windows can start a shell in `e:\` instead of `E:\`, which breaks Vitest. The test and `db:migrate` scripts use it |
+| `scripts/install-browser.mjs` | Behind `browser:install` |
+| `module/build/install-cli.ts` | Behind `module:install` |
+| `npm run build --workspace @dungeon/module` | Builds the module alone |
+
+`spikes/phase0/` holds throwaway experiments from phase 0, with their own `package.json` (`install-world`, `server`, `probe`, `soak`). The product does not use them. To run one, follow [its README](spikes/phase0/README.md). `FOUNDRY_APP_DIR` and `FOUNDRY_DATA_DIR` override where they look for Foundry, and `MINUTES` how long `soak` runs.
 
 ## Layout
 
 - `shared/`: the messages between service and module, as Zod schemas. To add a command, add an entry to `shared/src/commands.ts`.
-- `service/`: the Node service, with the keeper that holds the DM's browser.
+- `service/`: the Node service: the keeper that holds the DM's browser (`keeper/`), the DM's turns, prompt, tools and model providers (`dm/`), and the database (`db/`).
 - `module/`: the Foundry module.
 - `e2e/`: tests that drive the real Foundry.
+- `scripts/`: helpers for the npm scripts.
 - `spikes/`: throwaway phase 0 code, outside the workspaces and the checks.
 
 ## Art and audio accounts
@@ -72,5 +202,3 @@ The OpenArt and SFX Engine MCP servers are only needed for art and audio. They a
 
     claude mcp add --transport http openart https://mcp.openart.ai/mcp
     claude mcp add --transport http sfx-engine https://api.sfxengine.com/mcp
-
-The design is in [docs/plan.md](docs/plan.md).

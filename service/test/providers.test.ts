@@ -1,0 +1,168 @@
+import { mkdtemp, rm } from 'node:fs/promises';
+import http, { type ServerResponse } from 'node:http';
+import type { AddressInfo } from 'node:net';
+import { homedir, tmpdir, userInfo } from 'node:os';
+import { join } from 'node:path';
+import Anthropic from '@anthropic-ai/sdk';
+import { query } from '@anthropic-ai/claude-agent-sdk';
+import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
+import { SYSTEM_PROMPT } from '../src/dm/prompt';
+import { type QueryFn, createAgentSdkProvider } from '../src/dm/providers/agent-sdk';
+import { createAnthropicProvider } from '../src/dm/providers/anthropic-api';
+import type { DmProvider } from '../src/dm/providers/types';
+import { TOOLS } from '../src/dm/tools';
+
+// The real SDKs, with Claude Code's own program, against a server here that plays the API. No model
+// is reached: the token is made up, and anything meant for another address goes to a dead proxy.
+
+const FULL = 'The door creaks open. A cold wind.';
+type Answer = (response: ServerResponse) => void;
+
+let answers: Answer[];
+let bodies: string[];
+let server: http.Server;
+let url: string;
+let scratch: string;
+let count = 0;
+
+beforeEach(async () => {
+  bodies = [];
+  server = http.createServer((incoming, response) => {
+    let body = '';
+    incoming.on('data', (piece) => (body += piece));
+    incoming.on('end', () => {
+      if (!/^\/v1\/messages(\?|$)/.test(incoming.url ?? '')) return response.writeHead(404).end('{}');
+      bodies.push(body);
+      if ((JSON.parse(body) as { stream?: boolean }).stream) return (answers.shift() ?? says(['Unscripted']))(response);
+      // Claude Code asks this way after an error in the stream.
+      return response.writeHead(200, { 'content-type': 'application/json' }).end(
+        JSON.stringify({ ...message(), content: [{ type: 'text', text: FULL }], stop_reason: 'end_turn' }),
+      );
+    });
+  });
+  await new Promise<void>((resolve) => server.listen(0, '127.0.0.1', resolve));
+  url = `http://127.0.0.1:${(server.address() as AddressInfo).port}`;
+  scratch = await mkdtemp(join(tmpdir(), 'dungeon-test-'));
+});
+
+afterEach(async () => {
+  server.closeAllConnections();
+  await new Promise((resolve) => server.close(resolve));
+  await rm(scratch, { recursive: true, force: true, maxRetries: 10, retryDelay: 200 });
+});
+
+const message = () => ({
+  id: `msg_${++count}`, type: 'message', role: 'assistant', model: 'claude-opus-5-6', content: [] as object[],
+  stop_reason: null as string | null, stop_sequence: null, usage: { input_tokens: 10, output_tokens: 1 },
+});
+const send = (response: ServerResponse, event: Record<string, unknown> & { type: string }) =>
+  response.write(`event: ${event.type}\ndata: ${JSON.stringify(event)}\n\n`);
+const start = (response: ServerResponse) => {
+  response.writeHead(200, { 'content-type': 'text/event-stream' });
+  send(response, { type: 'message_start', message: message() });
+};
+const part = (response: ServerResponse, index: number, content_block: object, delta: object) => {
+  send(response, { type: 'content_block_start', index, content_block });
+  send(response, { type: 'content_block_delta', index, delta });
+};
+const text = (response: ServerResponse, index: number, words: string) =>
+  part(response, index, { type: 'text', text: '' }, { type: 'text_delta', text: words });
+const says = (texts: string[], note?: string): Answer => (response) => {
+  start(response);
+  texts.forEach((words, index) => {
+    text(response, index, words);
+    send(response, { type: 'content_block_stop', index });
+  });
+  if (note) {
+    const index = texts.length;
+    const name = (JSON.parse(bodies.at(-1) ?? '') as { tools: { name: string }[] }).tools[0]?.name;
+    part(response, index, { type: 'tool_use', id: `toolu_${++count}`, name, input: {} }, { type: 'input_json_delta', partial_json: JSON.stringify({ text: note }) });
+    send(response, { type: 'content_block_stop', index });
+  }
+  send(response, { type: 'message_delta', delta: { stop_reason: note ? 'tool_use' : 'end_turn', stop_sequence: null }, usage: { output_tokens: 20 } });
+  send(response, { type: 'message_stop' });
+  response.end();
+};
+const cut: Answer = (response) => {
+  start(response);
+  text(response, 0, 'The door creaks op');
+  setTimeout(() => response.destroy(), 200);
+};
+const overloaded: Answer = (response) => {
+  start(response);
+  text(response, 0, 'The door creaks op');
+  send(response, { type: 'error', error: { type: 'overloaded_error', message: 'Overloaded' } });
+  response.end();
+};
+
+const agentSdk = () =>
+  createAgentSdkProvider({
+    root: scratch,
+    query: (({ prompt, options }) =>
+      query({
+        prompt,
+        options: {
+          ...options,
+          env: {
+            ...options.env,
+            ANTHROPIC_BASE_URL: url,
+            ANTHROPIC_AUTH_TOKEN: 'made-up',
+            CLAUDE_CODE_OAUTH_TOKEN: undefined,
+            CLAUDE_CONFIG_DIR: join(scratch, 'config'),
+            CLAUDE_CODE_DISABLE_NONESSENTIAL_TRAFFIC: '1',
+            HTTPS_PROXY: 'http://127.0.0.1:9',
+            NO_PROXY: '127.0.0.1',
+          },
+        },
+      })) as QueryFn,
+  });
+const messagesApi = () => createAnthropicProvider(new Anthropic({ apiKey: 'made-up', baseURL: url }));
+
+const callTool = vi.fn(() => Promise.resolve({ content: '"saved"', isError: false }));
+const run = (provider: DmProvider) =>
+  provider.run({
+    model: 'claude-opus-5-6', system: SYSTEM_PROMPT, context: 'hello', tools: TOOLS, callTool, recordUsage: () => {}, signal: AbortSignal.timeout(50_000),
+  });
+
+describe('the Agent SDK', { timeout: 60_000 }, () => {
+  it.each([
+    ['cut off', [cut, says([FULL])]],
+    ['broken by an error', [overloaded]],
+  ])('gives the reply whole after a response is %s', async (_how, script) => {
+    answers = script;
+    expect(await run(agentSdk())).toBe(FULL);
+    expect(bodies).toHaveLength(2);
+  });
+
+  it('is not told who the user is or where the project is', async () => {
+    answers = [says([FULL])];
+    await run(agentSdk());
+    const [body = ''] = bodies;
+    expect(body).toContain('hello');
+    const written = (path: string) => JSON.stringify(path).slice(1, -1).toLowerCase();
+    for (const path of [homedir(), process.cwd(), scratch]) expect(body.toLowerCase()).not.toContain(written(path));
+    expect(body).not.toMatch(new RegExp(`[\\\\/]${userInfo().username}\\b`, 'i'));
+  });
+});
+
+describe('the Messages API', () => {
+  // The turn is then tried again from the start, so half a response never becomes a reply.
+  it.each([
+    ['cut off', cut],
+    ['broken by an error', overloaded],
+  ])('fails when a response is %s', async (_how, answer) => {
+    answers = [answer];
+    await expect(run(messagesApi())).rejects.toThrow();
+    expect(bodies).toHaveLength(1);
+  });
+});
+
+it.each([
+  ['the Agent SDK', agentSdk],
+  ['the Messages API', messagesApi],
+])('leaves out what is said before a tool call, through %s', { timeout: 60_000 }, async (_name, provider) => {
+  callTool.mockClear();
+  answers = [says(['I note that the innkeeper is the killer.'], 'The innkeeper did it'), says(['One.', 'Two.'])];
+  expect(await run(provider())).toBe('One.\n\nTwo.');
+  expect(callTool).toHaveBeenCalledExactlyOnceWith('add_gm_note', { text: 'The innkeeper did it' });
+});

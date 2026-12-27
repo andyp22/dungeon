@@ -22,6 +22,13 @@ describe('running a command', () => {
     expect(foundry.posted).toEqual(['Hello']);
   });
 
+  it('whispers when the command names recipients', async () => {
+    await run({ ...postChat(), args: { text: 'Psst', to: ['player0000000001'] } });
+    expect(foundry.postChat).toHaveBeenLastCalledWith('Psst', ['player0000000001']);
+    await run(postChat('c2'));
+    expect(foundry.postChat).toHaveBeenLastCalledWith('Hello', []);
+  });
+
   it('answers a repeat with the stored result', async () => {
     await run(postChat());
     expect(await run(postChat())).toEqual(applied());

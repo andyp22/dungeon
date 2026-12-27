@@ -1,5 +1,13 @@
 {
   "version": "7",
   "dialect": "postgresql",
-  "entries": []
+  "entries": [
+    {
+      "idx": 0,
+      "version": "7",
+      "when": 1798381413116,
+      "tag": "0000_dm_chat",
+      "breakpoints": true
+    }
+  ]
 }

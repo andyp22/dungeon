@@ -1,0 +1,234 @@
+import { mkdtemp, rm } from 'node:fs/promises';
+import { tmpdir } from 'node:os';
+import { join } from 'node:path';
+import { type Options, type SDKMessage, createSdkMcpServer, query as sdkQuery, tool } from '@anthropic-ai/claude-agent-sdk';
+import { clip } from '@dungeon/shared';
+import { untilAborted } from '../../abort';
+import type { DmProvider, DmRequest, TokenCounts } from './types';
+
+/** The SDK's `query`, checked against 0.3.358. */
+export type QueryFn = (params: { prompt: string; options: Options }) => AsyncIterable<SDKMessage>;
+
+const SERVER = 'game';
+const PREFIX = `mcp__${SERVER}__`;
+const MAX_TURNS = 30;
+
+/**
+ * Never passed on: what would send the run somewhere other than the user's sign-in, such as an API
+ * key, another address or a cloud provider, and the service's own secrets.
+ */
+const WITHHELD = /^(ANTHROPIC_|CLAUDE_CODE_USE_|CLAUDE_CODE_SKIP_|AWS_BEARER_TOKEN_BEDROCK$|CLAUDECODE$|(TEST_)?DATABASE_URL$|BRIDGE_|FOUNDRY_)/i;
+
+/** The whole environment of the SDK's process: what is given replaces its own. */
+const sdkEnvironment = (env: Record<string, string | undefined>) => ({
+  ...Object.fromEntries(Object.entries(env).filter(([name]) => !WITHHELD.test(name))),
+  CLAUDE_CODE_DISABLE_AUTO_MEMORY: '1',
+  ENABLE_CLAUDEAI_MCP_SERVERS: 'false',
+  // Tool search would hide the game tools until the model went looking for them.
+  ENABLE_TOOL_SEARCH: 'false',
+  // A slow call would be answered with "still running" and its result come too late.
+  CLAUDE_CODE_MCP_AUTO_BACKGROUND_MS: '0',
+  // Leaves out the note on the computer and the directory. Not documented, so neutralRoot stands behind it.
+  CLAUDE_CODE_DISABLE_ENVIRONMENT_INFO: '1',
+});
+
+/** Where to work, as the model may be told: not under the user's name, and in nobody's git repository. */
+export const neutralRoot = (platform: string, env: Record<string, string | undefined>) =>
+  platform === 'win32' ? (env.ProgramData ?? 'C:\\ProgramData') : '/tmp';
+
+const gameServer = ({ tools, callTool }: DmRequest) =>
+  createSdkMcpServer({
+    name: SERVER,
+    alwaysLoad: true,
+    tools: tools.map(({ name, description, schema }) =>
+      tool(name, description, schema.shape, async (input) => {
+        const { content, isError } = await callTool(name, input);
+        return { content: [{ type: 'text' as const, text: content }], isError };
+      }),
+    ),
+  });
+
+function checkTools(tools: string[]) {
+  const others = tools.filter((name) => !name.startsWith(PREFIX));
+  if (others.length) throw new Error(`The SDK offered tools that are not the game's: ${others.join(', ')}`);
+  if (!tools.length) throw new Error('The SDK did not offer the game tools');
+}
+
+type StreamEvent = Extract<SDKMessage, { type: 'stream_event' }>['event'];
+
+/**
+ * The tokens the stream has shown, one count per response. The SDK totals a run only in its result,
+ * so this is what is known of a run cut off before that. It is a lower bound: a response still
+ * being written has shown its input but not all its output.
+ */
+function tally() {
+  const responses: TokenCounts[] = [];
+  return {
+    see(event: StreamEvent) {
+      const current = responses.at(-1);
+      if (event.type === 'message_start') {
+        const { model, usage } = event.message;
+        responses.push({
+          model,
+          inputTokens: usage.input_tokens,
+          outputTokens: usage.output_tokens,
+          cacheReadTokens: usage.cache_read_input_tokens ?? 0,
+          cacheWriteTokens: usage.cache_creation_input_tokens ?? 0,
+        });
+      } else if (event.type === 'message_delta' && current) {
+        current.outputTokens = event.usage.output_tokens;
+      }
+    },
+    byModel(): TokenCounts[] {
+      const totals = new Map<string, TokenCounts>();
+      for (const response of responses) {
+        const total = totals.get(response.model);
+        if (!total) {
+          totals.set(response.model, { ...response });
+          continue;
+        }
+        total.inputTokens += response.inputTokens;
+        total.outputTokens += response.outputTokens;
+        total.cacheReadTokens += response.cacheReadTokens;
+        total.cacheWriteTokens += response.cacheWriteTokens;
+      }
+      return [...totals.values()];
+    },
+  };
+}
+
+/**
+ * The reply, from the messages that are complete. The stream will not do: when a response breaks off,
+ * the SDK asks again by itself, and the stream shows both or only the broken one. What was said
+ * before the last tool call, or beside it, is left out: it is no part of the reply, and may tell a
+ * secret.
+ */
+function createReply() {
+  let parts: { uuid: string; text: string }[] = [];
+  /** The response that made the last tool call. It comes in several messages. */
+  let calling: string | undefined;
+  const drop = (uuids: readonly string[] = []) => {
+    parts = parts.filter(({ uuid }) => !uuids.includes(uuid));
+  };
+  return {
+    drop,
+    see({ uuid, message, error, aborted, supersedes }: Extract<SDKMessage, { type: 'assistant' }>) {
+      drop(supersedes);
+      // With an error the text is the SDK's own, about the failure.
+      if (error || aborted) return;
+      for (const block of message.content) {
+        if (block.type === 'tool_use') {
+          parts = [];
+          calling = message.id;
+        } else if (block.type === 'text' && message.id !== calling) parts.push({ uuid, text: block.text });
+      }
+    },
+    text: () => parts.map(({ text }) => text.trim()).filter(Boolean).join('\n\n'),
+  };
+}
+
+/**
+ * The DM through the Claude Agent SDK, on the user's own Claude Code sign-in: for local play only.
+ *
+ * The SDK is Claude Code as a library, so everything it would bring is turned off: built-in tools,
+ * settings and memory files, other MCP servers, skills, plugins, hooks and transcripts. Players'
+ * words reach it, so it must have nothing but the game tools, and a run that has more is refused.
+ */
+export function createAgentSdkProvider(
+  options: { query?: QueryFn; env?: Record<string, string | undefined>; root?: string } = {},
+): DmProvider {
+  const { query = sdkQuery, env = process.env, root = neutralRoot(process.platform, process.env) } = options;
+
+  async function run(request: DmRequest): Promise<string> {
+    request.signal.throwIfAborted();
+    const abortController = new AbortController();
+    const abort = () => abortController.abort();
+    request.signal.addEventListener('abort', abort, { once: true });
+    // An empty directory, so that there are no project files for it to find.
+    const cwd = await mkdtemp(join(root, 'dungeon-dm-')).catch(() => mkdtemp(join(tmpdir(), 'dungeon-dm-')));
+    const seen = tally();
+    const reply = createReply();
+    let counted = false;
+    let checked = false;
+    let messages: AsyncIterator<SDKMessage> | undefined;
+    try {
+      messages = query({
+        prompt: request.context,
+        options: {
+          model: request.model,
+          systemPrompt: request.system,
+          tools: [],
+          allowedTools: request.tools.map(({ name }) => PREFIX + name),
+          mcpServers: { [SERVER]: gameServer(request) },
+          strictMcpConfig: true,
+          settingSources: [],
+          settings: { autoMemoryEnabled: false, disableAllHooks: true, disableClaudeAiConnectors: true, disableBundledSkills: true },
+          skills: [],
+          plugins: [],
+          persistSession: false,
+          permissionMode: 'dontAsk',
+          // A player's text is not to be read as slash commands or file references.
+          verbatimPrompts: true,
+          includePartialMessages: true,
+          maxTurns: MAX_TURNS,
+          thinking: { type: 'adaptive' },
+          effort: 'medium',
+          abortController,
+          cwd,
+          env: sdkEnvironment(env),
+        },
+      })[Symbol.asyncIterator]();
+
+      for (;;) {
+        const next = await untilAborted(messages.next(), request.signal);
+        if (next.done) throw new Error('The model run ended without a result');
+        const message = next.value;
+        if (message.type === 'system' && message.subtype === 'init') {
+          checkTools(message.tools);
+          checked = true;
+        } else if (message.type === 'stream_event' && message.parent_tool_use_id === null) {
+          if (!checked) throw new Error('The SDK answered before saying what tools it has');
+          seen.see(message.event);
+        } else if (message.type === 'assistant' && message.parent_tool_use_id === null) {
+          if (!checked) throw new Error('The SDK answered before saying what tools it has');
+          reply.see(message);
+        } else if (message.type === 'system' && message.subtype === 'model_refusal_fallback') {
+          reply.drop(message.retracted_message_uuids);
+        } else if (message.type === 'result') {
+          // Per model, and covering every request made.
+          for (const [model, used] of Object.entries(message.modelUsage)) {
+            const usage = {
+              model,
+              inputTokens: used.inputTokens,
+              outputTokens: used.outputTokens,
+              cacheReadTokens: used.cacheReadInputTokens,
+              cacheWriteTokens: used.cacheCreationInputTokens,
+            };
+            // A run that crashed may report nothing but zeroes.
+            if (!usage.inputTokens && !usage.outputTokens && !usage.cacheReadTokens && !usage.cacheWriteTokens) continue;
+            request.recordUsage(usage);
+            counted = true;
+          }
+          if (message.subtype !== 'success') throw new Error(`The model run failed: ${message.subtype}`);
+          // The text is then the SDK's own, such as a request to sign in.
+          if (message.is_error) throw new Error(`The model run failed: ${clip(message.result ?? 'no reason given', 300)}`);
+          if (message.stop_reason === 'refusal') throw new Error('The model stopped: refusal');
+          if (!checked) throw new Error('The SDK answered before saying what tools it has');
+          return reply.text();
+        }
+      }
+    } finally {
+      request.signal.removeEventListener('abort', abort);
+      if (!counted) for (const usage of seen.byModel()) request.recordUsage(usage);
+      // Ends the SDK's process, whatever state it is in. After a result there is nothing left to stop.
+      abort();
+      // Not waited for when called off: a `next` still pending would hold it up.
+      const closed = Promise.resolve(messages?.return?.()).catch(() => {});
+      if (!request.signal.aborted) await closed;
+      // Windows may hold the directory a moment after the process ends. It is empty either way.
+      await rm(cwd, { recursive: true, force: true, maxRetries: 3 }).catch(() => {});
+    }
+  }
+
+  return { name: 'agent-sdk', run };
+}

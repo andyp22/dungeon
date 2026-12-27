@@ -1,5 +1,4 @@
-import { type Command, type CommandData, type CommandEnvelope, type CommandResult, LIMITS, MODULE_ID, parseCommand } from '@dungeon/shared';
-import { clip } from './chat';
+import { type Command, type CommandData, type CommandEnvelope, type CommandResult, LIMITS, MODULE_ID, clip, parseCommand } from '@dungeon/shared';
 import type { Foundry } from './foundry';
 import type { Store } from './store';
 
@@ -18,7 +17,7 @@ const failure = (id: string, code: 'rejected' | 'failed', message: string): Comm
 async function execute(foundry: Foundry, command: Command): Promise<CommandData<Command['name']>> {
   switch (command.name) {
     case 'post_chat':
-      return { messageId: await foundry.postChat(command.args.text) };
+      return { messageId: await foundry.postChat(command.args.text, command.args.to ?? []) };
   }
 }
 
