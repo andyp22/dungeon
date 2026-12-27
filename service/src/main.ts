@@ -14,9 +14,14 @@ const service = await startService(loadConfig(process.env), {
   log,
 });
 
+let asked = false;
 for (const signal of ['SIGINT', 'SIGTERM'] as const) {
   process.once(signal, () => {
     log('Stopping');
+    asked = true;
     void service.stop();
   });
 }
+
+await service.stopped;
+if (!asked) process.exitCode = 1;

@@ -32,7 +32,7 @@ Postgres listens on 127.0.0.1:5434 only. The first start also creates `dungeon_t
 3. Restart Foundry so that it finds the module, and launch the world.
 4. As a Game Master, enable "Claude Dungeon Master" under Game Settings, Manage Modules, and let the world reload.
 
-After an update, repeat step 2 and restart the service.
+After an update, repeat step 2 and restart the service. If the module and the service do not match, the service says so and stops.
 
 ## Play
 

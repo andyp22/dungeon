@@ -26,7 +26,10 @@ const TIMING = {
   pongMs: 20_000,
   /** Longer than the module gives Foundry. */
   commandMs: 60_000,
+  /** The first wait before a chat event that was rejected is tried again. It doubles each time. */
+  chatRetryMs: 1_000,
 };
+const MAX_CHAT_RETRY_MS = 30_000;
 
 export interface BridgeOptions {
   host: string;
@@ -34,8 +37,9 @@ export interface BridgeOptions {
   port: number;
   token: string;
   /**
-   * Takes charge of a chat event. The module is told only when this resolves; if it rejects, the
-   * module sends the event again. The same event can come twice, so check the message id.
+   * Takes charge of a chat event. The module is told only when this resolves. If it rejects, it is
+   * called again after a while. The same event can come twice, so check the message id. Events
+   * after a rejected one do not wait for it.
    */
   onChat: (event: ChatEvent, client: ModuleClient) => Promise<void>;
   log: (message: string) => void;
@@ -47,6 +51,8 @@ export interface Bridge {
   port: number;
   /** When the module last answered with its Foundry connection up, or 0. */
   lastHealthyAt: () => number;
+  /** Why the module cannot connect until the user does something, or null. */
+  blocked: () => string | null;
   /**
    * Has the module run a command, waiting for it to connect if need be. Rejects when no answer comes
    * in time; whether it was applied is then unknown, and trying again with the same id is safe.
@@ -62,6 +68,7 @@ const sameToken = (a: string, b: string) => timingSafeEqual(digest(a), digest(b)
 export async function startBridge({ host, port, token, onChat, log, timing = TIMING }: BridgeOptions): Promise<Bridge> {
   let active: WebSocket | null = null;
   let healthyAt = 0;
+  let blocked: string | null = null;
   const pending = new Map<
     string,
     { command: Command; result: Promise<CommandResult>; settle: (result: CommandResult | Error) => void }
@@ -91,6 +98,29 @@ export async function startBridge({ host, port, token, onChat, log, timing = TIM
     };
   }
 
+  /**
+   * Gets a chat event handled, trying until it works or the connection closes. The connection stays
+   * open: commands and the heartbeat do not depend on whatever is wrong with this one message.
+   */
+  function handleChat(socket: WebSocket, client: ModuleClient, event: ChatEvent) {
+    let retry: ReturnType<typeof setTimeout> | undefined;
+    let retryMs = timing.chatRetryMs;
+    socket.once('close', () => clearTimeout(retry));
+    const attempt = () => {
+      onChat(event, client).then(
+        () => send(socket, { type: 'chat-received', messageId: event.messageId }),
+        (error: unknown) => {
+          // The module sends it again on its next connection.
+          if (socket.readyState !== socket.OPEN) return;
+          if (!retry) log(`Could not handle chat message ${event.messageId}, and keeps trying: ${String(error)}`);
+          retry = setTimeout(attempt, retryMs);
+          retryMs = Math.min(retryMs * 2, MAX_CHAT_RETRY_MS);
+        },
+      );
+    };
+    attempt();
+  }
+
   function welcome(socket: WebSocket, client: ModuleClient) {
     active?.close(CLOSE_REPLACED);
     active = socket;
@@ -108,15 +138,7 @@ export async function startBridge({ host, port, token, onChat, log, timing = TIM
         case 'command-result':
           return pending.get(message.id)?.settle(message);
         case 'chat':
-          onChat(message, client).then(
-            () => send(socket, { type: 'chat-received', messageId: message.messageId }),
-            (error: unknown) => {
-              log(`Could not handle chat message ${message.messageId}: ${String(error)}`);
-              // The module sends it again once it has reconnected.
-              socket.close();
-            },
-          );
-          return;
+          return handleChat(socket, client, message);
         default:
           log(`Ignored an unexpected ${message.type} from the module`);
       }
@@ -148,7 +170,12 @@ export async function startBridge({ host, port, token, onChat, log, timing = TIM
       }
       const { token: given, protocol, worldId, userId, versions } = parsed.message;
       if (!sameToken(given, token)) return refuse('bad-token');
-      if (protocol !== PROTOCOL_VERSION) return refuse('protocol-mismatch');
+      if (protocol !== PROTOCOL_VERSION) {
+        blocked =
+          `The module in Foundry (protocol ${protocol}) does not match this service (protocol ${PROTOCOL_VERSION}). ` +
+          'Run npm run module:install, then start the service again.';
+        return refuse('protocol-mismatch');
+      }
       log(`The module connected from world ${worldId} (Foundry ${versions.foundry}, dnd5e ${versions.system})`);
       welcome(socket, { worldId, userId });
     });
@@ -163,6 +190,7 @@ export async function startBridge({ host, port, token, onChat, log, timing = TIM
     address,
     port: actualPort,
     lastHealthyAt: () => healthyAt,
+    blocked: () => blocked,
     execute(command) {
       const running = pending.get(command.id);
       if (running) return running.result;

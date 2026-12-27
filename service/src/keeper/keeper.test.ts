@@ -12,6 +12,7 @@ const log = vi.fn();
 let sessions: ReturnType<typeof fakeSession>[];
 let healthyAt: number;
 let healthy: boolean;
+let blocked: string | null;
 let stop: AbortController;
 let running: Promise<void>;
 
@@ -22,7 +23,7 @@ const pass = async (ms: number) => {
   }
 };
 const start = () => {
-  running = runKeeper({ signIn, lastHealthyAt: () => healthyAt, log, signal: stop.signal });
+  running = runKeeper({ signIn, lastHealthyAt: () => healthyAt, blocked: () => blocked, log, signal: stop.signal });
 };
 const logged = (text: RegExp) => log.mock.calls.filter(([line]) => text.test(String(line))).length;
 
@@ -32,6 +33,7 @@ beforeEach(() => {
   sessions = [];
   healthy = true;
   healthyAt = 0;
+  blocked = null;
   stop = new AbortController();
   signIn.mockReset().mockImplementation(() => {
     const session = fakeSession();
@@ -123,6 +125,20 @@ describe('the keeper', () => {
     sessions[0]?.die('gone');
     await pass(5000);
     expect(signIn).toHaveBeenCalledTimes(2);
+  });
+
+  it('gives up at once, saying why, when only the user can fix it', async () => {
+    healthy = false;
+    start();
+    await pass(2000);
+    blocked = 'Run npm run module:install';
+    await pass(2000);
+    expect(sessions[0]?.close).toHaveBeenCalledOnce();
+    await running;
+    await pass(MAX_RETRY_MS * 5);
+    expect(signIn).toHaveBeenCalledTimes(1);
+    expect(logged(/Run npm run module:install/)).toBe(1);
+    expect(logged(/did not connect/)).toBe(0);
   });
 
   it('stops when told, and closes the browser', async () => {

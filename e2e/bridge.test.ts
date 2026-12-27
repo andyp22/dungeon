@@ -1,6 +1,6 @@
 import { randomBytes } from 'node:crypto';
 import { mkdtempSync, rmSync } from 'node:fs';
-import { tmpdir } from 'node:os';
+import { networkInterfaces, tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { fileURLToPath } from 'node:url';
 import { type ChatEvent, MODULE_ID } from '@dungeon/shared';
@@ -55,7 +55,7 @@ async function closeBridge() {
 }
 function startKeeper() {
   const stop = new AbortController();
-  const running = runKeeper({ signIn: () => signIn(), lastHealthyAt: () => bridge?.lastHealthyAt() ?? 0, log, signal: stop.signal });
+  const running = runKeeper({ signIn: () => signIn(), lastHealthyAt: () => bridge?.lastHealthyAt() ?? 0, blocked: () => bridge?.blocked() ?? null, log, signal: stop.signal });
   stopKeeper = async () => {
     stop.abort();
     await running;
@@ -126,8 +126,17 @@ describe('signing in', () => {
     await expect(signIn()).rejects.toThrow(/does not answer/);
   });
 
-  it('says what is wrong with the user or the world', async () => {
+  it('starts a test server that only this machine can reach', async () => {
     await startFoundry();
+    const addresses = Object.values(networkInterfaces()).flatMap((list) => list ?? []);
+    const outside = addresses.filter(({ family, internal }) => family === 'IPv4' && !internal);
+    expect(outside.length).toBeGreaterThan(0);
+    for (const { address } of outside) {
+      await expect(fetch(FOUNDRY_URL.replace('127.0.0.1', address), { signal: AbortSignal.timeout(3000) })).rejects.toThrow();
+    }
+  });
+
+  it('says what is wrong with the user or the world', async () => {
     const admin = await visit({ user: 'Gamemaster', password: '' });
     await admin.evaluate(
       async ({ users, password }) => {
@@ -135,9 +144,10 @@ describe('signing in', () => {
           User: { create: (data: object) => Promise<unknown> };
           game: { user: { update: (data: object) => Promise<unknown> }; settings: { set: (...args: unknown[]) => Promise<unknown> } };
         };
+        // First, as a new world leaves this user open.
+        await world.user.update({ password });
         for (const user of users) await User.create(user);
         await world.settings.set('dnd5e', 'rulesVersion', 'legacy');
-        await world.user.update({ password });
       },
       { password: PASSWORD, users: [{ name: DM.user, password: PASSWORD, role: 4 }, { name: PLAYER.user, password: PASSWORD, role: 1 }] },
     );

@@ -23,15 +23,18 @@ export async function startService({ foundry, bridge: settings }: Config, { prof
       profileDir,
     }),
     lastHealthyAt: bridge.lastHealthyAt,
+    blocked: bridge.blocked,
     log,
     signal: stop.signal,
   });
+  const stopped = keeper.then(() => bridge.close());
   return {
     bridge,
-    async stop() {
+    /** Resolves once everything is closed: after `stop`, or when only the user can help. */
+    stopped,
+    stop: () => {
       stop.abort();
-      await keeper;
-      await bridge.close();
+      return stopped;
     },
   };
 }

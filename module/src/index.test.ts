@@ -131,11 +131,24 @@ it('connects the DM, relays chat and posts as the DM', async () => {
   await vi.waitFor(() => expect(parsed(socket.sent)[3]).toMatchObject({ ok: false, error: { code: 'failed' } }));
 });
 
-it('loads the page again when Foundry reconnects, as it may have missed chat', async () => {
-  const { reconnect, reload } = await start();
+it('loads the page again when Foundry reconnects, even while the game is still loading', async () => {
+  const { hooks, reconnect, reload } = stubFoundry();
+  await import('./index');
+  hooks.get('init')?.();
   expect(reload).not.toHaveBeenCalled();
   reconnect[0]?.();
   expect(reload).toHaveBeenCalledOnce();
+});
+
+it.each([
+  ['at init, before Foundry has a user', undefined, 1],
+  ['without the token', {}, 0],
+])('listens for the reconnect %s: handlers', async (_case, bridge, count) => {
+  const { hooks, reconnect } = stubFoundry(bridge && { bridge });
+  vi.stubGlobal('game', { ...game, user: null });
+  await import('./index');
+  hooks.get('init')?.();
+  expect(reconnect).toHaveLength(count);
 });
 
 it('says so when it cannot start', async () => {

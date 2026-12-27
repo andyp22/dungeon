@@ -75,7 +75,7 @@ beforeEach(async () => {
     token: TOKEN,
     onChat,
     log,
-    timing: { helloMs: 100, pingMs: 20, pongMs: 100, commandMs: 400 },
+    timing: { helloMs: 100, pingMs: 20, pongMs: 100, commandMs: 400, chatRetryMs: 10 },
   });
 });
 afterEach(async () => {
@@ -116,6 +116,14 @@ describe('the first message', () => {
     await (await connect({ ...hello, extra: 1 })).closed();
     expect(JSON.stringify(log.mock.calls)).not.toContain(TOKEN);
   });
+});
+
+it('reports a module of another version as something only the user can fix', async () => {
+  expect(bridge.blocked()).toBeNull();
+  await (await connect({ ...hello, token: 'wrong', protocol: PROTOCOL_VERSION + 1 })).closed();
+  expect(bridge.blocked()).toBeNull();
+  await (await connect({ ...hello, protocol: PROTOCOL_VERSION + 1 })).closed();
+  expect(bridge.blocked()).toMatch(/npm run module:install/);
 });
 
 describe('the one module client', () => {
@@ -169,12 +177,38 @@ describe('chat', () => {
     expect(await client.got('chat-received')).toEqual([{ type: 'chat-received', messageId: chat.messageId }]);
   });
 
-  it('that could not be handled closes the connection, so that the module sends it again', async () => {
+  it('that is rejected again and again is tried more and more slowly, on the same connection', async () => {
     const client = await module();
-    onChat.mockRejectedValueOnce(new Error('database down'));
+    onChat.mockRejectedValue(new Error('database down'));
     client.send(chat);
-    await client.closed();
+    await new Promise((resolve) => setTimeout(resolve, 300));
+    // After 10, 30, 70 and 150 ms, and next after 310 ms.
+    expect(onChat.mock.calls.length).toBeGreaterThanOrEqual(3);
+    expect(onChat.mock.calls.length).toBeLessThanOrEqual(6);
+    expect(Date.now() - bridge.lastHealthyAt()).toBeLessThan(100);
     expect(client.received).toHaveLength(1);
+    expect(log.mock.calls.filter(([line]) => String(line).includes('database down'))).toHaveLength(1);
+
+    const other = { ...chat, messageId: 'message000000002' };
+    onChat.mockResolvedValue();
+    client.send(other);
+    await client.got('chat-received', 2);
+    expect(client.received.slice(1)).toEqual(
+      expect.arrayContaining([chat, other].map(({ messageId }) => ({ type: 'chat-received', messageId }))),
+    );
+  });
+
+  it('is no longer tried once the connection is gone, as the module sends it again', async () => {
+    const client = await module();
+    onChat.mockRejectedValue(new Error('database down'));
+    client.send(chat);
+    await vi.waitFor(() => expect(onChat).toHaveBeenCalled());
+    client.drop();
+    await client.closed();
+    await new Promise((resolve) => setTimeout(resolve, 30));
+    const tries = onChat.mock.calls.length;
+    await new Promise((resolve) => setTimeout(resolve, 300));
+    expect(onChat).toHaveBeenCalledTimes(tries);
   });
 });
 
