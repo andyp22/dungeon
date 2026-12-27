@@ -1,0 +1,190 @@
+import { createHash, timingSafeEqual } from 'node:crypto';
+import type { AddressInfo } from 'node:net';
+import {
+  CLOSE_REPLACED,
+  type ChatEvent,
+  type Command,
+  type CommandResult,
+  MAX_PAYLOAD_BYTES,
+  PROTOCOL_VERSION,
+  type ServiceMessage,
+  parseModuleMessage,
+} from '@dungeon/shared';
+import { type WebSocket, WebSocketServer } from 'ws';
+
+/** Whose game a message belongs to. Data is kept per world and user. */
+export interface ModuleClient {
+  worldId: string;
+  userId: string;
+}
+
+const TIMING = {
+  /** How long a new connection may take to say hello. */
+  helloMs: 5_000,
+  pingMs: 5_000,
+  /** Longer than the DM's browser is busy when it draws a large scene. */
+  pongMs: 20_000,
+  /** Longer than the module gives Foundry. */
+  commandMs: 60_000,
+};
+
+export interface BridgeOptions {
+  host: string;
+  /** 0 for any free port. */
+  port: number;
+  token: string;
+  /**
+   * Takes charge of a chat event. The module is told only when this resolves; if it rejects, the
+   * module sends the event again. The same event can come twice, so check the message id.
+   */
+  onChat: (event: ChatEvent, client: ModuleClient) => Promise<void>;
+  log: (message: string) => void;
+  timing?: typeof TIMING;
+}
+
+export interface Bridge {
+  address: string;
+  port: number;
+  /** When the module last answered with its Foundry connection up, or 0. */
+  lastHealthyAt: () => number;
+  /**
+   * Has the module run a command, waiting for it to connect if need be. Rejects when no answer comes
+   * in time; whether it was applied is then unknown, and trying again with the same id is safe.
+   */
+  execute: (command: Command) => Promise<CommandResult>;
+  close: () => Promise<void>;
+}
+
+const digest = (text: string) => createHash('sha256').update(text).digest();
+const sameToken = (a: string, b: string) => timingSafeEqual(digest(a), digest(b));
+
+/** The WebSocket server the module connects to. Has one authenticated client at a time. */
+export async function startBridge({ host, port, token, onChat, log, timing = TIMING }: BridgeOptions): Promise<Bridge> {
+  let active: WebSocket | null = null;
+  let healthyAt = 0;
+  const pending = new Map<
+    string,
+    { command: Command; result: Promise<CommandResult>; settle: (result: CommandResult | Error) => void }
+  >();
+
+  const send = (socket: WebSocket, message: ServiceMessage) => socket.send(JSON.stringify(message));
+  const sendCommand = (socket: WebSocket, command: Command) => send(socket, { type: 'command', ...command });
+
+  /** Pings until the connection closes, and closes it when an answer takes too long. */
+  function heartbeat(socket: WebSocket) {
+    let seq = 0;
+    let sentAt = 0;
+    const timer = setInterval(() => {
+      if (sentAt === 0) {
+        sentAt = Date.now();
+        send(socket, { type: 'ping', seq: ++seq });
+      } else if (Date.now() - sentAt > timing.pongMs) {
+        log('The module stopped answering');
+        socket.terminate();
+      }
+    }, timing.pingMs);
+    socket.on('close', () => clearInterval(timer));
+    return (answered: number, foundryConnected: boolean) => {
+      if (answered !== seq) return;
+      sentAt = 0;
+      if (foundryConnected) healthyAt = Date.now();
+    };
+  }
+
+  function welcome(socket: WebSocket, client: ModuleClient) {
+    active?.close(CLOSE_REPLACED);
+    active = socket;
+    send(socket, { type: 'welcome', protocol: PROTOCOL_VERSION });
+    const pong = heartbeat(socket);
+    for (const { command } of pending.values()) sendCommand(socket, command);
+
+    socket.on('message', (data: Buffer) => {
+      const parsed = parseModuleMessage(data.toString());
+      if (!parsed.ok) return log(`Ignored a message from the module: ${parsed.error}`);
+      const { message } = parsed;
+      switch (message.type) {
+        case 'pong':
+          return pong(message.seq, message.foundryConnected);
+        case 'command-result':
+          return pending.get(message.id)?.settle(message);
+        case 'chat':
+          onChat(message, client).then(
+            () => send(socket, { type: 'chat-received', messageId: message.messageId }),
+            (error: unknown) => {
+              log(`Could not handle chat message ${message.messageId}: ${String(error)}`);
+              // The module sends it again once it has reconnected.
+              socket.close();
+            },
+          );
+          return;
+        default:
+          log(`Ignored an unexpected ${message.type} from the module`);
+      }
+    });
+  }
+
+  const server = new WebSocketServer({ host, port, maxPayload: MAX_PAYLOAD_BYTES });
+  server.on('connection', (socket) => {
+    const tooLate = setTimeout(() => socket.terminate(), timing.helloMs);
+    socket.on('error', (error) => log(`Connection error: ${error.message}`));
+    socket.on('close', () => {
+      clearTimeout(tooLate);
+      if (socket !== active) return;
+      active = null;
+      log('The module disconnected');
+    });
+    socket.once('message', (data: Buffer) => {
+      clearTimeout(tooLate);
+      const refuse = (reason: 'bad-token' | 'protocol-mismatch') => {
+        log(`Refused a connection: ${reason}`);
+        send(socket, { type: 'refused', protocol: PROTOCOL_VERSION, reason });
+        socket.close();
+      };
+      const parsed = parseModuleMessage(data.toString());
+      if (!parsed.ok || parsed.message.type !== 'hello') {
+        log(`Closed a connection that did not start with a hello${parsed.ok ? '' : `: ${parsed.error}`}`);
+        socket.close();
+        return;
+      }
+      const { token: given, protocol, worldId, userId, versions } = parsed.message;
+      if (!sameToken(given, token)) return refuse('bad-token');
+      if (protocol !== PROTOCOL_VERSION) return refuse('protocol-mismatch');
+      log(`The module connected from world ${worldId} (Foundry ${versions.foundry}, dnd5e ${versions.system})`);
+      welcome(socket, { worldId, userId });
+    });
+  });
+  await new Promise<void>((resolve, reject) => {
+    server.once('listening', resolve);
+    server.once('error', reject);
+  });
+  const { address, port: actualPort } = server.address() as AddressInfo;
+
+  return {
+    address,
+    port: actualPort,
+    lastHealthyAt: () => healthyAt,
+    execute(command) {
+      const running = pending.get(command.id);
+      if (running) return running.result;
+      const { promise, resolve, reject } = Promise.withResolvers<CommandResult>();
+      const settle = (result: CommandResult | Error) => {
+        clearTimeout(timer);
+        pending.delete(command.id);
+        if (result instanceof Error) reject(result);
+        else resolve(result);
+      };
+      const timer = setTimeout(
+        () => settle(new Error(`No answer to command ${command.id} (${command.name}) in time`)),
+        timing.commandMs,
+      );
+      pending.set(command.id, { command, result: promise, settle });
+      if (active) sendCommand(active, command);
+      return promise;
+    },
+    close() {
+      for (const { settle } of [...pending.values()]) settle(new Error('The bridge closed'));
+      for (const socket of server.clients) socket.terminate();
+      return new Promise((resolve) => server.close(() => resolve()));
+    },
+  };
+}

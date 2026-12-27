@@ -4,7 +4,10 @@ import { describeIssues } from './issues';
 import { LIMITS } from './limits';
 
 /** Raise this when a change to these messages or to a command would break the other side. */
-export const PROTOCOL_VERSION = 1;
+export const PROTOCOL_VERSION = 2;
+
+/** The WebSocket close code when a newer DM client takes over. The older one must not come back. */
+export const CLOSE_REPLACED = 4001;
 
 // Any version is accepted here, so that a mismatch can be reported instead of looking like garbage.
 const protocol = z.int().positive();
@@ -64,7 +67,10 @@ const authorSchema = z.strictObject({ userId: foundryIdSchema, name: z.string().
 /** An actor a message claims. The DM's client looks the ownership up itself; it is not from the message. */
 const claimedActorSchema = z.strictObject({ id: foundryIdSchema, ownedByAuthor: z.boolean() });
 
-/** `messageId` is Foundry's id for the chat message, so an event that is sent again can be recognised. */
+/**
+ * Sent again on every connection until the service answers `chat-received`, so the service may get
+ * one twice. `messageId` is Foundry's id for the chat message, so a repeat can be recognised.
+ */
 const chatSchema = z.strictObject({
   type: z.literal('chat'),
   messageId: foundryIdSchema,
@@ -139,6 +145,9 @@ const refusedSchema = z.strictObject({
 /** An ordinary message because a browser cannot see WebSocket ping frames. */
 const pingSchema = z.strictObject({ type: z.literal('ping'), seq });
 
+/** The service has taken charge of a chat event. The module will not send it again. */
+const chatReceivedSchema = z.strictObject({ type: z.literal('chat-received'), messageId: foundryIdSchema });
+
 /**
  * `id` makes a retry safe: the module records the ids it has applied and answers a repeat with the
  * stored result. Name and arguments are checked by `parseCommand`, which can answer a bad command.
@@ -150,7 +159,13 @@ const commandSchema = z.strictObject({
   args: z.unknown(),
 });
 
-const serviceMessageSchema = z.discriminatedUnion('type', [welcomeSchema, refusedSchema, pingSchema, commandSchema]);
+const serviceMessageSchema = z.discriminatedUnion('type', [
+  welcomeSchema,
+  refusedSchema,
+  pingSchema,
+  chatReceivedSchema,
+  commandSchema,
+]);
 
 // -------------------------------------------------------------------------------------------------
 

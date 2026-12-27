@@ -1,7 +1,7 @@
 import { fileURLToPath } from 'node:url';
 import { defineConfig } from 'vite';
 import packageJson from '../package.json' with { type: 'json' };
-import { MODULE_ID } from '../src/id.ts';
+import { MODULE_ID } from '../../shared/src/module-id.ts';
 import { manifest } from './manifest.ts';
 
 const SCRIPT = 'index.js';

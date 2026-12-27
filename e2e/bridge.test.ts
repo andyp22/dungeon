@@ -1,0 +1,281 @@
+import { randomBytes } from 'node:crypto';
+import { mkdtempSync, rmSync } from 'node:fs';
+import { tmpdir } from 'node:os';
+import { join } from 'node:path';
+import { fileURLToPath } from 'node:url';
+import { type ChatEvent, MODULE_ID } from '@dungeon/shared';
+import type { Browser, Page } from 'playwright';
+import { afterAll, beforeAll, describe, expect, it, vi } from 'vitest';
+import { installModule } from '../module/build/install.ts';
+import { type Bridge, startBridge } from '../service/src/bridge/server';
+import { runKeeper } from '../service/src/keeper/keeper';
+import { createSignIn } from '../service/src/keeper/sign-in';
+import { FOUNDRY_URL, WORLD, assertFoundryClosed, createWorld, dataPath, killFoundry, removeWorld, startFoundry } from './foundry';
+
+const TOKEN = randomBytes(32).toString('hex');
+const PASSWORD = randomBytes(12).toString('hex');
+const DM = { user: 'Test DM', password: PASSWORD };
+const PLAYER = { user: 'Test Player', password: PASSWORD };
+const GAMEMASTER = { user: 'Gamemaster', password: PASSWORD };
+const BRIDGE_PORT = 3114;
+const HEALTHY_WITHIN_MS = 90_000;
+
+const profileDir = mkdtempSync(join(tmpdir(), 'dungeon-e2e-'));
+const chats: ChatEvent[] = [];
+const log = vi.fn((line: string) => console.log(line));
+const loggedCount = (text: string) => log.mock.calls.filter(([line]) => line.includes(text)).length;
+
+let browser: Browser;
+let player: Page;
+let bridge: Bridge | null = null;
+let stopKeeper = async () => {};
+
+const signIn = (who: { user: string; password: string } = DM) =>
+  createSignIn({
+    foundry: { url: FOUNDRY_URL, ...who },
+    bridge: { url: `ws://127.0.0.1:${BRIDGE_PORT}`, token: TOKEN },
+    profileDir,
+  })(new AbortController().signal);
+
+async function openBridge() {
+  bridge = await startBridge({
+    host: '127.0.0.1',
+    port: BRIDGE_PORT,
+    token: TOKEN,
+    onChat: (event) => {
+      chats.push(event);
+      return Promise.resolve();
+    },
+    log,
+  });
+}
+async function closeBridge() {
+  await bridge?.close();
+  bridge = null;
+}
+function startKeeper() {
+  const stop = new AbortController();
+  const running = runKeeper({ signIn: () => signIn(), lastHealthyAt: () => bridge?.lastHealthyAt() ?? 0, log, signal: stop.signal });
+  stopKeeper = async () => {
+    stop.abort();
+    await running;
+  };
+}
+const healthy = (since = Date.now()) =>
+  vi.waitFor(() => expect(bridge?.lastHealthyAt()).toBeGreaterThan(since), { timeout: HEALTHY_WITHIN_MS, interval: 200 });
+const post = (id: string, text: string) => {
+  if (!bridge) throw new Error('no bridge');
+  return bridge.execute({ id, name: 'post_chat', args: { text } });
+};
+
+/** Signs a person in, in a browser of their own. */
+async function visit({ user, password }: { user: string; password: string }, storage: Record<string, string> = {}) {
+  const context = await browser.newContext({ viewport: { width: 1600, height: 900 } });
+  await context.addInitScript((entries) => {
+    for (const [key, value] of Object.entries(entries)) localStorage.setItem(key, value);
+  }, storage);
+  const page = await context.newPage();
+  await page.goto(`${FOUNDRY_URL}/join`);
+  await page.locator('select[name="userid"]').selectOption({ label: user });
+  await page.locator('input[name="password"]').fill(password);
+  await page.locator('button[name="join"]').click();
+  await gameReady(page);
+  if ((await page.evaluate(() => game.world.id)) !== WORLD) throw new Error('not the test world');
+  return page;
+}
+const gameReady = (page: Page) =>
+  page.waitForFunction(() => (globalThis as { game?: { ready?: boolean } }).game?.ready === true, null, { timeout: 180_000 });
+
+/** Types into Foundry's own chat box, as a player does. */
+async function type(text: string) {
+  await player.evaluate(() => (globalThis as unknown as { ui: { sidebar: { changeTab: (a: string, b: string) => void } } }).ui.sidebar.changeTab('chat', 'primary'));
+  const box = player.locator('#chat-message');
+  await box.fill(text);
+  await box.press('Enter');
+}
+const typedAs = (text: string) => chats.filter(({ content }) => content.includes(text));
+const arrives = (text: string) =>
+  vi.waitFor(() => {
+    expect(typedAs(text)).toHaveLength(1);
+    return typedAs(text)[0];
+  }, { timeout: HEALTHY_WITHIN_MS });
+const inChat = (id: string) =>
+  player.evaluate((messageId) => [...game.messages].filter((message) => message.id === messageId).map(({ content }) => content), id);
+const countInChat = (text: string) =>
+  player.evaluate((wanted) => [...game.messages].filter(({ content }) => content.includes(wanted)).length, text);
+
+beforeAll(async () => {
+  assertFoundryClosed();
+  installModule(fileURLToPath(new URL(`../module/dist/${MODULE_ID}`, import.meta.url)), dataPath);
+  createWorld();
+  process.env.PLAYWRIGHT_BROWSERS_PATH = '0';
+  const { chromium } = await import('playwright');
+  browser = await chromium.launch({ channel: 'chromium' });
+});
+afterAll(async () => {
+  await stopKeeper();
+  await closeBridge();
+  await browser?.close();
+  await killFoundry();
+  removeWorld();
+  rmSync(profileDir, { recursive: true, force: true, maxRetries: 10, retryDelay: 500 });
+});
+
+describe('signing in', () => {
+  it('says when Foundry is not running', async () => {
+    await expect(signIn()).rejects.toThrow(/does not answer/);
+  });
+
+  it('says what is wrong with the user or the world', async () => {
+    await startFoundry();
+    const admin = await visit({ user: 'Gamemaster', password: '' });
+    await admin.evaluate(
+      async ({ users, password }) => {
+        const { User, game: world } = globalThis as unknown as {
+          User: { create: (data: object) => Promise<unknown> };
+          game: { user: { update: (data: object) => Promise<unknown> }; settings: { set: (...args: unknown[]) => Promise<unknown> } };
+        };
+        for (const user of users) await User.create(user);
+        await world.settings.set('dnd5e', 'rulesVersion', 'legacy');
+        await world.user.update({ password });
+      },
+      { password: PASSWORD, users: [{ name: DM.user, password: PASSWORD, role: 4 }, { name: PLAYER.user, password: PASSWORD, role: 1 }] },
+    );
+    await admin.context().close();
+
+    await expect(signIn({ user: 'Nobody', password: PASSWORD })).rejects.toThrow(/no user named "Nobody"/);
+    await expect(signIn({ ...DM, password: 'wrong' })).rejects.toThrow(/refused the password/);
+    await expect(signIn(PLAYER)).rejects.toThrow(/not a Game Master/);
+    await expect(signIn()).rejects.toThrow(/not enabled in world dungeon-test/);
+  });
+
+  it('connects once the module is enabled', async () => {
+    const admin = await visit(GAMEMASTER);
+    await admin.evaluate(
+      (id) =>
+        (globalThis as unknown as { game: { settings: { set: (...args: unknown[]) => Promise<unknown> } } }).game.settings.set(
+          'core',
+          'moduleConfiguration',
+          { [id]: true },
+        ),
+      MODULE_ID,
+    );
+    await admin.context().close();
+
+    await openBridge();
+    startKeeper();
+    await healthy();
+    player = await visit(PLAYER);
+  });
+
+  it('refuses while the user is signed in elsewhere', async () => {
+    await expect(
+      createSignIn({
+        foundry: { url: FOUNDRY_URL, ...DM },
+        bridge: { url: `ws://127.0.0.1:${BRIDGE_PORT}`, token: TOKEN },
+        profileDir: join(profileDir, 'second'),
+      })(new AbortController().signal),
+    ).rejects.toThrow(/already signed in elsewhere/);
+  });
+});
+
+describe('playing', () => {
+  it('relays what the player types, and whispers to the DM', async () => {
+    await type('I open the door');
+    const event = await arrives('I open the door');
+    expect(event).toMatchObject({ author: { name: PLAYER.user, isGm: false }, whisperTo: [] });
+
+    await type(`/w [${DM.user}] I pocket the ring`);
+    const whisper = await arrives('I pocket the ring');
+    expect(whisper?.whisperTo).toHaveLength(1);
+  });
+
+  it('posts as the DM, as text and nothing more', async () => {
+    const result = await post('hello', 'Roll <b>[[1d20]]</b>\nNow');
+    if (!result.ok) throw new Error(result.error.message);
+    const { messageId } = result.data as { messageId: string };
+    await vi.waitFor(async () => expect(await inChat(messageId)).toHaveLength(1));
+    const shown = player.locator(`#chat [data-message-id="${messageId}"] .message-content`);
+    await vi.waitFor(async () => expect((await shown.innerText()).replaceAll('\u2060', '')).toBe('Roll <b>[[1d20]]</b>\nNow'));
+    expect(await shown.locator('a, b').count()).toBe(0);
+  });
+
+  it('answers a repeated command without posting again', async () => {
+    const first = await post('once', 'You hear a click');
+    expect(first.ok).toBe(true);
+    expect(await post('once', 'You hear a click')).toEqual(first);
+    expect(await countInChat('You hear a click')).toBe(1);
+  });
+
+  it('gives the player neither the token nor the record of commands', async () => {
+    const found = await player.evaluate(async () => ({
+      storage: JSON.stringify(localStorage),
+      databases: await indexedDB.databases(),
+      world: JSON.stringify((game as unknown as { data: unknown }).data),
+    }));
+    expect(found.world).toContain('Test Player');
+    expect(found.storage + found.world).not.toContain(TOKEN);
+    expect(found.world).not.toContain('"once"');
+    expect(found.databases.filter(({ name }) => name?.startsWith(MODULE_ID))).toEqual([]);
+  });
+});
+
+describe('recovering', () => {
+  const signIns = () => loggedCount('The DM is signed in');
+
+  it('reconnects after the service was away, with the chat of that time and no second sign-in', async () => {
+    const before = signIns();
+    await closeBridge();
+    await type('Is anyone there?');
+    await new Promise((resolve) => setTimeout(resolve, 3000));
+    expect(typedAs('Is anyone there?')).toHaveLength(0);
+    await openBridge();
+    await arrives('Is anyone there?');
+    expect(typedAs('I open the door')).toHaveLength(1);
+    expect(signIns()).toBe(before);
+    expect((await post('once', 'You hear a click')).ok).toBe(true);
+    expect(await countInChat('You hear a click')).toBe(1);
+  });
+
+  it('keeps the record and the missed chat over a restart of the keeper', async () => {
+    const first = await post('before-restart', 'The torch goes out');
+    await stopKeeper();
+    await closeBridge();
+    await type('I light another');
+    await openBridge();
+    startKeeper();
+    await arrives('I light another');
+    expect(typedAs('Is anyone there?')).toHaveLength(1);
+    expect(await post('before-restart', 'The torch goes out')).toEqual(first);
+    expect(await countInChat('The torch goes out')).toBe(1);
+  });
+
+  it('loads the page again after a short loss of the Foundry connection', async () => {
+    // A second GM with a setting of its own, pointed at nothing so that it does not take over.
+    const page = await visit(GAMEMASTER, {
+      [`${MODULE_ID}.bridge`]: JSON.stringify({ url: 'ws://127.0.0.1:9', token: 'x' }),
+    });
+    await page.evaluate(() => {
+      Object.assign(globalThis, { marker: true });
+      (game.socket.io as unknown as { engine: { close: () => void } }).engine.close();
+    });
+    await page.waitForFunction(() => !('marker' in globalThis), null, { timeout: 30_000 });
+    await gameReady(page);
+    await page.context().close();
+  });
+
+  it('signs in again after the Foundry server crashed and came back', async () => {
+    const first = await post('before-crash', 'The ground shakes');
+    const before = signIns();
+    await player.context().close();
+    await killFoundry();
+    await startFoundry();
+    await vi.waitFor(() => expect(signIns()).toBeGreaterThan(before), { timeout: 200_000, interval: 500 });
+    await healthy();
+    player = await visit(PLAYER);
+    expect(await post('before-crash', 'The ground shakes')).toEqual(first);
+    expect(await countInChat('The ground shakes')).toBe(1);
+    await type('We made it');
+    await arrives('We made it');
+  });
+});

@@ -12,11 +12,15 @@
     "module"
   ],
   "scripts": {
-    "typecheck": "tsc -p shared && tsc -p service && tsc -p module && tsc -p module/build && tsc -p .",
+    "typecheck": "tsc -p shared && tsc -p service && tsc -p module && tsc -p module/build && tsc -p e2e && tsc -p .",
     "lint": "eslint . --max-warnings 0",
     "test": "node scripts/run-from-real-path.mjs node_modules/vitest/vitest.mjs run",
     "test:integration": "node scripts/run-from-real-path.mjs node_modules/vitest/vitest.mjs run --config vitest.integration.config.ts",
+    "test:e2e": "npm run build && node scripts/run-from-real-path.mjs node_modules/vitest/vitest.mjs run --config vitest.e2e.config.ts",
     "build": "npm run build --workspaces --if-present",
+    "start": "node --env-file-if-exists=.env --import tsx service/src/main.ts",
+    "browser:install": "node scripts/install-browser.mjs",
+    "module:install": "npm run build && node --env-file-if-exists=.env --import tsx module/build/install-cli.ts",
     "check": "npm run typecheck && npm run lint && npm run test && npm run build",
     "db:up": "docker compose up -d --wait",
     "db:down": "docker compose down",
@@ -25,7 +29,9 @@
   "devDependencies": {
     "@eslint/js": "^10.0.1",
     "@types/node": "^26.6.12",
+    "@types/ws": "^8.18.2",
     "eslint": "^10.17.0",
+    "fake-indexeddb": "^6.2.9",
     "tsx": "^4.23.16",
     "typescript": "~6.0.3",
     "typescript-eslint": "^8.77.0",

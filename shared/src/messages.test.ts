@@ -143,6 +143,7 @@ describe('messages from the service', () => {
   it.each([
     ['welcome', { type: 'welcome', protocol: PROTOCOL_VERSION }],
     ['refusal', { type: 'refused', protocol: PROTOCOL_VERSION, reason: 'bad-token' }],
+    ['receipt for a chat event', { type: 'chat-received', messageId: 'message000000001' }],
     ['refusal of another version', { type: 'refused', protocol: PROTOCOL_VERSION + 1, reason: 'protocol-mismatch' }],
     ['ping', { type: 'ping', seq: 7 }],
     ['command', { type: 'command', id: 'c1', name: 'post_chat', args: { text: 'Hello' } }],

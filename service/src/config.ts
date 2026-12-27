@@ -19,7 +19,8 @@ const configSchema = databaseSchema
     GM_MODEL: z.string().default('claude-opus-5-6'),
     FOUNDRY_URL: z.url({ protocol: /^https?$/, error: 'must be an http:// or https:// URL' }).default('http://127.0.0.1:30000'),
     FOUNDRY_DM_USER: z.string().default('Dungeon Master'),
-    FOUNDRY_DM_PASSWORD: z.string().default(''),
+    // Without one, any player could pick the DM on the join page and read everything.
+    FOUNDRY_DM_PASSWORD: z.string({ error: 'must be set; give the DM user a password in Foundry first' }),
     BRIDGE_TOKEN: z.string({ error: 'must be set; the README says how to make one' }).min(32, 'must have at least 32 characters').max(LIMITS.token, `must have at most ${LIMITS.token} characters`),
     BRIDGE_PORT: z.coerce.number().int().min(1).max(65535).default(3100),
   })
