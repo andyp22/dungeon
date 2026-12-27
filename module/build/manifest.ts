@@ -1,4 +1,4 @@
-import { MODULE_ID } from '../src/id.ts';
+import { MODULE_ID } from '../../shared/src/module-id.ts';
 
 /** The manifest Foundry reads (fields checked against 13.351). `script` is the built entry file. */
 export const manifest = (version: string, script: string) => ({

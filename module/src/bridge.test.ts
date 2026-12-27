@@ -1,0 +1,249 @@
+import { CLOSE_REPLACED, type ModuleMessage, PROTOCOL_VERSION, type ServiceMessage, parseModuleMessage } from '@dungeon/shared';
+import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
+import { MAX_RETRY_MS, SILENCE_MS, startBridge } from './bridge';
+import type { ChatLogEntry } from './chat';
+import { fakeFoundry, memoryStore } from './fakes';
+
+const TOKEN = 'not-a-real-token-0123456789abcdef';
+const URL = 'ws://127.0.0.1:3100';
+
+/** The service's end of a connection. */
+class FakeSocket extends EventTarget {
+  sent: ModuleMessage[] = [];
+  closed = false;
+  send(raw: string) {
+    if (this.closed) throw new Error('sent on a closed socket');
+    const parsed = parseModuleMessage(raw);
+    if (!parsed.ok) throw new Error(parsed.error);
+    this.sent.push(parsed.message);
+  }
+  close(code = 1000) {
+    if (this.closed) return;
+    this.closed = true;
+    this.dispatchEvent(Object.assign(new Event('close'), { code }));
+  }
+  open() {
+    this.dispatchEvent(new Event('open'));
+  }
+  async receive(message: ServiceMessage | string) {
+    const data = typeof message === 'string' ? message : JSON.stringify(message);
+    this.dispatchEvent(Object.assign(new Event('message'), { data }));
+    await vi.advanceTimersByTimeAsync(0);
+  }
+  async welcome() {
+    this.open();
+    await this.receive({ type: 'welcome', protocol: PROTOCOL_VERSION });
+  }
+  chats = () => this.sent.filter((message) => message.type === 'chat').map((message) => message.messageId);
+}
+
+const typed = (id: string): ChatLogEntry => ({
+  id: id.padEnd(16, '0'),
+  author: { id: 'player0000000001', name: 'Ann', isGM: false },
+  alias: 'Tordek',
+  actorId: null,
+  actorOwnedByAuthor: false,
+  content: id,
+  whisper: [],
+});
+
+let foundry: ReturnType<typeof fakeFoundry>;
+let store: ReturnType<typeof memoryStore>;
+let sockets: FakeSocket[];
+let bridge: Awaited<ReturnType<typeof startBridge>>;
+const log = { info: vi.fn(), error: vi.fn() };
+const start = () =>
+  startBridge({
+    url: URL,
+    token: TOKEN,
+    foundry,
+    store,
+    log,
+    openSocket: (url) => {
+      expect(url).toBe(URL);
+      const socket = new FakeSocket();
+      sockets.push(socket);
+      return socket as unknown as WebSocket;
+    },
+  });
+const latest = () => {
+  const socket = sockets.at(-1);
+  if (!socket) throw new Error('no connection');
+  return socket;
+};
+
+beforeEach(async () => {
+  vi.useFakeTimers();
+  vi.clearAllMocks();
+  foundry = fakeFoundry();
+  store = memoryStore();
+  sockets = [];
+  bridge = await start();
+});
+afterEach(() => vi.useRealTimers());
+
+describe('connecting', () => {
+  it('introduces itself and says nothing else before the welcome', () => {
+    foundry.log.push(typed('hello'));
+    latest().open();
+    bridge.chatChanged();
+    expect(latest().sent).toEqual([
+      {
+        type: 'hello',
+        protocol: PROTOCOL_VERSION,
+        token: TOKEN,
+        worldId: 'test-world',
+        userId: 'dmUser0000000001',
+        versions: foundry.versions,
+      },
+    ]);
+  });
+
+  it('runs no command before the welcome', async () => {
+    latest().open();
+    await latest().receive({ type: 'command', id: 'c1', name: 'post_chat', args: { text: 'x' } });
+    expect(foundry.posted).toEqual([]);
+  });
+
+  it('tries again when the service is away, more and more slowly', async () => {
+    const waits: number[] = [];
+    for (let attempt = 0; attempt < 8; attempt++) {
+      const count = sockets.length;
+      const from = Date.now();
+      latest().close(1006);
+      while (sockets.length === count) await vi.advanceTimersToNextTimerAsync();
+      waits.push(Date.now() - from);
+    }
+    expect(waits.slice(0, 3)).toEqual([1000, 2000, 4000]);
+    expect(waits.at(-1)).toBe(MAX_RETRY_MS);
+  });
+
+  it('starts from the short wait again after a welcome', async () => {
+    for (let i = 0; i < 5; i++) {
+      latest().close(1006);
+      await vi.advanceTimersByTimeAsync(MAX_RETRY_MS);
+    }
+    await latest().welcome();
+    const count = sockets.length;
+    latest().close(1006);
+    await vi.advanceTimersByTimeAsync(1000);
+    expect(sockets).toHaveLength(count + 1);
+  });
+
+  it.each([
+    ['is refused', (socket: FakeSocket) => socket.receive({ type: 'refused', protocol: 1, reason: 'bad-token' })],
+    ['is replaced by a newer DM client', (socket: FakeSocket) => Promise.resolve(socket.close(CLOSE_REPLACED))],
+  ])('gives up when it %s, and says so', async (_case, end) => {
+    latest().open();
+    await end(latest());
+    latest().close();
+    await vi.advanceTimersByTimeAsync(MAX_RETRY_MS * 10);
+    expect(sockets).toHaveLength(1);
+    expect(log.error).toHaveBeenCalled();
+  });
+
+  it('drops a connection the service has gone silent on', async () => {
+    await latest().welcome();
+    await vi.advanceTimersByTimeAsync(SILENCE_MS - 1);
+    await latest().receive({ type: 'ping', seq: 1 });
+    await vi.advanceTimersByTimeAsync(SILENCE_MS - 1);
+    expect(sockets).toHaveLength(1);
+    await vi.advanceTimersByTimeAsync(2000);
+    expect(sockets[0]?.closed).toBe(true);
+    expect(sockets).toHaveLength(2);
+  });
+});
+
+describe('once welcome', () => {
+  beforeEach(() => latest().welcome());
+
+  it('answers a ping, and says when Foundry is away', async () => {
+    await latest().receive({ type: 'ping', seq: 7 });
+    foundry.online = false;
+    await latest().receive({ type: 'ping', seq: 8 });
+    expect(latest().sent.slice(1)).toEqual([
+      { type: 'pong', seq: 7, foundryConnected: true },
+      { type: 'pong', seq: 8, foundryConnected: false },
+    ]);
+  });
+
+  it('runs a command and returns the result', async () => {
+    await latest().receive({ type: 'command', id: 'c1', name: 'post_chat', args: { text: 'Welcome' } });
+    expect(foundry.posted).toEqual(['Welcome']);
+    expect(latest().sent.at(-1)).toMatchObject({ type: 'command-result', id: 'c1', ok: true });
+  });
+
+  it('keeps a result that comes after the connection dropped, for the repeat', async () => {
+    let finish: (id: string) => void = () => {};
+    foundry.postChat.mockImplementationOnce(() => new Promise((resolve) => (finish = resolve)));
+    const command = { type: 'command' as const, id: 'c1', name: 'post_chat', args: { text: 'x' } };
+    await latest().receive(command);
+    latest().close(1006);
+    finish('posted0000000001');
+    await vi.advanceTimersByTimeAsync(1000);
+    await latest().welcome();
+    await latest().receive(command);
+    expect(latest().sent.at(-1)).toMatchObject({ id: 'c1', ok: true, data: { messageId: 'posted0000000001' } });
+    expect(foundry.postChat).toHaveBeenCalledTimes(1);
+  });
+
+  it('ignores garbage', async () => {
+    await latest().receive('{');
+    expect(latest().sent).toHaveLength(1);
+    expect(log.error).toHaveBeenCalled();
+  });
+});
+
+describe('player chat', () => {
+  const confirm = (id: string) => latest().receive({ type: 'chat-received', messageId: id.padEnd(16, '0') });
+  const say = (id: string) => {
+    foundry.log.push(typed(id));
+    bridge.chatChanged();
+  };
+
+  it('is forwarded once', async () => {
+    await latest().welcome();
+    say('one');
+    say('two');
+    expect(latest().chats()).toEqual([typed('one').id, typed('two').id]);
+  });
+
+  it('typed while the service was away is forwarded in order afterwards', async () => {
+    say('one');
+    latest().close(1006);
+    say('two');
+    await vi.advanceTimersByTimeAsync(1000);
+    await latest().welcome();
+    expect(latest().chats()).toEqual([typed('one').id, typed('two').id]);
+  });
+
+  it('is sent again on the next connection only if the service did not confirm it', async () => {
+    await latest().welcome();
+    say('one');
+    say('two');
+    await confirm('one');
+    latest().close(1006);
+    await vi.advanceTimersByTimeAsync(1000);
+    await latest().welcome();
+    expect(latest().chats()).toEqual([typed('two').id]);
+  });
+
+  it('typed while the browser of the DM was away is forwarded when it returns', async () => {
+    foundry.log.push(typed('away'));
+    await start();
+    await latest().welcome();
+    expect(latest().chats()).toEqual([typed('away').id]);
+    await confirm('away');
+    await start();
+    await latest().welcome();
+    expect(latest().chats()).toEqual([]);
+  });
+
+  it('from before the DM first came to the world is left alone', async () => {
+    store = memoryStore();
+    foundry.log.push(typed('old'));
+    bridge = await start();
+    await latest().welcome();
+    expect(latest().chats()).toEqual([]);
+  });
+});

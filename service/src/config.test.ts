@@ -6,14 +6,14 @@ import { loadConfig, loadDatabaseUrl, loadTestDatabaseUrl } from './config';
 
 const TOKEN = '0123456789abcdef0123456789abcdef';
 const example = parseDotEnv(readFileSync(new URL('../../.env.example', import.meta.url), 'utf8'));
-const env: Record<string, string | undefined> = { ...example, BRIDGE_TOKEN: TOKEN };
+const env: Record<string, string | undefined> = { ...example, BRIDGE_TOKEN: TOKEN, FOUNDRY_DM_PASSWORD: 'dm-secret' };
 
 describe('loadConfig', () => {
-  it('reads .env.example once the token is filled in', () => {
+  it('reads .env.example once the token and the DM password are filled in', () => {
     expect(loadConfig(env)).toEqual({
       databaseUrl: 'postgres://dungeon:dungeon@127.0.0.1:5434/dungeon',
       gm: { provider: 'agent-sdk', model: 'claude-opus-5-6', apiKey: undefined },
-      foundry: { url: 'http://127.0.0.1:30000', user: 'Dungeon Master', password: '' },
+      foundry: { url: 'http://127.0.0.1:30000', user: 'Dungeon Master', password: 'dm-secret' },
       bridge: { host: '127.0.0.1', port: 3100, token: TOKEN },
     });
   });
@@ -22,8 +22,8 @@ describe('loadConfig', () => {
     expect(loadConfig({ ...env, BRIDGE_HOST: '0.0.0.0', HOST: '0.0.0.0' }).bridge.host).toBe('127.0.0.1');
   });
 
-  it('needs only the database and the token; the rest has defaults', () => {
-    const config = loadConfig({ DATABASE_URL: env.DATABASE_URL, BRIDGE_TOKEN: TOKEN });
+  it('needs only the database, the token and the DM password; the rest has defaults', () => {
+    const config = loadConfig({ DATABASE_URL: env.DATABASE_URL, BRIDGE_TOKEN: TOKEN, FOUNDRY_DM_PASSWORD: 'dm-secret' });
     expect(config).toEqual(loadConfig(env));
   });
 
@@ -36,6 +36,7 @@ describe('loadConfig', () => {
     ['DATABASE_URL', ''],
     ['DATABASE_URL', 'http://127.0.0.1/dungeon'],
     ['FOUNDRY_URL', 'file:///etc/passwd'],
+    ['FOUNDRY_DM_PASSWORD', ''],
     ['GM_PROVIDER', 'gpt'],
   ])('refuses %s=%j and names it', (name, value) => {
     expect(() => loadConfig({ ...env, [name]: value })).toThrow(new RegExp(name));
