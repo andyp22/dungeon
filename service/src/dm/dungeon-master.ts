@@ -1,26 +1,38 @@
-import { type ChatEvent, type CommandResult, LIMITS, clip } from '@dungeon/shared';
-import { sleep, untilAborted } from '../abort';
+import { type ChatEvent, LIMITS, type RollResultEvent, clip, htmlToText } from '@dungeon/shared';
+import { TimeUp, backoff, createClock, sleep, untilAborted } from '../abort';
 import type { Bridge, ModuleClient } from '../bridge/server';
 import { describeError } from '../db/errors';
-import { type GameStore, type Turn, storable } from '../db/store';
-import { HISTORY_TURNS, NOTES, SYSTEM_PROMPT, buildContext } from './prompt';
-import type { DmProvider } from './providers/types';
-import { htmlToText } from './text';
-import { TOOLS, createToolExecutor } from './tools';
+import { type GameStore, type Turn, storable, storableJson } from '../db/store';
+import { type Table, createToolExecutor, settleSteps } from './executor';
+import { type RunCommand, createCommander } from './foundry';
+import { MEMORY, type MemoryLimits, sumUp } from './memory';
+import { CONTEXT_LIMITS, HISTORY_TURNS, NOTES, NPCS, RECAP_PROMPT, SYSTEM_PROMPT, buildContext, buildRetelling, playerStory } from './prompt';
+import type { DmProvider, DmRequest } from './providers/types';
+import { whyNotAnswer } from './rolls';
+import { TOOLS } from './tools';
 
 /** How often a turn is tried before the players are told that there is no answer. */
 const MAX_ATTEMPTS = 3;
 export const GAVE_UP = 'The Dungeon Master cannot answer just now. Say something again in a moment to try once more.';
 export const LOST = 'My last reply may not have reached you. If you cannot see it, ask me to repeat it.';
+export const NOTHING_YET = 'There is nothing to recap yet. Our story is still to begin.';
 
-const TIMING = {
-  /** How long the model may take over one attempt. */
+/** A message that asks for a recap and says nothing else. */
+const RECAP = /^!?\s*recap\s*[.?!]*$/i;
+
+export const TIMING = {
+  /** How long the model may take over one attempt, not counting what it waits for. */
   turnMs: 300_000,
   /** The first wait before something that failed is tried again. It doubles each time. */
   retryMs: 2_000,
   maxRetryMs: 30_000,
   /** How long a model that was called off gets to say what it used. */
   graceMs: 1_000,
+  // See `Table`.
+  pollMs: 500,
+  rollMs: 600_000,
+  remindMs: 60_000,
+  resendMs: 15_000,
 };
 
 export interface DungeonMasterOptions {
@@ -31,6 +43,7 @@ export interface DungeonMasterOptions {
   /** Gets no chat, notes or narration: the user is a player too. */
   log: (message: string) => void;
   timing?: typeof TIMING;
+  memory?: MemoryLimits | undefined;
 }
 
 /**
@@ -38,57 +51,55 @@ export interface DungeonMasterOptions {
  * database: the messages before they are confirmed, the reply before it is posted. The id of the
  * command that posts it comes from the turn, so the module can tell a repeat.
  */
-export function createDungeonMaster({ storeFor, provider, model, execute, log, timing = TIMING }: DungeonMasterOptions) {
+export function createDungeonMaster({ storeFor, provider, model, execute, log, timing = TIMING, memory = MEMORY }: DungeonMasterOptions) {
   const stopping = new AbortController();
   const stop = stopping.signal;
   /** The games with a loop under way, and whether there may be more to do than it has seen. */
   const games = new Map<string, { again: boolean; done: Promise<void> }>();
   let receiving: Promise<unknown> = Promise.resolve();
 
-  /** The growing waits between tries. Each call waits once, and rejects when the service stops. */
-  function backoff() {
-    let wait = timing.retryMs;
-    return async () => {
-      await sleep(wait, stop);
-      stop.throwIfAborted();
-      wait = Math.min(wait * 2, timing.maxRetryMs);
-    };
-  }
-
   /** Does something in the database, however long that is away. What it must not lose is not lost. */
   async function insist<Result>(work: () => Promise<Result>): Promise<Result> {
-    const pause = backoff();
+    const pause = backoff(timing, stop);
     for (let tries = 0; ; tries++) {
       try {
         return await work();
       } catch (error) {
-        if (tries === 0) log(`Cannot reach the records, and keeps trying: ${describeError(error)}`);
         stop.throwIfAborted();
+        if (tries === 0) log(`Cannot reach the records, and keeps trying: ${describeError(error)}`);
         await pause();
       }
     }
   }
 
-  /** Has the model play the turn once. */
-  async function attempt(store: GameStore, turn: Turn): Promise<string> {
+  /** Has the model write one text. `use` gives what it needs, and says when its tools are done. */
+  async function write(
+    store: GameStore,
+    turn: Turn,
+    purpose: 'play' | 'recap' | 'summary',
+    use: (limits: { signal: AbortSignal; hold: ReturnType<typeof createClock>['hold']; fail: (error: unknown) => void }) => Promise<
+      Pick<DmRequest, 'system' | 'context'> & Partial<Pick<DmRequest, 'tools' | 'callTool'>> & { idle?: () => Promise<void> }
+    >,
+  ): Promise<string> {
     const broken = new AbortController();
-    const signal = AbortSignal.any([stop, broken.signal, AbortSignal.timeout(timing.turnMs)]);
-    const executor = createToolExecutor({ turnId: turn.id, store, signal, onFatal: (error) => broken.abort(error) });
+    const clock = createClock(timing.turnMs);
+    const signal = AbortSignal.any([stop, broken.signal, clock.signal]);
     const recording: Promise<void>[] = [];
+    let idle = () => Promise.resolve();
     try {
-      const [history, notes, steps] = await Promise.all([store.history(HISTORY_TURNS), store.notes(NOTES), store.steps(turn.id)]);
+      const { idle: toolsIdle, ...request } = await use({ signal, hold: clock.hold, fail: (error) => broken.abort(error) });
+      if (toolsIdle) idle = toolsIdle;
       signal.throwIfAborted();
       const run = provider.run({
+        tools: [],
+        callTool: () => Promise.resolve({ content: '{"error":"There are no tools."}', isError: true }),
+        ...request,
         model,
-        system: SYSTEM_PROMPT,
-        context: buildContext({ turn, history, notes, steps }),
-        tools: TOOLS,
-        callTool: executor.call,
         signal,
         recordUsage: (usage) => {
           recording.push(
             store
-              .recordUsage(turn.id, provider.name, usage)
+              .recordUsage(turn.id, purpose, provider.name, usage)
               .catch((error: unknown) => log(`Could not record the tokens used: ${describeError(error)}`)),
           );
         },
@@ -96,7 +107,7 @@ export function createDungeonMaster({ storeFor, provider, model, execute, log, t
       try {
         const reply = clip(storable(await untilAborted(run, signal)).trim(), LIMITS.content);
         // The model may have ended without waiting for its last call.
-        await executor.idle();
+        await idle();
         signal.throwIfAborted();
         if (!reply) throw new Error('the model said nothing');
         return reply;
@@ -109,23 +120,48 @@ export function createDungeonMaster({ storeFor, provider, model, execute, log, t
       // What ended the turn matters more than how the provider reacted to it.
       if (!signal.aborted) throw error;
       const reason: unknown = signal.reason;
-      const late = reason instanceof DOMException && reason.name === 'TimeoutError';
-      throw late ? new Error(`the model took longer than ${timing.turnMs / 1000} s`, { cause: error }) : reason;
+      throw reason instanceof TimeUp ? new Error(`the model took longer than ${timing.turnMs / 1000} s`, { cause: error }) : reason;
     } finally {
-      await executor.idle();
+      await idle();
+      clock.stop();
       await Promise.all(recording);
     }
   }
 
+  /** Has the model play the turn once. */
+  const attempt = (store: GameStore, turn: Turn, command: RunCommand) =>
+    write(store, turn, 'play', async ({ signal, hold, fail }) => {
+      const [history, notes, npcs, summaries, steps] = await Promise.all([
+        store.history(HISTORY_TURNS), store.notes(NOTES), store.npcs(NPCS), store.summaries(), store.steps(turn.id),
+      ]);
+      const executor = createToolExecutor({ turn, store, command, signal, timing, earlier: steps, hold, onFatal: fail });
+      const context = buildContext({ turn, history, notes, npcs, summaries, steps });
+      return { system: SYSTEM_PROMPT, context, tools: TOOLS, callTool: executor.call, idle: executor.idle };
+    });
+
+  /** Tells what has happened, from nothing but what those who read it have seen. */
+  async function recap(store: GameStore, turn: Turn): Promise<string> {
+    const audiences = turn.privateTo === null ? [null] : [null, turn.privateTo];
+    const [summaries, history] = await Promise.all([store.summaries(), store.history(HISTORY_TURNS)]);
+    const before = summaries.filter(({ audience }) => audiences.includes(audience));
+    const context = buildRetelling(before, playerStory(history, ...audiences), CONTEXT_LIMITS.history);
+    if (!context) return NOTHING_YET;
+    return write(store, turn, 'recap', () => Promise.resolve({ system: RECAP_PROMPT, context }));
+  }
+
   /** The reply to post, stored. */
-  async function compose(store: GameStore, turn: Turn): Promise<string> {
-    const pause = backoff();
+  async function compose(store: GameStore, turn: Turn, command: RunCommand): Promise<string> {
+    const table: Table = { turn, store, command, signal: stop, timing };
+    /** Finishes what an attempt left in the middle, so that the next one can be told of it. */
+    const settle = () => insist(() => settleSteps(table));
+    const pause = backoff(timing, stop);
     let { attempts } = turn;
     while (attempts < MAX_ATTEMPTS) {
+      await settle();
       attempts = await insist(() => store.startAttempt(turn.id));
       let reply: string;
       try {
-        reply = await attempt(store, turn);
+        reply = await (turn.kind === 'recap' ? recap(store, turn) : attempt(store, turn, command));
       } catch (error) {
         if (stop.aborted) {
           // Best effort: it only counts towards giving up.
@@ -138,37 +174,28 @@ export function createDungeonMaster({ storeFor, provider, model, execute, log, t
       }
       return insist(() => store.saveNarration(turn.id, reply));
     }
+    await settle();
     return insist(() => store.saveNarration(turn.id, GAVE_UP, { gaveUp: true }));
   }
 
-  /** Has the module post a text, until it says what became of it. The id must always go with the same text. */
-  async function post(id: string, text: string, turn: Turn, game: ModuleClient): Promise<CommandResult> {
-    const pause = backoff();
-    const args = turn.privateTo === null ? { text } : { text, to: [turn.privateTo] };
-    for (let tries = 0; ; tries++) {
-      let problem: string;
-      try {
-        const result = await untilAborted(execute({ id, name: 'post_chat', args }, game), stop);
-        if (result.ok || result.error.code === 'failed') return result;
-        problem = result.error.message;
-      } catch (error) {
-        stop.throwIfAborted();
-        problem = error instanceof Error ? error.message : String(error);
-      }
-      if (tries === 0) log(`Cannot post the DM's reply yet, and keeps trying: ${problem}`);
-      await pause();
-    }
-  }
-
   async function play(store: GameStore, turn: Turn, game: ModuleClient) {
-    const reply = turn.narration ?? (await compose(store, turn));
-    const result = await post(`turn-${turn.id}`, reply, turn, game);
-    if (!result.ok) {
+    const command = createCommander({ execute, game, signal: stop, timing, log });
+    /** The id must always go with the same text. */
+    const post = (id: string, text: string) => command(id, 'post_chat', turn.privateTo === null ? { text } : { text, to: [turn.privateTo] });
+    const reply = turn.narration ?? (await compose(store, turn, command));
+    const result = await post(`turn-${turn.id}`, reply);
+    if (!result.ok && result.code === 'failed') {
       // It may be there or not, and posting it again could show it twice.
-      log(`The DM's reply may not have been posted: ${result.error.message}`);
-      await post(`turn-${turn.id}-lost`, LOST, turn, game);
-    }
+      log(`The DM's reply may not have been posted: ${result.message}`);
+      await post(`turn-${turn.id}-lost`, LOST);
+    } else if (!result.ok) log(`Foundry refused the DM's reply: ${result.message}`);
     await insist(() => store.finishTurn(turn.id));
+
+    // Not needed for the next turn, which is then only given more to read.
+    const retell = (request: { system: string; context: string }) => write(store, turn, 'summary', () => Promise.resolve(request));
+    await sumUp({ store, retell, limits: memory }).catch((error: unknown) => {
+      if (!stop.aborted) log(`Could not sum up the older turns: ${describeError(error)}`);
+    });
   }
 
   /** Plays turns while there is anything to answer. */
@@ -217,6 +244,7 @@ export function createDungeonMaster({ storeFor, provider, model, execute, log, t
         character: speaker.actor?.ownedByAuthor && speaker.alias ? storable(speaker.alias) : null,
         fromGm: author.isGm,
         private: event.whisperTo.length > 0,
+        recap: RECAP.test(text.trim()),
         text,
       });
     } catch (error) {
@@ -234,6 +262,19 @@ export function createDungeonMaster({ storeFor, provider, model, execute, log, t
       const stored = receiving.then(() => store(event, game));
       receiving = stored.catch(() => {});
       return stored;
+    },
+    /** Takes charge of a roll: resolves once it is stored as the answer to its request, or ignored for good. */
+    receiveRoll: async (event: RollResultEvent, game: ModuleClient): Promise<void> => {
+      let verdict: string;
+      try {
+        // whyNotAnswer refuses any but a single roll.
+        const [roll] = storableJson(event.rolls) as RollResultEvent['rolls'];
+        verdict = roll ? await storeFor(game).answerRoll(event.requestId, roll, (request) => whyNotAnswer(request, event)) : 'it is no roll';
+      } catch (error) {
+        // eslint-disable-next-line preserve-caught-error
+        throw new Error(describeError(error));
+      }
+      if (verdict !== 'accepted') log(`Ignored a roll: ${verdict}`);
     },
     wake,
     /** Calls off what is under way. What is unfinished goes on after the next start. */

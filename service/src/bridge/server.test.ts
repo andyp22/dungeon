@@ -26,6 +26,7 @@ const command = { id: 'c1', name: 'post_chat' as const, args: { text: 'Hello' } 
 const applied = { type: 'command-result' as const, id: 'c1', ok: true as const, data: { messageId: 'posted0000000001' } };
 
 const onChat = vi.fn<(event: unknown, client: unknown) => Promise<void>>();
+const onRoll = vi.fn<(event: unknown, client: unknown) => Promise<void>>();
 const onConnect = vi.fn();
 const log = vi.fn();
 let bridge: Bridge;
@@ -71,11 +72,13 @@ const module = async (options?: Parameters<typeof connect>[1]) => {
 beforeEach(async () => {
   vi.clearAllMocks();
   onChat.mockResolvedValue();
+  onRoll.mockResolvedValue();
   bridge = await startBridge({
     host: '127.0.0.1',
     port: 0,
     token: TOKEN,
     onChat,
+    onRoll,
     onConnect,
     log,
     timing: { helloMs: 100, pingMs: 20, pongMs: 100, commandMs: 400, chatRetryMs: 10 },
@@ -222,6 +225,18 @@ describe('chat', () => {
   });
 });
 
+it('hands over a roll like chat: confirmed once it is taken, and tried again until then', async () => {
+  const roll = {
+    type: 'roll-result' as const, messageId: 'message000000003', requestId: 'r1', author: chat.author, actor: { id: 'actor00000000001', ownedByAuthor: true },
+    rolls: [{ formula: '1d20', total: 7, dice: [{ faces: 20, results: [{ result: 7, active: true }] }] }],
+  };
+  const client = await module();
+  onRoll.mockRejectedValueOnce(new Error('not yet'));
+  client.send(roll);
+  expect(await client.got('chat-received')).toEqual([{ type: 'chat-received', messageId: roll.messageId }]);
+  expect(onRoll.mock.calls).toEqual([[roll, GAME], [roll, GAME]]);
+});
+
 describe('a command', () => {
   it('waits for the module to connect', async () => {
     const result = bridge.execute(command, GAME);
@@ -311,6 +326,6 @@ it('listens on the given host only', () => {
 });
 
 it('fails to start when the port is taken', async () => {
-  const again = startBridge({ host: '127.0.0.1', port: bridge.port, token: TOKEN, onChat, onConnect, log });
+  const again = startBridge({ host: '127.0.0.1', port: bridge.port, token: TOKEN, onChat, onRoll, onConnect, log });
   await expect(again).rejects.toThrow(/EADDRINUSE/);
 });

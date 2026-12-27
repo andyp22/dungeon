@@ -10,9 +10,8 @@ import { installModule } from '../module/build/install.ts';
 import { type Bridge, type ModuleClient, startBridge } from '../service/src/bridge/server';
 import { gameStore } from '../service/src/db/store';
 import { migrateDatabase } from '../service/src/db/migrate';
-import { createDungeonMaster } from '../service/src/dm/dungeon-master';
-import { createProvider } from '../service/src/dm/providers';
-import { CANNED } from '../service/src/dm/providers/fake';
+import { TIMING, createDungeonMaster } from '../service/src/dm/dungeon-master';
+import { CANNED, type FakeStep, createFakeProvider } from '../service/src/dm/providers/fake';
 import { runKeeper } from '../service/src/keeper/keeper';
 import { createSignIn } from '../service/src/keeper/sign-in';
 import { openEmptyTestDatabase } from '../service/test/database';
@@ -39,16 +38,17 @@ let dm: ReturnType<typeof createDungeonMaster> | null = null;
 let connected: ModuleClient | null = null;
 let stopKeeper = async () => {};
 
-/** Has the fake DM answer chat from now on, as GM_PROVIDER=fake does. */
-function startDm() {
+/** Has the fake DM answer chat from now on, as GM_PROVIDER=fake does, or by a script. */
+function startDm(script?: FakeStep[][], timing = TIMING) {
   if (!database || !connected) throw new Error('not ready');
   const { db } = database;
   dm = createDungeonMaster({
     storeFor: (game) => gameStore(db, game),
-    provider: createProvider({ provider: 'fake', model: 'none', apiKey: undefined }),
+    provider: createFakeProvider(script),
     model: 'none',
     execute: (command, game) => (bridge ? bridge.execute(command, game) : Promise.reject(new Error('no bridge'))),
     log,
+    timing,
   });
   dm.wake(connected);
 }
@@ -73,6 +73,7 @@ async function openBridge() {
       if (dm) await dm.receive(event, game);
       chats.push(event);
     },
+    onRoll: (event, game) => (dm ? dm.receiveRoll(event, game) : Promise.reject(new Error('no DM'))),
     onConnect: (game) => {
       connected = game;
       dm?.wake(game);
@@ -80,13 +81,17 @@ async function openBridge() {
     log,
   });
 }
+/** When a bridge was last healthy. In the service one bridge lives as long as the keeper; here it is replaced. */
+let healthyAt = 0;
+const lastHealthyAt = () => Math.max(healthyAt, bridge?.lastHealthyAt() ?? 0);
 async function closeBridge() {
+  healthyAt = lastHealthyAt();
   await bridge?.close();
   bridge = null;
 }
 function startKeeper() {
   const stop = new AbortController();
-  const running = runKeeper({ signIn: () => signIn(), lastHealthyAt: () => bridge?.lastHealthyAt() ?? 0, blocked: () => bridge?.blocked() ?? null, log, signal: stop.signal });
+  const running = runKeeper({ signIn: () => signIn(), lastHealthyAt, blocked: () => bridge?.blocked() ?? null, log, signal: stop.signal });
   stopKeeper = async () => {
     stop.abort();
     await running;
@@ -312,6 +317,125 @@ describe('the fake DM', () => {
     await answers([[], [PLAYER.user], [], []]);
     expect(chats.slice(seen).map(({ content }) => content)).toEqual(['And now?']);
     await stopDm();
+  });
+});
+
+describe('rolls, state and compendiums', () => {
+  /** Runs in the browser of a Game Master of their own, never the DM's. */
+  const asGamemaster = async <Result>(work: (page: Page) => Promise<Result>) => {
+    const page = await visit(GAMEMASTER);
+    try {
+      return await work(page);
+    } finally {
+      await page.context().close();
+    }
+  };
+  const hitPoints = () =>
+    player.evaluate(() => {
+      const { actors } = game as unknown as { actors: { getName: (name: string) => { system: { attributes: { hp: { value: number } } } } | undefined } };
+      return actors.getName('Test Dwarf')?.system.attributes.hp.value;
+    });
+
+  it('has the player roll on a card, then takes the damage off the sheet', async () => {
+    await asGamemaster((page) =>
+      page.evaluate(async (name) => {
+        const { Actor, game: world } = globalThis as unknown as {
+          Actor: { create: (data: object) => Promise<unknown> };
+          game: { users: { getName: (name: string) => { id: string } } };
+        };
+        await Actor.create({
+          name: 'Test Dwarf', type: 'character', ownership: { default: 0, [world.users.getName(name).id]: 3 },
+          system: { attributes: { hp: { value: 12, max: 12 } } },
+        });
+      }, PLAYER.user),
+    );
+    startDm([
+      [
+        { tool: 'request_roll', input: { character: 'Test Dwarf', roll: { kind: 'skill', skill: 'prc' }, dc: 23, reason: 'A noise in the dark' } },
+        { tool: 'apply_damage', input: { character: 'Test Dwarf', damage: [{ amount: 5, type: 'fire' }] } },
+        { tool: 'set_condition', input: { character: 'Test Dwarf', condition: 'exhaustion', level: 2 } },
+        { tool: 'set_condition', input: { character: 'Test Dwarf', condition: 'exhaustion', level: 1 } },
+        { tool: 'set_condition', input: { character: 'Test Dwarf', condition: 'prone' } },
+        { tool: 'heal', input: { character: 'Test Dwarf', amount: 1 } },
+        { text: 'A burning beam falls on you.' },
+      ],
+      [{ text: 'The round one.' }],
+    ], { ...TIMING, remindMs: 2_000 });
+    await type('I listen at the door');
+    const button = player.locator('#chat [data-dungeon-roll]');
+    await button.waitFor({ timeout: 30_000 });
+    const card = player.locator('#chat .message', { has: player.locator('[data-dungeon-roll]') });
+    expect(await card.innerText()).toContain('A noise in the dark');
+    expect(await card.innerText()).not.toMatch(/\bDC\b|23/);
+    expect(await hitPoints()).toBe(12);
+
+    // Not what the DM waits for: the card stays, and a reminder comes, once.
+    await type('Which button do I press?');
+    await player.locator('#chat .message-content', { hasText: 'Test Dwarf: a roll is still waiting for you' }).waitFor({ state: 'attached', timeout: 30_000 });
+    await new Promise((resolve) => setTimeout(resolve, 3_000));
+    expect(await countInChat('a roll is still waiting for you')).toBe(1);
+    expect(await button.count()).toBe(1);
+
+    // The sidebar starts collapsed, with the chat log off the screen.
+    await player.evaluate(() => (globalThis as unknown as { ui: { sidebar: { expand: () => void } } }).ui.sidebar.expand());
+    await button.click();
+    await player.locator('#chat .message-content', { hasText: 'A burning beam falls on you.' }).waitFor({ timeout: 30_000 });
+    expect(await hitPoints()).toBe(8);
+    await vi.waitFor(async () => expect(await button.count()).toBe(0));
+    if (!database || !connected) throw new Error('not ready');
+    await vi.waitFor(async () => expect(await countInChat('The round one.')).toBe(1), { timeout: 30_000 });
+    await stopDm();
+    const [turn] = (await gameStore(database.db, connected).history(50)).slice(-2);
+    expect(turn?.events).toMatchObject([
+      { kind: 'roll', data: { who: 'Test Dwarf', roll: 'Perception check', total: expect.any(Number) as number }, secret: { dc: 23 } },
+      { kind: 'damage', data: { who: 'Test Dwarf', amount: 5, hp: 7 } },
+      { kind: 'condition', data: { condition: 'exhaustion', level: 2 } },
+      { kind: 'condition', data: { condition: 'exhaustion', level: 1 } },
+      { kind: 'condition', data: { condition: 'prone', active: true } },
+      { kind: 'healing', data: { amount: 1, hp: 8 } },
+    ]);
+  });
+
+  it('hides a compendium from the DM as soon as it is unticked in the settings', async () => {
+    let count = 0;
+    const search = async () => {
+      if (!bridge || !connected) throw new Error('no bridge');
+      const result = await bridge.execute({ id: `search-${++count}`, name: 'search_compendium', args: { query: '', compendium: 'dnd5e.items', page: 1 } }, connected);
+      if (!result.ok) throw new Error(result.error.message);
+      return (result.data as { total: number }).total;
+    };
+    expect(await search()).toBeGreaterThan(0);
+    await asGamemaster(async (page) => {
+      const tick = async (checked: boolean) => {
+        await page.evaluate(async (key) => {
+          const { settings } = game as unknown as { settings: { menus: Map<string, { type: new () => { render: (options: object) => Promise<unknown> } }> } };
+          const Menu = settings.menus.get(key)?.type;
+          if (!Menu) throw new Error('there is no such menu');
+          await new Menu().render({ force: true });
+        }, `${MODULE_ID}.compendiums`);
+        const form = page.locator(`#${MODULE_ID}-compendiums`);
+        await form.locator('input[name="dnd5e.items"]').setChecked(checked);
+        await form.locator('button[type="submit"]').click();
+        await form.waitFor({ state: 'detached' });
+      };
+      await tick(false);
+      await vi.waitFor(async () => expect(await search()).toBe(0));
+      await tick(true);
+      await vi.waitFor(async () => expect(await search()).toBeGreaterThan(0));
+    });
+  });
+});
+
+describe('a player who writes nonsense', () => {
+  it('cannot stop the chat with a roll whose dice are broken', async () => {
+    await player.evaluate(async (id) => {
+      const { ChatMessage: Chat } = globalThis as unknown as { ChatMessage: { create: (data: object) => Promise<unknown> } };
+      const term = { class: 'Die', evaluated: true, number: 1, faces: 20, modifiers: [], results: [null] };
+      await Chat.create({ rolls: [JSON.stringify({ class: 'Roll', formula: '1d20', terms: [term], total: 5, evaluated: true })], flags: { [id]: { rollResult: 'made-up' } } });
+    }, MODULE_ID);
+    expect(await player.evaluate((id) => [...game.messages].filter(({ flags }) => flags[id]?.rollResult === 'made-up').length, MODULE_ID)).toBe(1);
+    await type('Can you still hear me?');
+    await arrives('Can you still hear me?');
   });
 });
 

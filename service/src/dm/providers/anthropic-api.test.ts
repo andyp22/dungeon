@@ -73,6 +73,12 @@ describe('the Messages API provider', () => {
     });
   });
 
+  it('can ask without any tools', async () => {
+    const { client, sent } = stub(reply('end_turn', [said('Hello.')]));
+    expect(await createAnthropicProvider(client).run(request({ tools: [] }))).toBe('Hello.');
+    expect(sent[0]).not.toHaveProperty('tools');
+  });
+
   // What is written before a call may tell what the call is to keep secret.
   it('runs the tools it is asked to, sends the results back together and gives only what follows', async () => {
     const first = [{ type: 'thinking', thinking: '', signature: 'sig' }, said('One.'), call('1', 'one', { a: 1 }), call('2', 'bad')];

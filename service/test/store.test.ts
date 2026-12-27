@@ -1,7 +1,7 @@
 import { sql } from 'drizzle-orm';
 import { afterAll, beforeAll, beforeEach, describe, expect, it } from 'vitest';
 import { migrateDatabase } from '../src/db/migrate';
-import { MESSAGES_PER_TURN, type NewMessage, gameStore } from '../src/db/store';
+import { type GameChanges, MESSAGES_PER_TURN, type NewMessage, gameStore } from '../src/db/store';
 import { openEmptyTestDatabase } from './database';
 
 const GAME = { worldId: 'my-world', userId: 'dmUser0000000001' };
@@ -20,6 +20,7 @@ const said = (text: string, changes: Partial<NewMessage> = {}): NewMessage => ({
   character: 'Tordek',
   fromGm: false,
   private: false,
+  recap: false,
   text,
   ...changes,
 });
@@ -33,7 +34,7 @@ beforeAll(async () => {
 });
 afterAll(() => connection.close());
 beforeEach(async () => {
-  await connection.db.execute(sql`truncate turns, player_messages, tool_calls, gm_notes, token_usage`);
+  await connection.db.execute(sql`truncate turns, player_messages, tool_calls, gm_notes, token_usage, roll_requests, events, npcs, summaries`);
   store = gameStore(connection.db, GAME);
 });
 
@@ -164,7 +165,7 @@ describe('a turn', () => {
     await expect(theirs.startAttempt(id)).rejects.toThrow(/no such turn/);
     await expect(theirs.saveNarration(id, 'x')).rejects.toThrow(/no such turn/);
     await expect(theirs.runStep(id, { key: 'k', name: 'n', input: {} }, () => Promise.resolve(1))).rejects.toThrow(/no such turn/);
-    await expect(theirs.recordUsage(id, 'fake', { model: 'm', inputTokens: 1, outputTokens: 1, cacheReadTokens: 0, cacheWriteTokens: 0 })).rejects.toThrow();
+    await expect(theirs.recordUsage(id, 'play', 'fake', { model: 'm', inputTokens: 1, outputTokens: 1, cacheReadTokens: 0, cacheWriteTokens: 0 })).rejects.toThrow();
     await theirs.returnAttempt(id);
     await store.saveNarration(id, 'mine');
     await expect(theirs.finishTurn(id)).rejects.toThrow(/no such turn/);
@@ -182,7 +183,7 @@ describe('a step', () => {
 
   it('is done once, and a repeat gets the first result', async () => {
     const id = await begin();
-    const change = (game: { addNote: (text: string) => Promise<void> }) => game.addNote('The butler did it').then(() => ({ noted: [1, null] }));
+    const change = (game: Pick<GameChanges, 'addNote'>) => game.addNote('The butler did it').then(() => ({ noted: [1, null] }));
     expect(await store.runStep(id, step, change)).toEqual({ noted: [1, null] });
     expect(await store.runStep(id, step, change)).toEqual({ noted: [1, null] });
     expect(await store.notes(10)).toEqual(['The butler did it']);
@@ -191,7 +192,7 @@ describe('a step', () => {
 
   it('leaves nothing behind when it fails', async () => {
     const id = await begin();
-    const change = async (game: { addNote: (text: string) => Promise<void> }) => {
+    const change = async (game: Pick<GameChanges, 'addNote'>) => {
       await game.addNote('x');
       throw new Error('no');
     };
@@ -244,10 +245,243 @@ describe('what later turns are told', () => {
 it('keeps the tokens used, with their game and turn', async () => {
   await store.addMessage(said('one'));
   const { id } = await open();
-  await store.recordUsage(id, 'fake', { model: 'some-model', inputTokens: 1, outputTokens: 2, cacheReadTokens: 3, cacheWriteTokens: 4 });
+  await store.recordUsage(id, 'summary', 'fake', { model: 'some-model', inputTokens: 1, outputTokens: 2, cacheReadTokens: 3, cacheWriteTokens: 4 });
   const found = await connection.db.execute(sql`
-    select world_id, user_id, turn_id, provider, model, input_tokens, output_tokens, cache_read_tokens, cache_write_tokens from token_usage`);
+    select world_id, user_id, turn_id, purpose, provider, model, input_tokens, output_tokens, cache_read_tokens, cache_write_tokens from token_usage`);
   expect([...found]).toEqual([
-    { world_id: GAME.worldId, user_id: GAME.userId, turn_id: id, provider: 'fake', model: 'some-model', input_tokens: 1, output_tokens: 2, cache_read_tokens: 3, cache_write_tokens: 4 },
+    { world_id: GAME.worldId, user_id: GAME.userId, turn_id: id, purpose: 'summary', provider: 'fake', model: 'some-model', input_tokens: 1, output_tokens: 2, cache_read_tokens: 3, cache_write_tokens: 4 },
   ]);
+});
+
+describe('a step that changes something in Foundry', () => {
+  const step = { key: 'apply_damage:1', name: 'apply_damage', input: { amount: 3 } };
+  const hit = { kind: 'damage', data: { who: 'Tordek' }, secret: { dc: 15 }, hidden: false };
+  const begin = async () => {
+    await store.addMessage(said('one'));
+    return (await open()).id;
+  };
+
+  it('is known before it is done, and is told apart from one that is done', async () => {
+    const id = await begin();
+    const { seq, done } = await store.openStep(id, step);
+    expect(done).toBeUndefined();
+    expect(await store.openStep(id, step)).toEqual({ seq });
+    expect(await store.openSteps(id)).toEqual([{ ...step, seq }]);
+    expect(await store.steps(id)).toEqual([]);
+    expect(await store.closeStep(id, seq, { hp: 7 }, [hit])).toEqual({ hp: 7 });
+    expect(await store.openSteps(id)).toEqual([]);
+    expect(await store.steps(id)).toEqual([{ ...step, result: { hp: 7 } }]);
+    // What was done, not what is asked for now.
+    expect(await store.openStep(id, { ...step, input: { amount: 9 } })).toEqual({ seq, done: { value: { hp: 7 }, input: step.input } });
+  });
+
+  it('is recorded once: the first result and its events stay', async () => {
+    const id = await begin();
+    const { seq } = await store.openStep(id, step);
+    await store.closeStep(id, seq, { hp: 7 }, [hit]);
+    expect(await store.closeStep(id, seq, { hp: 1 }, [hit])).toEqual({ hp: 7 });
+    expect(await rows('events')).toBe(1);
+  });
+
+  it('can be taken back while it is open, and its number is never given again', async () => {
+    const id = await begin();
+    const { seq } = await store.openStep(id, step);
+    await store.dropStep(id, seq);
+    const again = await store.openStep(id, step);
+    expect(again.seq).toBeGreaterThan(seq);
+    await store.closeStep(id, again.seq, 1, []);
+    await store.dropStep(id, again.seq);
+    expect(await store.steps(id)).toHaveLength(1);
+  });
+
+  it('is refused once the reply is written', async () => {
+    const id = await begin();
+    await store.saveNarration(id, 'x');
+    await expect(store.openStep(id, step)).rejects.toThrow(/over/);
+  });
+
+  it.each(OTHERS)('cannot be touched by %s', async (_case, other) => {
+    const id = await begin();
+    const theirs = gameStore(connection.db, other);
+    const { seq } = await store.openStep(id, step);
+    await expect(theirs.openStep(id, step)).rejects.toThrow(/no such turn/);
+    await expect(theirs.closeStep(id, seq, 1, [hit])).rejects.toThrow();
+    await theirs.dropStep(id, seq);
+    expect(await theirs.openSteps(id)).toEqual([]);
+    expect(await store.openSteps(id)).toHaveLength(1);
+  });
+});
+
+describe('a roll request', () => {
+  const request = { requestId: 'turn-1-1', actorId: 'actor00000000001', roll: { kind: 'skill' as const, skill: 'prc' as const }, advantage: 'normal' as const };
+  const roll = { formula: '1d20', total: 7, dice: [{ faces: 20, results: [{ result: 7, active: true }] }] };
+  const begin = async ({ posted = true } = {}) => {
+    await store.addMessage(said('one'));
+    const { id } = await open();
+    await store.addRollRequest(id, request);
+    await store.addRollRequest(id, request);
+    if (posted) await store.rollPosted(request.requestId, [ANN]);
+    return id;
+  };
+
+  it('takes one answer, and shows it to who waits', async () => {
+    await begin();
+    expect(await store.rollStatus(request.requestId)).toMatchObject({ result: null, typedMs: null });
+    const check = (open: { actorId: string; asked: string[] }) => (open.actorId === request.actorId && open.asked[0] === ANN ? null : 'no');
+    expect(await store.answerRoll(request.requestId, roll, check)).toBe('accepted');
+    expect(await store.answerRoll(request.requestId, { ...roll, total: 20 }, check)).toMatch(/not open/);
+    expect((await store.rollStatus(request.requestId)).result).toEqual(roll);
+    expect(await store.closeRoll(request.requestId)).toEqual(roll);
+  });
+
+  it('refuses what does not fit, and stays open', async () => {
+    await begin();
+    expect(await store.answerRoll(request.requestId, roll, () => 'it is forged')).toBe('it is forged');
+    expect(await store.answerRoll(request.requestId, roll, () => null)).toBe('accepted');
+  });
+
+  it('that was given up takes no answer', async () => {
+    await begin();
+    expect(await store.closeRoll(request.requestId)).toBeNull();
+    expect(await store.answerRoll(request.requestId, roll, () => null)).toMatch(/not open/);
+  });
+
+  it('that nobody made is not open, and one not yet confirmed has to wait', async () => {
+    expect(await store.answerRoll('nothing', roll, () => null)).toMatch(/not open/);
+    await begin({ posted: false });
+    await expect(store.answerRoll(request.requestId, roll, () => null)).rejects.toThrow(/not confirmed/);
+  });
+
+  it('knows when someone who was asked types instead, and nobody else', async () => {
+    await store.addMessage(said('early'));
+    await begin();
+    await store.addMessage(said('hm', { authorId: BOB }));
+    expect((await store.rollStatus(request.requestId)).typedMs).toBeNull();
+    await store.addMessage(said('can I run?'));
+    expect((await store.rollStatus(request.requestId)).typedMs).toBeGreaterThanOrEqual(0);
+  });
+
+  it('does not take a message for an answer that waited before the card was there', async () => {
+    const id = await begin({ posted: false });
+    await store.addMessage(said('and another thing'));
+    await store.rollPosted(request.requestId, [ANN]);
+    expect((await store.rollStatus(request.requestId)).typedMs).toBeNull();
+    expect(id).toBeTruthy();
+  });
+
+  it.each(OTHERS)('does not notice what the same player types in the game of %s', async (_case, other) => {
+    await begin();
+    await gameStore(connection.db, other).addMessage(said('hello there'));
+    expect((await store.rollStatus(request.requestId)).typedMs).toBeNull();
+  });
+
+  it('keeps the time and the players of its first card when that is confirmed again', async () => {
+    await begin();
+    await connection.db.execute(sql`update roll_requests set posted_at = now() - interval '1 hour'`);
+    await store.rollPosted(request.requestId, [BOB]);
+    expect((await store.rollStatus(request.requestId)).waitedMs).toBeGreaterThan(3_000_000);
+    const asked: string[][] = [];
+    await store.answerRoll(request.requestId, roll, (open) => (asked.push(open.asked), null));
+    expect(asked).toEqual([[ANN]]);
+  });
+
+  it('that is closed at the same moment waits for that, and is then not open', async () => {
+    await begin();
+    let answered: Promise<string> | undefined;
+    await connection.db.transaction(async (tx) => {
+      await tx.execute(sql`update roll_requests set closed_at = now()`);
+      answered = store.answerRoll(request.requestId, roll, () => null);
+      await new Promise((resolve) => setTimeout(resolve, 200));
+    });
+    expect(await answered).toMatch(/not open/);
+    expect((await store.rollStatus(request.requestId)).result).toBeNull();
+  });
+
+  it.each(OTHERS)('is not there for %s', async (_case, other) => {
+    await begin();
+    const theirs = gameStore(connection.db, other);
+    expect(await theirs.answerRoll(request.requestId, roll, () => null)).toMatch(/not open/);
+    await expect(theirs.rollStatus(request.requestId)).rejects.toThrow();
+    expect(await theirs.closeRoll(request.requestId)).toBeNull();
+    expect((await store.rollStatus(request.requestId)).closed).toBe(false);
+  });
+});
+
+describe('what happened', () => {
+  it('is told with the turn it happened in', async () => {
+    await store.addMessage(said('one'));
+    const { id } = await open();
+    const { seq } = await store.openStep(id, { key: 'k', name: 'n', input: {} });
+    const happened = [{ kind: 'roll', data: { total: 7 }, secret: { dc: 10 }, hidden: false }, { kind: 'npc_roll', data: { total: 3 }, hidden: true }];
+    await store.closeStep(id, seq, 1, happened);
+    await store.saveNarration(id, 'x');
+    await store.finishTurn(id);
+    const [turn] = await store.history(10);
+    expect(turn?.events).toEqual([happened[0], { ...happened[1], secret: null }]);
+  });
+});
+
+describe('the people of the world', () => {
+  const save = async (npc: { name: string; notes?: string; agenda?: string }, key: string) => {
+    if (!(await store.openTurn())) await store.addMessage(said('one'));
+    return store.runStep((await open()).id, { key, name: 'update_npc', input: {} }, ({ saveNpc }) => saveNpc(npc).then(() => null));
+  };
+
+  it('are kept by name, and a change leaves the rest as it was', async () => {
+    await save({ name: 'Old Meg', notes: 'Runs the inn', agenda: 'Sell the ring' }, 'a');
+    await save({ name: 'Bram', notes: 'A guard' }, 'b');
+    await save({ name: 'old meg ', agenda: 'Flee' }, 'c');
+    expect(await store.npcs(10)).toEqual([
+      { name: 'Bram', notes: 'A guard', agenda: null },
+      { name: 'Old Meg', notes: 'Runs the inn', agenda: 'Flee' },
+    ]);
+    expect(await store.npcs(1)).toHaveLength(1);
+  });
+
+  it.each(OTHERS)('are not those of %s', async (_case, other) => {
+    await save({ name: 'Old Meg', notes: 'x' }, 'a');
+    expect(await gameStore(connection.db, other).npcs(10)).toEqual([]);
+  });
+});
+
+describe('summaries', () => {
+  it('replace the turns they cover', async () => {
+    for (const text of ['one', 'two', 'three']) await play(text, `reply to ${text}`);
+    const old = await store.unsummarised(10);
+    expect(old.map((turn) => texts(turn))).toEqual([['one'], ['two'], ['three']]);
+    const upTo = old[1]?.seq ?? 0;
+    await store.saveSummaries(upTo, [{ audience: null, audienceName: null, text: 'So far' }, { audience: ANN, audienceName: 'Ann', text: 'Secretly' }]);
+    await store.saveSummaries(upTo, [{ audience: null, audienceName: null, text: 'Again' }]);
+    expect(await store.summaries()).toEqual(expect.arrayContaining([
+      { audience: null, audienceName: null, text: 'So far' }, { audience: ANN, audienceName: 'Ann', text: 'Secretly' },
+    ]));
+    expect((await store.unsummarised(10)).map((turn) => texts(turn))).toEqual([['three']]);
+    expect((await store.history(10)).map((turn) => texts(turn))).toEqual([['three']]);
+    await store.saveSummaries(old[2]?.seq ?? 0, [{ audience: null, audienceName: null, text: 'Later' }]);
+    expect((await store.summaries()).map(({ text }) => text).sort()).toEqual(['Later', 'Secretly']);
+  });
+
+  it.each(OTHERS)('are not those of %s', async (_case, other) => {
+    await play('one', 'x');
+    const theirs = gameStore(connection.db, other);
+    await theirs.saveSummaries(1_000_000, [{ audience: null, audienceName: null, text: 'So far' }]);
+    expect(await store.summaries()).toEqual([]);
+    expect(await store.history(10)).toHaveLength(1);
+    expect(await store.unsummarised(10)).toHaveLength(1);
+  });
+});
+
+it('answers a request for a recap in a turn of its own, which is no part of the story', async () => {
+  await store.addMessage(said('one'));
+  await store.addMessage(said('recap', { recap: true }));
+  await store.addMessage(said('two'));
+  const seen = [];
+  for (let turn = await store.openTurn(); turn; turn = await store.openTurn()) {
+    seen.push([turn.kind, texts(turn)]);
+    await store.saveNarration(turn.id, 'x');
+    await store.finishTurn(turn.id);
+  }
+  expect(seen).toEqual([['play', ['one', 'two']], ['recap', ['recap']]]);
+  expect(await store.history(10)).toHaveLength(1);
+  expect(await store.unsummarised(10)).toHaveLength(1);
 });

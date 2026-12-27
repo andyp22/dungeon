@@ -9,7 +9,7 @@ import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import { SYSTEM_PROMPT } from '../src/dm/prompt';
 import { type QueryFn, createAgentSdkProvider } from '../src/dm/providers/agent-sdk';
 import { createAnthropicProvider } from '../src/dm/providers/anthropic-api';
-import type { DmProvider } from '../src/dm/providers/types';
+import type { DmProvider, DmTool } from '../src/dm/providers/types';
 import { TOOLS } from '../src/dm/tools';
 
 // The real SDKs, with Claude Code's own program, against a server here that plays the API. No model
@@ -88,6 +88,14 @@ const cut: Answer = (response) => {
   text(response, 0, 'The door creaks op');
   setTimeout(() => response.destroy(), 200);
 };
+/** A tool call that is complete, in a response that then breaks off. */
+const callsAndCuts: Answer = (response) => {
+  start(response);
+  part(response, 0, { type: 'tool_use', id: 'toolu_cut', name: noteTool(), input: {} }, { type: 'input_json_delta', partial_json: '{"text":"once"}' });
+  send(response, { type: 'content_block_stop', index: 0 });
+  setTimeout(() => response.destroy(), 1_000);
+};
+const noteTool = () => (JSON.parse(bodies.at(-1) ?? '') as { tools: { name: string }[] }).tools.find(({ name }) => name.endsWith('add_gm_note'))?.name;
 const overloaded: Answer = (response) => {
   start(response);
   text(response, 0, 'The door creaks op');
@@ -119,9 +127,9 @@ const agentSdk = () =>
 const messagesApi = () => createAnthropicProvider(new Anthropic({ apiKey: 'made-up', baseURL: url }));
 
 const callTool = vi.fn(() => Promise.resolve({ content: '"saved"', isError: false }));
-const run = (provider: DmProvider) =>
+const run = (provider: DmProvider, tools: readonly DmTool[] = TOOLS) =>
   provider.run({
-    model: 'claude-opus-5-6', system: SYSTEM_PROMPT, context: 'hello', tools: TOOLS, callTool, recordUsage: () => {}, signal: AbortSignal.timeout(50_000),
+    model: 'claude-opus-5-6', system: SYSTEM_PROMPT, context: 'hello', tools, callTool, recordUsage: () => {}, signal: AbortSignal.timeout(50_000),
   });
 
 describe('the Agent SDK', { timeout: 60_000 }, () => {
@@ -132,6 +140,21 @@ describe('the Agent SDK', { timeout: 60_000 }, () => {
     answers = script;
     expect(await run(agentSdk())).toBe(FULL);
     expect(bodies).toHaveLength(2);
+  });
+
+  // The game tools change something each time they are called.
+  it('runs a call once when its response breaks off after it', async () => {
+    callTool.mockClear();
+    answers = [callsAndCuts, says([FULL])];
+    expect(await run(agentSdk())).toBe(FULL);
+    expect(callTool).toHaveBeenCalledOnce();
+    expect(bodies[1]).toMatch(/toolu_cut.*tool_result/);
+  });
+
+  it('writes a text without any tools', async () => {
+    answers = [says([FULL])];
+    expect(await run(agentSdk(), [])).toBe(FULL);
+    expect((JSON.parse(bodies[0] ?? '') as { tools?: unknown[] }).tools ?? []).toEqual([]);
   });
 
   it('is not told who the user is or where the project is', async () => {

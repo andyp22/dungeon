@@ -1,6 +1,6 @@
 # Claude Dungeon Master for FoundryVTT
 
-Claude runs a D&D 5e (2014 rules) game inside FoundryVTT. So far you can talk to the DM in Foundry chat, in public and in private. It cannot roll dice, read sheets or change anything in Foundry yet: that is the next phase.
+Claude runs a D&D 5e (2014 rules) game inside FoundryVTT. You talk to the DM in Foundry chat, in public and in private. It asks you for rolls, rolls for its monsters, reads the characters' sheets and changes them, looks things up in your compendiums and remembers the story. It cannot use maps, tokens or combat yet: that is the next phase.
 
 - [You need](#you-need)
 - [Set up](#set-up)
@@ -9,6 +9,7 @@ Claude runs a D&D 5e (2014 rules) game inside FoundryVTT. So far you can talk to
 - [npm scripts](#npm-scripts)
 - [Other scripts](#other-scripts)
 - [Layout](#layout)
+- [Licences](#licences)
 - [Art and audio accounts](#art-and-audio-accounts)
 
 The design is in [docs/plan.md](docs/plan.md).
@@ -61,6 +62,17 @@ The token lasts a year. Then make a new one.
 
 3. Restart Foundry so that it finds the module, and launch the world.
 4. As a Game Master, enable "Claude Dungeon Master" under Game Settings, Manage Modules, and let the world reload.
+5. Create a character for yourself (type Player Character) and give your Player user the ownership level Owner. The DM only sees and changes characters that a player owns.
+
+### 4. Choose the compendiums (optional)
+
+The DM can search and read every compendium in the world, also those hidden from players, and can give items from them. To keep it out of some:
+
+1. Sign in with your own Game Master user, never as the DM. Give yourself one if you do not have it.
+2. Open Game Settings, Configure Settings, Claude Dungeon Master, Choose compendiums.
+3. Untick what the DM may not use, then Save. It takes effect at once.
+
+Every compendium starts ticked, and so does one you add later. For the DM an unticked compendium does not exist. Only Game Masters see the screen, but a player with developer tools could read the ids of the unticked compendiums. What the DM reads is used to answer you, so it is sent to Claude. It is not stored, logged or shown.
 
 ## Play
 
@@ -79,12 +91,28 @@ The service signs in as the DM in a hidden browser and says what is wrong if it 
 |---|---|
 | An ordinary message | The DM answers in chat, for everyone. |
 | `/w [Dungeon Master] text` | A private note. The DM whispers back to you alone, even if you whispered to others as well. Use the DM user's name if yours is different. |
-| A dice roll or an item card | No answer. |
+| `recap` or `!recap`, and nothing else | The DM tells what has happened so far. In a whisper it includes what only you know. Foundry does not accept `/recap`. |
+| A dice roll or an item card | No answer. Only a roll the DM asked for counts. |
 
 - What you type while the DM is thinking is answered together in its next reply.
+- After a reply, the DM may take a moment to sum up older turns. What you type then waits a little longer.
 - If the DM fails three times it says so in chat. Say something again to go on.
 - Foundry hides whispers on screen only: another player could read them with the browser's developer tools.
 - Another Game Master who types in chat is answered like a player, and the DM is told that they help to run the table.
+
+### Roll when the DM asks
+
+The DM posts a card with the check, the reason and a **Roll** button. Only the owner of the character can press it. Foundry rolls at once with the bonuses on your sheet, and the DM goes on with the result. You are never told the difficulty.
+
+- The DM waits up to 10 minutes. After that it goes on without a roll.
+- If you type instead of rolling, the card stays open. A minute later you are reminded once to roll. The DM answers what you typed after the roll, or after the 10 minutes.
+- In a private conversation the card and your roll are whispers.
+- A roll you make in another way, or a number you type, does not answer the card.
+- If you or the service go away meanwhile, the card stays and a roll made on it still counts when the service is back.
+
+The DM rolls for its monsters in secret unless it chooses to show the dice. It changes only your character: damage, healing, conditions, exhaustion, experience, coins and items. If the DM has to start its answer again, damage, healing and rewards it had already given are not given again, even if it then decides on another amount or splits it up: the first ones stand. The DM can still add a further one, but has to say that it comes on top of them. If it forgets to, that one is missing; if it says so wrongly, something is given twice. The same goes for each character on its own: if the DM picks another character the second time, both are affected.
+
+The DM cannot take coins or items away or mark a failed death save that comes from damage, so it asks you to.
 
 ### Stop
 
@@ -104,7 +132,7 @@ Restart Foundry, then `npm start`, which also brings the database up to date. If
 
 ### What is kept where
 
-- **Postgres** (127.0.0.1:5434, a Docker volume): the conversation, the DM's secret notes and the tokens used, kept apart per world and DM user. The notes never reach Foundry. A reply is stored before it is posted, so a restart neither loses it nor posts it twice.
+- **Postgres** (127.0.0.1:5434, a Docker volume): the conversation, rolls and changes to characters, the DM's secret notes, what it knows of its characters, summaries of older turns and the tokens used, kept apart per world and DM user. The notes never reach Foundry. A reply is stored before it is posted, so a restart neither loses it nor posts it twice.
 - **`data/keeper`**: the hidden browser's profile. It records which commands were applied and which messages were passed on, so do not delete it during a campaign. The record belongs to the address in `FOUNDRY_URL`: changing that starts a new one.
 - **`data/claude-config`**: the DM's own Claude Code settings folder, if you set `CLAUDE_CONFIG_DIR` to it.
 - **`%ProgramData%`** (`/tmp` on Linux): with `agent-sdk`, an empty working folder for each reply, removed afterwards. This keeps your user name out of requests.
@@ -125,7 +153,7 @@ Never commit or share the values marked secret.
 | `FOUNDRY_DM_USER` | No | The name of the DM user in Foundry | `Dungeon Master` |
 | `FOUNDRY_URL` | No | The address of Foundry, `http://` or `https://` | `http://127.0.0.1:30000` |
 | `BRIDGE_PORT` | No | The port the service listens on, 1 to 65535, on 127.0.0.1 only | `3100` |
-| `GM_PROVIDER` | No | `agent-sdk` (your Claude sign-in), `anthropic-api` (API key) or `fake` (one fixed reply, no model) | `agent-sdk` |
+| `GM_PROVIDER` | No | `agent-sdk` (your Claude sign-in), `anthropic-api` (API key) or `fake` (one fixed reply, no model and no tools) | `agent-sdk` |
 | `GM_MODEL` | No | A Claude model id | `claude-opus-5-6` |
 | `ANTHROPIC_API_KEY` | With `anthropic-api` | **Secret.** An API key from the Anthropic console. `agent-sdk` never passes it on | none |
 | `CLAUDE_CODE_OAUTH_TOKEN` | No | **Secret.** The token from `claude setup-token`, for `agent-sdk` | your normal sign-in |
@@ -195,6 +223,10 @@ You do not normally run these yourself.
 - `e2e/`: tests that drive the real Foundry.
 - `scripts/`: helpers for the npm scripts.
 - `spikes/`: throwaway phase 0 code, outside the workspaces and the checks.
+
+## Licences
+
+The rules and monsters the DM looks up in the `dnd5e` system's own 2014 compendiums come from the SRD 5.1. This work includes material taken from the System Reference Document 5.1 ("SRD 5.1") by Wizards of the Coast LLC and available at https://dnd.wizards.com/resources/systems-reference-document. The SRD 5.1 is licensed under the Creative Commons Attribution 4.0 International License available at https://creativecommons.org/licenses/by/4.0/legalcode. None of it is in this repository.
 
 ## Art and audio accounts
 

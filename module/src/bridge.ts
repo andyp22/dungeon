@@ -1,5 +1,5 @@
 import { CLOSE_REPLACED, type ModuleMessage, PROTOCOL_VERSION, type ServiceMessage, parseServiceMessage } from '@dungeon/shared';
-import { toChatEvent } from './chat';
+import { toChatEvent, toRollResult } from './chat';
 import { createCommandRunner } from './commands';
 import type { Foundry } from './foundry';
 import type { Store } from './store';
@@ -24,7 +24,7 @@ export async function startBridge({ url, token, foundry, store, openSocket, log 
   const handled = await store.handledMessages(foundry.chatLog().map(({ id }) => id));
 
   let retryMs = FIRST_RETRY_MS;
-  /** Forwards new player chat. Does nothing without a welcomed connection. */
+  /** Forwards new player chat and the rolls the DM asked for. Does nothing without a welcomed connection. */
   let forwardChat = () => {};
 
   function connect() {
@@ -69,7 +69,7 @@ export async function startBridge({ url, token, foundry, store, openSocket, log 
           forwardChat = () => {
             for (const entry of foundry.chatLog()) {
               if (handled.has(entry.id) || sent.has(entry.id)) continue;
-              const event = toChatEvent(entry, foundry.userId);
+              const event = toChatEvent(entry, foundry.userId) ?? toRollResult(entry, foundry.userId);
               if (!event) continue;
               sent.add(entry.id);
               send(event);

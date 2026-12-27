@@ -1,5 +1,5 @@
 import { expect, it } from 'vitest';
-import { htmlToText } from './text';
+import { htmlToText } from './html';
 
 it.each([
   ['plain text', 'I open the door', 'I open the door'],
@@ -23,7 +23,7 @@ it.each([
 });
 
 it.each(['<a', '<!--', '<script', '<a"', "<a'\"", '<a "x"', '&', '\n ', '<br>'])('is quick on hostile input: %j', (piece) => {
-  const started = performance.now();
+  const started = Date.now();
   htmlToText(piece.repeat(100_000 / piece.length));
-  expect(performance.now() - started).toBeLessThan(1_000);
+  expect(Date.now() - started).toBeLessThan(1_000);
 });

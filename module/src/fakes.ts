@@ -18,6 +18,17 @@ export function fakeFoundry() {
       fake.posted.push(text);
       return Promise.resolve(`posted${String(fake.posted.length).padStart(10, '0')}`);
     }),
+    postRollRequest: vi.fn<Foundry['postRollRequest']>(() => Promise.resolve({ name: 'Tordek', asked: ['player0000000001'] })),
+    remindRoll: vi.fn<Foundry['remindRoll']>(() => Promise.resolve({ posted: true })),
+    closeRollRequest: vi.fn<Foundry['closeRollRequest']>(() => Promise.resolve({ found: true })),
+    rollDice: vi.fn<Foundry['rollDice']>(() => Promise.resolve({ roll: { formula: '1d20', total: 7, dice: [{ faces: 20, results: [{ result: 7, active: true }] }] } })),
+    readCharacters: vi.fn(() => ({ characters: [], leftOut: 0 })),
+    changeCharacter: vi.fn<Foundry['changeCharacter']>(() => Promise.resolve({ name: 'Tordek', active: true })),
+    library: {
+      list: vi.fn(() => ({ compendiums: [], pages: 1 })),
+      search: vi.fn(() => Promise.resolve({ hits: [], total: 0, pages: 1 })),
+      read: vi.fn(() => Promise.resolve({ entry: 'e', name: 'n', type: 'Item', compendium: 'c', rules: null, text: 't', page: 1, pages: 1 })),
+    },
   };
   return fake satisfies Foundry;
 }
