@@ -1,0 +1,12 @@
+{
+  "name": "@dungeon/service",
+  "version": "0.1.0",
+  "private": true,
+  "type": "module",
+  "dependencies": {
+    "@dungeon/shared": "^0.1.0",
+    "drizzle-orm": "^0.45.4",
+    "postgres": "^4.4.0",
+    "zod": "^4.6.7"
+  }
+}

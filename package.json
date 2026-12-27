@@ -1,0 +1,35 @@
+{
+  "name": "dungeon",
+  "version": "0.1.0",
+  "private": true,
+  "type": "module",
+  "engines": {
+    "node": "^22.22.2 || ^24.15.0 || >=26.0.0"
+  },
+  "workspaces": [
+    "shared",
+    "service",
+    "module"
+  ],
+  "scripts": {
+    "typecheck": "tsc -p shared && tsc -p service && tsc -p module && tsc -p module/build && tsc -p .",
+    "lint": "eslint . --max-warnings 0",
+    "test": "node scripts/run-from-real-path.mjs node_modules/vitest/vitest.mjs run",
+    "test:integration": "node scripts/run-from-real-path.mjs node_modules/vitest/vitest.mjs run --config vitest.integration.config.ts",
+    "build": "npm run build --workspaces --if-present",
+    "check": "npm run typecheck && npm run lint && npm run test && npm run build",
+    "db:up": "docker compose up -d --wait",
+    "db:down": "docker compose down",
+    "db:migrate": "node scripts/run-from-real-path.mjs node_modules/tsx/dist/cli.mjs --env-file-if-exists=.env service/src/db/migrate-cli.ts"
+  },
+  "devDependencies": {
+    "@eslint/js": "^10.0.1",
+    "@types/node": "^26.6.12",
+    "eslint": "^10.17.0",
+    "tsx": "^4.23.16",
+    "typescript": "~6.0.3",
+    "typescript-eslint": "^8.77.0",
+    "vite": "^8.4.6",
+    "vitest": "^5.1.2"
+  }
+}
