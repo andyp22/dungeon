@@ -1,0 +1,16 @@
+{
+  "name": "phase0-spikes",
+  "private": true,
+  "type": "module",
+  "description": "Throwaway phase 0 spikes. Not part of the product.",
+  "scripts": {
+    "install-world": "node install.mjs",
+    "server": "node server.mjs",
+    "probe": "node probe.mjs",
+    "soak": "node soak.mjs"
+  },
+  "dependencies": {
+    "playwright": "^1.66.1",
+    "ws": "^8.23.4"
+  }
+}

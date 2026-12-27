@@ -59,9 +59,7 @@ Same as Paranoia: one provider interface with Agent SDK (local, your sign-in), M
 
 ### Art and audio (your openart.ai and sfxengine.com accounts)
 - **Made ahead of play, in Claude Code, through their MCP servers.** The running DM never generates; it picks from a tagged library. A missing file shows a placeholder or stays silent.
-- **One-time setup in the new folder** (server settings are per project by default), then sign in through `/mcp` and restart:
-  - `claude mcp add --transport http openart https://mcp.openart.ai/mcp`
-  - `claude mcp add --transport http sfx-engine https://api.sfxengine.com/mcp`
+- **The servers are added but kept disabled.** Enable them through `/mcp` when art or audio work starts; `/prepare-session` asks for that if they are off. Setup commands are in `README.md`.
 - **Art:** style guide and one test image for your approval first, then scene pictures, NPC and companion portraits, monster tokens and handouts. Battle maps: see below.
 - **Audio:** ambient loops, combat and mood music, effects. Played through Foundry playlists so everyone at the table hears them.
 - **DM tools:** `show_picture`, `set_ambience`, `play_sound`; `spawn_tokens` uses the prepared token art.

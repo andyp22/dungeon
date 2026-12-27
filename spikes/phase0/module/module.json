@@ -1,0 +1,8 @@
+{
+  "id": "dungeon-spike",
+  "title": "Dungeon Spike (disposable)",
+  "version": "0.0.1",
+  "compatibility": { "minimum": "13", "verified": "13" },
+  "esmodules": ["spike.js"],
+  "relationships": { "systems": [{ "id": "dnd5e", "type": "system" }] }
+}
