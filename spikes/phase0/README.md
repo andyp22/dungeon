@@ -11,6 +11,6 @@ Needs Foundry closed. Paths default to this PC; override with `FOUNDRY_APP_DIR` 
     node setup.mjs          # users, 2014 rules, content with marked secrets
     node probe.mjs          # canvas, bridge, mechanics, roll card, secrecy
     node followup.mjs       # permissions, move and delete
-    node quiet-roll.mjs     # rolls that post nothing
+    node recheck.mjs        # hidden rolls, blind totals, wall and light deletes
     npm run soak            # 30 minutes; MINUTES overrides
     node restart.mjs        # stop the server first; it starts its own

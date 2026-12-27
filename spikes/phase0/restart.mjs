@@ -25,7 +25,7 @@ try {
   server = await start();
   await sleep(20_000);
   const state = await dm.page.evaluate(() => ({
-    path: location.pathname,
+    href: location.href,
     ready: globalThis.game?.ready ?? false,
     socket: globalThis.game?.socket?.connected ?? null,
   })).catch((error) => ({ error: error.message }));
