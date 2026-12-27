@@ -1,5 +1,6 @@
 import { type Command, type CommandData, type CommandEnvelope, type CommandResult, LIMITS, MODULE_ID, clip, parseCommand } from '@dungeon/shared';
 import type { Foundry } from './foundry';
+import { Rejection } from './rejection';
 import type { Store } from './store';
 
 /** Foundry never answers a request whose connection dropped. */
@@ -7,7 +8,7 @@ export const EXECUTE_TIMEOUT_MS = 30_000;
 
 const describe = (error: unknown) => (error instanceof Error ? error.message : String(error));
 
-const failure = (id: string, code: 'rejected' | 'failed', message: string): CommandResult => ({
+const failure = (id: string, code: 'unavailable' | 'rejected' | 'failed', message: string): CommandResult => ({
   type: 'command-result',
   id,
   ok: false,
@@ -18,8 +19,39 @@ async function execute(foundry: Foundry, command: Command): Promise<CommandData<
   switch (command.name) {
     case 'post_chat':
       return { messageId: await foundry.postChat(command.args.text, command.args.to ?? []) };
+    case 'post_roll_request':
+      return foundry.postRollRequest(command.args);
+    case 'remind_roll':
+      return foundry.remindRoll(command.args);
+    case 'close_roll_request':
+      return foundry.closeRollRequest(command.args);
+    case 'roll_dice':
+      return foundry.rollDice(command.id, command.args);
+    case 'apply_damage':
+    case 'heal':
+    case 'set_condition':
+    case 'set_exhaustion':
+    case 'give_reward':
+      return foundry.changeCharacter(command);
+    case 'read_characters':
+      return foundry.readCharacters();
+    case 'list_compendiums':
+      return foundry.library.list(command.args.page);
+    case 'search_compendium':
+      return foundry.library.search(command.args);
+    case 'read_compendium':
+      return foundry.library.read(command.args);
   }
 }
+
+/** Change nothing, so they are not recorded, and a repeat reads what is there now. */
+const READS = new Set<string>(['read_characters', 'list_compendiums', 'search_compendium', 'read_compendium']);
+
+/**
+ * May be run again when they were interrupted: they find the message they have posted in the chat
+ * log, and a hidden roll that was interrupted was seen by nobody.
+ */
+const RESUMABLE = new Set<string>(['post_roll_request', 'remind_roll', 'close_roll_request', 'roll_dice']);
 
 async function withTimeout<Result>(work: Promise<Result>): Promise<Result> {
   let timer: ReturnType<typeof setTimeout> | undefined;
@@ -38,25 +70,38 @@ async function withTimeout<Result>(work: Promise<Result>): Promise<Result> {
  * changes, so whatever happens after that, a repeat gets an answer and not a second effect.
  */
 export function createCommandRunner(foundry: Foundry, store: Store) {
+  async function read(command: Command): Promise<CommandResult> {
+    try {
+      return { type: 'command-result', id: command.id, ok: true, data: await withTimeout(execute(foundry, command)) };
+    } catch (error) {
+      if (error instanceof Rejection) return failure(command.id, 'rejected', error.message);
+      // Foundry's own errors can quote what they stumbled over, which may be a secret of the story.
+      return failure(command.id, 'failed', 'Foundry could not read it');
+    }
+  }
+
   async function run(envelope: CommandEnvelope): Promise<CommandResult> {
     const { id } = envelope;
     const parsed = parseCommand(envelope);
     if (!parsed.ok) return parsed.result;
+    if (READS.has(parsed.command.name)) {
+      return foundry.connected() ? read(parsed.command) : failure(id, 'unavailable', 'The DM is not connected to Foundry');
+    }
     try {
       const earlier = await store.getCommand(id);
       if (earlier?.state === 'done') return earlier.result;
-      if (earlier) return failure(id, 'failed', 'The command was interrupted; it may have been applied');
-      if (!foundry.connected()) return failure(id, 'rejected', 'The DM is not connected to Foundry');
+      if (earlier && !RESUMABLE.has(parsed.command.name)) return failure(id, 'failed', 'The command was interrupted; it may have been applied');
+      if (!foundry.connected()) return failure(id, 'unavailable', 'The DM is not connected to Foundry');
       await store.putCommand(id, { state: 'started' });
     } catch (error) {
-      return failure(id, 'rejected', `The command could not be recorded: ${describe(error)}`);
+      return failure(id, 'unavailable', `The command could not be recorded: ${describe(error)}`);
     }
 
     let result: CommandResult;
     try {
       result = { type: 'command-result', id, ok: true, data: await withTimeout(execute(foundry, parsed.command)) };
     } catch (error) {
-      result = failure(id, 'failed', describe(error));
+      result = failure(id, error instanceof Rejection ? 'rejected' : 'failed', describe(error));
     }
     try {
       await store.putCommand(id, { state: 'done', result });

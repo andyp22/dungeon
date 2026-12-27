@@ -122,6 +122,20 @@ describe('the Agent SDK provider', () => {
     expect(existsSync(options?.cwd ?? '')).toBe(false);
   });
 
+  // A player may take many minutes to roll.
+  it('lets a tool take as long as a turn could ever wait', async () => {
+    const { query, calls } = fakeQuery([init(), result()]);
+    await provider({ query, env: { MCP_TOOL_TIMEOUT: '1000' } }).run(request());
+    expect(calls[0]?.options.mcpServers?.game).toMatchObject({ timeout: 86_400_000 });
+  });
+
+  it('can run without any tools, and then takes none', async () => {
+    const { query, calls } = fakeQuery([init([]), ...response('a', 'Hello.'), result()]);
+    expect(await provider({ query }).run(request({ tools: [] }))).toBe('Hello.');
+    expect(calls[0]?.options).toMatchObject({ mcpServers: {}, allowedTools: [] });
+    await expect(provider(fakeQuery([init(), result()])).run(request({ tools: [] }))).rejects.toThrow(/not the game's/);
+  });
+
   const elsewhere = mkdtempSync(join(tmpdir(), 'dungeon-test-'));
   afterAll(() => rmSync(elsewhere, { recursive: true }));
   it.each([

@@ -12,6 +12,8 @@ export type QueryFn = (params: { prompt: string; options: Options }) => AsyncIte
 const SERVER = 'game';
 const PREFIX = `mcp__${SERVER}__`;
 const MAX_TURNS = 30;
+/** A tool may wait for a player. Given here, as the SDK's own limit can be lowered from outside. */
+const TOOL_TIMEOUT_MS = 24 * 60 * 60_000;
 
 /**
  * Never passed on: what would send the run somewhere other than the user's sign-in, such as an API
@@ -40,6 +42,7 @@ const gameServer = ({ tools, callTool }: DmRequest) =>
   createSdkMcpServer({
     name: SERVER,
     alwaysLoad: true,
+    timeout: TOOL_TIMEOUT_MS,
     tools: tools.map(({ name, description, schema }) =>
       tool(name, description, schema.shape, async (input) => {
         const { content, isError } = await callTool(name, input);
@@ -48,10 +51,10 @@ const gameServer = ({ tools, callTool }: DmRequest) =>
     ),
   });
 
-function checkTools(tools: string[]) {
-  const others = tools.filter((name) => !name.startsWith(PREFIX));
+function checkTools(tools: string[], needed: boolean) {
+  const others = tools.filter((name) => !needed || !name.startsWith(PREFIX));
   if (others.length) throw new Error(`The SDK offered tools that are not the game's: ${others.join(', ')}`);
-  if (!tools.length) throw new Error('The SDK did not offer the game tools');
+  if (needed && !tools.length) throw new Error('The SDK did not offer the game tools');
 }
 
 type StreamEvent = Extract<SDKMessage, { type: 'stream_event' }>['event'];
@@ -159,7 +162,7 @@ export function createAgentSdkProvider(
           systemPrompt: request.system,
           tools: [],
           allowedTools: request.tools.map(({ name }) => PREFIX + name),
-          mcpServers: { [SERVER]: gameServer(request) },
+          mcpServers: request.tools.length ? { [SERVER]: gameServer(request) } : {},
           strictMcpConfig: true,
           settingSources: [],
           settings: { autoMemoryEnabled: false, disableAllHooks: true, disableClaudeAiConnectors: true, disableBundledSkills: true },
@@ -184,7 +187,7 @@ export function createAgentSdkProvider(
         if (next.done) throw new Error('The model run ended without a result');
         const message = next.value;
         if (message.type === 'system' && message.subtype === 'init') {
-          checkTools(message.tools);
+          checkTools(message.tools, request.tools.length > 0);
           checked = true;
         } else if (message.type === 'stream_event' && message.parent_tool_use_id === null) {
           if (!checked) throw new Error('The SDK answered before saying what tools it has');

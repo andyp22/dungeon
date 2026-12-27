@@ -2,6 +2,7 @@ import { LIMITS } from '@dungeon/shared';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import { EXECUTE_TIMEOUT_MS, createCommandRunner } from './commands';
 import { fakeFoundry, memoryStore } from './fakes';
+import { Rejection } from './rejection';
 
 const postChat = (id = 'c1', text = 'Hello') => ({ type: 'command' as const, id, name: 'post_chat', args: { text } });
 const applied = (id = 'c1', messageId = 'posted0000000001') => ({ type: 'command-result', id, ok: true, data: { messageId } });
@@ -69,14 +70,14 @@ describe('a command that does not succeed', () => {
 
   it('is refused while Foundry is disconnected, and runs when sent again', async () => {
     foundry.online = false;
-    expect(await run(postChat())).toMatchObject({ ok: false, error: { code: 'rejected' } });
+    expect(await run(postChat())).toMatchObject({ ok: false, error: { code: 'unavailable' } });
     foundry.online = true;
     expect(await run(postChat())).toEqual(applied());
   });
 
   it('is refused when its id cannot be recorded, as a repeat would then apply twice', async () => {
     store.putCommand.mockRejectedValueOnce(new Error('disk full'));
-    expect(await run(postChat())).toMatchObject({ ok: false, error: { code: 'rejected', message: /disk full/ } });
+    expect(await run(postChat())).toMatchObject({ ok: false, error: { code: 'unavailable', message: /disk full/ } });
     expect(foundry.posted).toEqual([]);
   });
 
@@ -110,5 +111,64 @@ describe('a command that does not succeed', () => {
     vi.spyOn(console, 'error').mockImplementation(() => {});
     store.putCommand.mockResolvedValueOnce().mockRejectedValueOnce(new Error('disk full'));
     expect(await run(postChat())).toEqual(applied());
+  });
+});
+
+describe('a roll request', () => {
+  const args = { requestId: 'turn-1-1', actorId: 'actor00000000001', roll: { kind: 'skill' as const, skill: 'prc' as const }, advantage: 'normal' as const };
+
+  it('that was cut off is looked for and finished, as the player may be waiting for it', async () => {
+    store.commands.set('c1', { state: 'started' });
+    expect(await run({ type: 'command', id: 'c1', name: 'post_roll_request', args })).toMatchObject({ ok: true, data: { name: 'Tordek' } });
+    expect(foundry.postRollRequest).toHaveBeenCalledExactlyOnceWith(args);
+  });
+});
+
+describe('dice', () => {
+  it('fall once, and a repeat gets the first result', async () => {
+    const command = { type: 'command' as const, id: 'c1', name: 'roll_dice', args: { formula: '1d20' } };
+    const first = await run(command);
+    foundry.rollDice.mockResolvedValue({ roll: { formula: '1d20', total: 20, dice: [{ faces: 20, results: [{ result: 20, active: true }] }] } });
+    expect(await run(command)).toEqual(first);
+    expect(foundry.rollDice).toHaveBeenCalledExactlyOnceWith('c1', { formula: '1d20' });
+  });
+});
+
+describe('a change to a character', () => {
+  const command = { type: 'command' as const, id: 'c1', name: 'apply_damage', args: { actorId: 'actor00000000001', parts: [{ amount: 3, type: 'fire' }], magical: false } };
+
+  it('that was cut off is never made again', async () => {
+    store.commands.set('c1', { state: 'started' });
+    expect(await run(command)).toMatchObject({ ok: false, error: { code: 'failed' } });
+    expect(foundry.changeCharacter).not.toHaveBeenCalled();
+  });
+
+  it('that cannot be made is rejected, and so is its repeat', async () => {
+    foundry.changeCharacter.mockRejectedValueOnce(new Rejection('No such character'));
+    const answer = await run(command);
+    expect(answer).toMatchObject({ ok: false, error: { code: 'rejected', message: 'No such character' } });
+    expect(await run(command)).toEqual(answer);
+    expect(foundry.changeCharacter).toHaveBeenCalledOnce();
+  });
+});
+
+describe('reading', () => {
+  it.each([
+    ['read_characters', {}],
+    ['list_compendiums', { page: 1 }],
+    ['search_compendium', { query: 'x', page: 1 }],
+    ['read_compendium', { entry: 'Compendium.a.b.Item.c', page: 1 }],
+  ])('%s is done afresh each time and never written down', async (name, args) => {
+    for (let i = 0; i < 2; i++) expect(await run({ type: 'command', id: 'c1', name, args })).toMatchObject({ ok: true });
+    expect(store.commands.size).toBe(0);
+    foundry.online = false;
+    expect(await run({ type: 'command', id: 'c1', name, args })).toMatchObject({ ok: false, error: { code: 'unavailable' } });
+  });
+
+  it('that breaks says nothing of what was read', async () => {
+    foundry.library.read.mockRejectedValueOnce(new Error('Invalid text: The mage is a cat'));
+    const answer = await run({ type: 'command', id: 'c1', name: 'read_compendium', args: { entry: 'Compendium.a.b.Item.c', page: 1 } });
+    expect(answer).toMatchObject({ ok: false, error: { code: 'failed' } });
+    expect(JSON.stringify(answer)).not.toContain('cat');
   });
 });

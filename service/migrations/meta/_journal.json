@@ -8,6 +8,13 @@
       "when": 1798381413116,
       "tag": "0000_dm_chat",
       "breakpoints": true
+    },
+    {
+      "idx": 1,
+      "version": "7",
+      "when": 1798386966153,
+      "tag": "0001_rolls_events_memory",
+      "breakpoints": true
     }
   ]
 }

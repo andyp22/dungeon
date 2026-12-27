@@ -1,11 +1,12 @@
-import { type ChatEvent, type Command, type CommandResult, LIMITS } from '@dungeon/shared';
+import { ABILITIES, type ChatEvent, type Command, type CommandResult, LIMITS, type RollResultEvent, SKILLS } from '@dungeon/shared';
 import { sql } from 'drizzle-orm';
 import { afterAll, afterEach, beforeAll, beforeEach, describe, expect, it, vi } from 'vitest';
 import type { ModuleClient } from '../src/bridge/server';
 import { migrateDatabase } from '../src/db/migrate';
 import { type GameStore, gameStore } from '../src/db/store';
-import { GAVE_UP, LOST, createDungeonMaster } from '../src/dm/dungeon-master';
+import { GAVE_UP, LOST, NOTHING_YET, createDungeonMaster } from '../src/dm/dungeon-master';
 import { type FakeStep, createFakeProvider } from '../src/dm/providers/fake';
+import type { MemoryLimits } from '../src/dm/memory';
 import type { DmProvider } from '../src/dm/providers/types';
 import { openEmptyTestDatabase } from './database';
 
@@ -13,7 +14,8 @@ const DM = 'dmUser0000000001';
 const GAME = { worldId: 'my-world', userId: DM };
 const ANN = 'player0000000001';
 const BOB = 'player0000000002';
-const TIMING = { turnMs: 5_000, retryMs: 5, maxRetryMs: 20, graceMs: 50 };
+const TIMING = { turnMs: 5_000, retryMs: 5, maxRetryMs: 20, graceMs: 50, pollMs: 10, rollMs: 60_000, remindMs: 60_000, resendMs: 0 };
+const ACTOR = 'actor00000000001';
 
 let count = 0;
 const chat = (content: string, changes: Partial<ChatEvent> = {}): ChatEvent => ({
@@ -28,17 +30,57 @@ const chat = (content: string, changes: Partial<ChatEvent> = {}): ChatEvent => (
 const whisper = (content: string, changes: Partial<ChatEvent> = {}) => chat(content, { whisperTo: [DM], ...changes });
 const bob = { author: { userId: BOB, name: 'Bob', isGm: false } };
 
-/** Stands in for the bridge and the module, which answers a repeated id without posting again. */
+const D20 = (result: number) => ({ formula: '1d20 + 3', total: result + 3, dice: [{ faces: 20, results: [{ result, active: true }] }] });
+const TORDEK = {
+  id: ACTOR, name: 'Tordek', players: ['Ann'], race: 'Dwarf', classes: [], level: 1, xp: 0, hp: { value: 12, max: 12, temp: 0 }, ac: 16,
+  abilities: Object.fromEntries(ABILITIES.map((ability) => [ability, { score: 10, modifier: 0, save: 0 }])),
+  skills: Object.fromEntries(SKILLS.map((skill) => [skill, 0])),
+  passivePerception: 10, inspiration: false, conditions: [], exhaustion: 0, deathSaves: { success: 0, failure: 0 }, spellSlots: [], spells: [],
+  items: [], leftOut: 0, currency: { pp: 0, gp: 0, ep: 0, sp: 0, cp: 0 },
+};
+
+/** Stands in for the bridge and the module, which applies an id once and answers a repeat with the first result. */
 function fakeTable() {
   const posts: { game: ModuleClient; id: string; text: string; to: string[] | undefined }[] = [];
+  /** What was applied, reading aside. */
+  const applied: Command[] = [];
+  const results = new Map<string, unknown>();
+  let hp = 12;
+  const apply = (command: Command, game: ModuleClient): unknown => {
+    switch (command.name) {
+      case 'post_chat':
+        posts.push({ game, id: command.id, text: command.args.text, to: command.args.to });
+        return { messageId: 'posted0000000001' };
+      case 'read_characters':
+        return { characters: [TORDEK], leftOut: 0 };
+      case 'post_roll_request':
+        return { name: 'Tordek', asked: [ANN] };
+      case 'remind_roll':
+        return { posted: true };
+      case 'close_roll_request':
+        return { found: true };
+      case 'roll_dice':
+        return { roll: D20(10 + applied.length) };
+      case 'apply_damage': {
+        const before = { value: hp, temp: 0 };
+        hp -= command.args.parts[0]?.amount ?? 0;
+        return { name: 'Tordek', amount: before.value - hp, before, after: { value: hp, temp: 0 }, max: 12 };
+      }
+      default:
+        throw new Error(`not faked: ${command.name}`);
+    }
+  };
   const execute = vi.fn((command: Command, game: ModuleClient): Promise<CommandResult> => {
-    const { id, args } = command;
-    if (!posts.some((post) => post.id === id)) posts.push({ game, id, text: args.text, to: args.to });
-    return Promise.resolve({ type: 'command-result', id, ok: true, data: { messageId: 'posted0000000001' } });
+    const { id, name } = command;
+    if (!results.has(id)) {
+      results.set(id, apply(command, game));
+      if (name !== 'read_characters') applied.push(command);
+    }
+    return Promise.resolve({ type: 'command-result', id, ok: true, data: results.get(id) });
   });
-  const refuse = (code: 'rejected' | 'failed') => (command: Command) =>
+  const refuse = (code: 'unavailable' | 'rejected' | 'failed') => (command: Command) =>
     Promise.resolve({ type: 'command-result' as const, id: command.id, ok: false as const, error: { code, message: 'no' } });
-  return { posts, execute, refuse, said: () => posts.map(({ text, to }) => (to ? [text, to] : [text])) };
+  return { posts, applied, execute, refuse, hp: () => hp, names: () => applied.map(({ name }) => name), said: () => posts.map(({ text, to }) => (to ? [text, to] : [text])) };
 }
 
 let connection: Awaited<ReturnType<typeof openEmptyTestDatabase>>;
@@ -52,7 +94,7 @@ beforeAll(async () => {
 });
 afterAll(() => connection.close());
 beforeEach(async () => {
-  await connection.db.execute(sql`truncate turns, player_messages, tool_calls, gm_notes, token_usage`);
+  await connection.db.execute(sql`truncate turns, player_messages, tool_calls, gm_notes, token_usage, roll_requests, events, npcs, summaries`);
   table = fakeTable();
   log.mockClear();
 });
@@ -64,10 +106,10 @@ afterEach(async () => {
 /** Starts the service's DM, as after a restart when one ran before. */
 function start(
   script: FakeStep[][] | DmProvider = [],
-  { storeFor = (game: ModuleClient) => gameStore(connection.db, game), timing = {} }: { storeFor?: (game: ModuleClient) => GameStore; timing?: Partial<typeof TIMING> } = {},
+  { storeFor = (game: ModuleClient) => gameStore(connection.db, game), timing = {}, memory }: { storeFor?: (game: ModuleClient) => GameStore; timing?: Partial<typeof TIMING>; memory?: MemoryLimits } = {},
 ) {
   const provider = Array.isArray(script) ? createFakeProvider(script) : script;
-  const dm = createDungeonMaster({ storeFor, provider, model: 'some-model', execute: table.execute, log, timing: { ...TIMING, ...timing } });
+  const dm = createDungeonMaster({ storeFor, provider, model: 'some-model', execute: table.execute, log, timing: { ...TIMING, ...timing }, memory });
   running.push(dm);
   return { dm, requests: 'requests' in provider ? (provider as ReturnType<typeof createFakeProvider>).requests : [] };
 }
@@ -261,7 +303,7 @@ describe('posting', () => {
   });
 
   it('is tried again with the same id and text until Foundry answers, without asking the model again', async () => {
-    table.execute.mockRejectedValueOnce(new Error('No answer in time')).mockImplementationOnce(table.refuse('rejected'));
+    table.execute.mockRejectedValueOnce(new Error('No answer in time')).mockImplementationOnce(table.refuse('unavailable'));
     const { dm, requests } = start([[{ text: 'Once.' }], [{ text: 'Twice.' }]]);
     await dm.receive(chat('Hello'), GAME);
     await posted(1);
@@ -279,12 +321,298 @@ describe('posting', () => {
     expect(table.said()).toEqual([[LOST, [ANN]]]);
     await vi.waitFor(async () => expect(await finished()).toBe(1));
   });
+
+  it('that Foundry refuses for good does not hold up the game', async () => {
+    table.execute.mockImplementationOnce(table.refuse('rejected'));
+    const { dm } = start([[{ text: 'Lost.' }], [{ text: 'Here.' }]]);
+    await dm.receive(chat('Hello'), GAME);
+    await vi.waitFor(async () => expect(await finished()).toBe(1));
+    await dm.receive(chat('Hello?'), GAME);
+    await posted(1);
+    expect(table.said()).toEqual([['Here.']]);
+    expect(log.mock.calls.join()).toMatch(/refuse/);
+  });
+});
+
+const HIT: FakeStep = { tool: 'apply_damage', input: { character: 'Tordek', damage: [{ amount: 5, type: 'fire' }] } };
+const ASK: FakeStep = { tool: 'request_roll', input: { character: 'Tordek', roll: { kind: 'skill', skill: 'prc' }, dc: 15 } };
+
+describe('what a turn does in Foundry', () => {
+  it('is done once when the turn is tried again, and the model is told', async () => {
+    const { dm, requests } = start([[HIT, { fail: 'overloaded' }], [HIT, { text: 'It burns.' }]]);
+    await dm.receive(chat('Hello'), GAME);
+    await posted(1);
+    expect(table.hp()).toBe(7);
+    expect(requests[1]?.context).toMatch(/Already done in this turn[\s\S]*apply_damage/);
+  });
+
+  it('is done once when the service stops before it hears of it, and is settled before the next try', async () => {
+    const usual = table.execute.getMockImplementation();
+    table.execute.mockImplementation(async (command, game) => {
+      const answer = await usual?.(command, game);
+      return command.name === 'apply_damage' ? new Promise(() => {}) : (answer as CommandResult);
+    });
+    const first = start([[HIT, { text: 'never' }]]);
+    await first.dm.receive(chat('Hello'), GAME);
+    await vi.waitFor(() => expect(table.hp()).toBe(7));
+    await first.dm.stop();
+    if (usual) table.execute.mockImplementation(usual);
+
+    const second = start([[HIT, { text: 'It burns.' }]]);
+    second.dm.wake(GAME);
+    await posted(1);
+    expect(table.hp()).toBe(7);
+    expect(table.names()).toEqual(['apply_damage', 'post_chat']);
+    expect(second.requests[0]?.context).toMatch(/Already done in this turn[\s\S]*"value":7/);
+  });
+
+  it('is done once when the database fails between the change and its record', async () => {
+    let failures = 1;
+    const storeFor = (game: ModuleClient) => {
+      const store = gameStore(connection.db, game);
+      return { ...store, closeStep: (...args: Parameters<typeof store.closeStep>) => (failures-- > 0 ? Promise.reject(new Error('database down')) : store.closeStep(...args)) };
+    };
+    const { dm } = start([[HIT, { text: 'x' }], [{ text: 'It burns.' }]], { storeFor });
+    await dm.receive(chat('Hello'), GAME);
+    await posted(1);
+    expect(table.hp()).toBe(7);
+    expect((await gameStore(connection.db, GAME).history(5))[0]?.events).toHaveLength(1);
+  });
+
+  it('is in the record even if the turn is given up', async () => {
+    const { dm, requests } = start([[HIT, { fail: 'x' }], [{ fail: 'x' }], [{ fail: 'x' }], [{ text: 'Here.' }]]);
+    await dm.receive(chat('Hello'), GAME);
+    await posted(1);
+    await dm.receive(chat('Hello?'), GAME);
+    await posted(2);
+    expect(requests[3]?.context).toMatch(/{"event":"damage",.*"who":"Tordek","amount":5}/);
+  });
+});
+
+const hitFor = (amount: number, type = 'fire', more: object = {}): FakeStep => ({
+  tool: 'apply_damage', input: { character: 'Tordek', damage: [{ amount, type }], ...more },
+});
+
+it('hits once when the turn is tried again with other or split damage, and says so to the model', async () => {
+  const { dm, requests } = start([
+    [{ tool: 'apply_damage', input: { character: 'Tordek', damage: [{ amount: 3, type: 'slashing' }, { amount: 2, type: 'fire' }] } }, { fail: 'x' }],
+    [hitFor(3, 'slashing'), hitFor(2), hitFor(1, 'cold', { further_to: 1 }), { fail: 'x' }],
+    [hitFor(3, 'slashing'), hitFor(1, 'cold', { further_to: 1 }), { text: 'It burns.' }],
+  ]);
+  await dm.receive(chat('Hello'), GAME);
+  await posted(1);
+  // The fake takes the first part of a hit off. The cold comes on top, once.
+  expect(table.hp()).toBe(12 - 3 - 1);
+  expect(requests[1]?.context).toMatch(/Already done in this turn[^\n]*further_to/);
+});
+
+describe('a roll that a player is asked for', () => {
+  const rolled = (result: number, changes: Partial<RollResultEvent> = {}): RollResultEvent => {
+    const card = table.applied.findLast((command) => command.name === 'post_roll_request');
+    return {
+      type: 'roll-result', messageId: `r${String(++count).padStart(15, '0')}`, requestId: card?.args.requestId ?? 'none',
+      author: { userId: ANN, name: 'Ann', isGm: false }, actor: { id: ACTOR, ownedByAuthor: true }, rolls: [D20(result)], ...changes,
+    };
+  };
+  const cards = () => table.names().filter((name) => name === 'post_roll_request').length;
+  const carded = () => vi.waitFor(() => expect(cards()).toBe(1));
+
+  it('is waited for longer than the model may take, and comes back to the turn', async () => {
+    const { dm, requests } = start([[ASK, { text: 'You hear steps.' }]], { timing: { turnMs: 300 } });
+    await dm.receive(chat('I listen'), GAME);
+    await carded();
+    await new Promise((resolve) => setTimeout(resolve, 500));
+    await dm.receiveRoll(rolled(12), GAME);
+    await posted(1);
+    expect(requests).toHaveLength(1);
+    expect((await gameStore(connection.db, GAME).history(5))[0]?.events).toMatchObject([{ kind: 'roll', data: { total: 15, natural: 12 }, secret: { dc: 15, success: true } }]);
+    expect(JSON.stringify(table.execute.mock.calls)).not.toMatch(/"dc"|success/);
+  });
+
+  it('is not taken from a forger, and only once from the player', async () => {
+    const { dm } = start([[ASK, { text: 'You hear steps.' }]]);
+    await dm.receive(chat('I listen'), GAME);
+    await carded();
+    await dm.receiveRoll(rolled(20, { author: { userId: BOB, name: 'Bob', isGm: false } }), GAME);
+    await dm.receiveRoll(rolled(20, { requestId: 'made-up' }), GAME);
+    await quiet();
+    expect(table.posts).toEqual([]);
+    await vi.waitFor(() => dm.receiveRoll(rolled(3), GAME));
+    await dm.receiveRoll(rolled(20), GAME);
+    await posted(1);
+    expect((await gameStore(connection.db, GAME).history(5))[0]?.events).toMatchObject([{ data: { total: 6 } }]);
+    expect(log.mock.calls.join()).toMatch(/Ignored a roll/);
+  });
+
+  it('survives a restart: the same card, and a roll made meanwhile', async () => {
+    const first = start([[ASK, { text: 'never' }]]);
+    await first.dm.receive(chat('I listen'), GAME);
+    await carded();
+    await quiet();
+    await first.dm.stop();
+
+    const second = start([[ASK, { text: 'You hear steps.' }]]);
+    second.dm.wake(GAME);
+    await second.dm.receiveRoll(rolled(12), GAME);
+    await posted(1);
+    expect(cards()).toBe(1);
+    expect(second.requests).toHaveLength(1);
+    expect(second.requests[0]?.context).toMatch(/Already done in this turn[\s\S]*"total":15/);
+  });
+
+  it('stays open when the player writes instead: they are reminded once, and answered in the next turn', async () => {
+    const reminders = () => table.names().filter((name) => name === 'remind_roll').length;
+    const first = start([[ASK, { text: 'never' }]], { timing: { remindMs: 100 } });
+    await first.dm.receive(chat('I listen'), GAME);
+    await carded();
+    await quiet();
+    expect(reminders()).toBe(0);
+    await first.dm.receive(chat('Which button?'), GAME);
+    await vi.waitFor(() => expect(reminders()).toBe(1));
+    await first.dm.receive(chat('Hello?'), GAME);
+    await quiet();
+    await first.dm.stop();
+
+    const second = start([[{ text: 'You hear steps.' }], [{ text: 'The round one.' }]], { timing: { remindMs: 100 } });
+    second.dm.wake(GAME);
+    await quiet();
+    expect(reminders()).toBe(1);
+    expect(table.posts).toEqual([]);
+    await second.dm.receiveRoll(rolled(12), GAME);
+    await posted(2);
+    expect(table.said()).toEqual([['You hear steps.'], ['The round one.']]);
+    expect(second.requests[1]?.context.split('## To answer now')[1]).toMatch(/Which button\?[\s\S]*Hello\?/);
+  });
+
+  it('is given up in the end', async () => {
+    const { dm } = start([[ASK, { text: 'Silence.' }]], { timing: { rollMs: 50 } });
+    await dm.receive(chat('I listen'), GAME);
+    await posted(1);
+    expect(table.applied.find((command) => command.name === 'close_roll_request')?.args).toMatchObject({ outcome: 'withdrawn' });
+  });
+
+  it('in a private turn is asked in private', async () => {
+    const { dm } = start([[ASK, { text: 'Steps.' }]], { timing: { rollMs: 50 } });
+    await dm.receive(whisper('I listen'), GAME);
+    await posted(1);
+    expect(table.applied.find((command) => command.name === 'post_roll_request')?.args).toMatchObject({ to: ANN });
+  });
+});
+
+describe('a recap', () => {
+  const SECRETS = /ring|cursed|Bob|"dc"|butler|Meg/;
+  const play = async () => {
+    const script: FakeStep[][] = [
+      [{ tool: 'add_gm_note', input: { text: 'The butler did it' } }, { tool: 'update_npc', input: { name: 'Meg', notes: 'x' } }, { tool: 'roll_npc', input: { formula: '1d20 + 3', label: 'Bob is seen', dc: 12 } }, { text: 'The door creaks.' }],
+      [{ text: 'It is cursed.' }],
+      [{ text: 'Once upon a time.' }],
+    ];
+    const { dm, requests } = start(script);
+    await dm.receive(chat('I open the door'), GAME);
+    await posted(1);
+    await dm.receive(whisper('I pocket the ring'), GAME);
+    await posted(2);
+    return { dm, requests };
+  };
+
+  it.each(['recap', '!recap', 'Recap?'])('is given to everyone who asks with %s, without what only some know', async (asking) => {
+    const { dm, requests } = await play();
+    await dm.receive(chat(asking), GAME);
+    await posted(3);
+    expect(table.said()[2]).toEqual(['Once upon a time.']);
+    expect(requests[2]?.tools).toEqual([]);
+    expect(requests[2]?.context).toContain('The door creaks.');
+    expect(`${requests[2]?.system}${requests[2]?.context}`).not.toMatch(SECRETS);
+    expect([...(await connection.db.execute(sql`select purpose from token_usage order by seq`))].map(({ purpose }) => purpose)).toEqual(['play', 'play', 'recap']);
+  });
+
+  it('in private tells that player what they know themselves', async () => {
+    const { dm, requests } = await play();
+    await dm.receive(whisper('recap'), GAME);
+    await posted(3);
+    expect(table.said()[2]).toEqual(['Once upon a time.', [ANN]]);
+    expect(requests[2]?.context).toMatch(/creaks[\s\S]*cursed/);
+    await dm.receive(whisper('recap', bob), GAME);
+    await posted(4);
+    expect(requests[3]?.context).not.toMatch(/cursed|ring/);
+  });
+
+  it('of nothing needs no model', async () => {
+    const { dm, requests } = start();
+    await dm.receive(chat('!recap'), GAME);
+    await posted(1);
+    expect(table.said()).toEqual([[NOTHING_YET]]);
+    expect(requests).toEqual([]);
+  });
+
+  it('is no part of the story that later turns are given', async () => {
+    const { dm, requests } = await play();
+    await dm.receive(chat('recap'), GAME);
+    await posted(3);
+    await dm.receive(chat('On we go'), GAME);
+    await posted(4);
+    expect(requests[3]?.context).not.toContain('Once upon a time');
+  });
+});
+
+describe('a long story', () => {
+  const memory = { turns: 3, characters: 100_000, keepTurns: 1, keepCharacters: 50_000 };
+  const model = (fail = false) => {
+    const requests: { system: string; context: string }[] = [];
+    const provider: DmProvider = {
+      name: 'fake',
+      run: ({ system, context, recordUsage }) => {
+        requests.push({ system, context });
+        recordUsage({ model: 'm', inputTokens: 1, outputTokens: 1, cacheReadTokens: 0, cacheWriteTokens: 0 });
+        if (!system.startsWith('You keep the record')) return Promise.resolve(`reply ${requests.length}`);
+        if (fail) return Promise.reject(new Error('overloaded'));
+        return Promise.resolve(context.includes('ring') ? 'Ann has a ring.' : 'They opened doors.');
+      },
+    };
+    return { provider, summaries: () => requests.filter(({ system }) => system.startsWith('You keep the record')), requests };
+  };
+  const play = async ({ provider }: ReturnType<typeof model>) => {
+    const { dm } = start(provider, { memory });
+    for (const event of [chat('door one'), whisper('the ring'), chat('door two'), chat('door three')]) {
+      await dm.receive(event, GAME);
+      await vi.waitFor(async () => expect(await waiting()).toBe(0));
+    }
+    await quiet();
+    return dm;
+  };
+  const waiting = async () => Number((await connection.db.execute(sql`select count(*) as n from player_messages m left join turns t on t.id = m.turn_id where t.finished_at is null`))[0]?.n);
+
+  it('is summed up apart for everyone and for each player, and the summary replaces the old turns', async () => {
+    const played = model();
+    const dm = await play(played);
+    const asked = played.summaries();
+    expect(asked).toHaveLength(2);
+    expect(asked[0]?.context).toMatch(/door one[\s\S]*door two/);
+    expect(asked[0]?.context).not.toMatch(/ring|door three/);
+    expect(asked[1]?.context).toMatch(/ring/);
+    await dm.receive(chat('door four'), GAME);
+    await vi.waitFor(() => expect(played.requests.at(-1)?.context).toContain('door four'));
+    const last = played.requests.at(-1)?.context ?? '';
+    expect(last).toContain('{"story":"They opened doors."}');
+    expect(last).toContain('{"privateTo":"Ann","story":"Ann has a ring."}');
+    expect(last).not.toContain('door one');
+    expect(last).toContain('door three');
+    expect(await connection.db.execute(sql`select 1 from token_usage where purpose = 'summary'`)).toHaveLength(2);
+  });
+
+  it('that cannot be summed up stays as it is, and the game goes on', async () => {
+    const played = model(true);
+    const dm = await play(played);
+    await dm.receive(chat('door four'), GAME);
+    await vi.waitFor(() => expect(played.requests.some(({ context, system }) => !system.startsWith('You keep') && context.includes('door four') && context.includes('door one'))).toBe(true));
+    expect(log.mock.calls.join()).toContain('Could not sum up');
+  });
 });
 
 describe('after a restart', () => {
   it('a message that was only stored is answered once the module connects', async () => {
     await gameStore(connection.db, GAME).addMessage({
-      messageId: 'm', authorId: ANN, authorName: 'Ann', character: null, fromGm: false, private: false, text: 'Anyone?',
+      messageId: 'm', authorId: ANN, authorName: 'Ann', character: null, fromGm: false, private: false, recap: false, text: 'Anyone?',
     });
     const { dm } = start([[{ text: 'Yes.' }]]);
     await quiet();
@@ -328,7 +656,7 @@ describe('after a restart', () => {
 
   it('that a crash cut off three times is given up', async () => {
     const store = gameStore(connection.db, GAME);
-    await store.addMessage({ messageId: 'm', authorId: ANN, authorName: 'Ann', character: null, fromGm: false, private: false, text: 'x' });
+    await store.addMessage({ messageId: 'm', authorId: ANN, authorName: 'Ann', character: null, fromGm: false, private: false, recap: false, text: 'x' });
     const turn = await store.openTurn();
     for (let i = 0; i < 3; i++) await store.startAttempt(turn?.id ?? '');
     const { dm, requests } = start();

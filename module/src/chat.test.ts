@@ -1,6 +1,6 @@
 import { LIMITS, MAX_PAYLOAD_BYTES, parseModuleMessage } from '@dungeon/shared';
 import { describe, expect, it } from 'vitest';
-import { type ChatLogEntry, isTyped, toChatEvent, toChatHtml } from './chat';
+import { type ChatLogEntry, isTyped, toChatEvent, toChatHtml, toRollResult } from './chat';
 
 const DM = 'dmUser0000000001';
 const PLAYER = 'player0000000001';
@@ -13,6 +13,8 @@ const entry = (changes: Partial<ChatLogEntry> = {}): ChatLogEntry => ({
   content: '<p>I open the door</p>',
   whisper: [],
   typed: true,
+  answers: null,
+  rolls: [],
   ...changes,
 });
 
@@ -119,4 +121,34 @@ describe('toChatHtml', () => {
       expect(shown.replaceAll('\u2060', '')).toBe(text);
     },
   );
+});
+
+describe('toRollResult', () => {
+  const roll = { formula: '1d20 + 3', total: 10, dice: [{ faces: 20, results: [{ result: 7, active: true }] }] };
+  const rolled = (changes: Partial<ChatLogEntry> = {}) => toRollResult(entry({ typed: false, answers: 'turn-1-1', rolls: [roll], ...changes }), DM);
+
+  it('describes the roll that answers a request', () => {
+    expect(rolled()).toEqual({
+      type: 'roll-result',
+      messageId: 'message000000001',
+      requestId: 'turn-1-1',
+      author: { userId: PLAYER, name: 'Ann', isGm: false },
+      actor: { id: 'actor00000000001', ownedByAuthor: true },
+      rolls: [roll],
+    });
+  });
+
+  it.each<[string, Partial<ChatLogEntry>]>([
+    ['a roll nobody asked for', { answers: null }],
+    ['a roll of the DM', { author: { id: DM, name: 'DM', isGM: true } }],
+    ['a roll without an actor', { actorId: null }],
+    ['a message without a roll', { rolls: [] }],
+    ['a request id that cannot be one', { answers: '<script>' }],
+    ['a roll no dice can give', { rolls: [{ ...roll, dice: [{ faces: 20, results: [{ result: 21, active: true }] }] }] }],
+    ['a total that is no number', { rolls: [{ ...roll, total: null as unknown as number }] }],
+    // Too big a message would cut the DM off from the service.
+    ['more than fits in a message', { rolls: Array.from({ length: 50 }, () => ({ ...roll, dice: Array.from({ length: 20 }, () => ({ faces: 20, results: Array.from({ length: 999 }, () => ({ result: 7, active: true })) })) })) }],
+  ])('leaves out %s', (_case, changes) => {
+    expect(rolled(changes)).toBeNull();
+  });
 });

@@ -18,6 +18,13 @@ export const LIMITS = {
   dice: 100,
   /** Foundry rolls at most 999 dice in a term; explosions and rerolls add more. */
   results: 2_000,
+  /** The words on a roll card. */
+  label: 300,
+  /** Compendium entries in one answer. */
+  hits: 25,
+  /** The text of a compendium entry in one answer. */
+  pageText: 8_000,
+  sections: 100,
 } as const;
 
 /**

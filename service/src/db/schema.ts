@@ -3,8 +3,12 @@
  * belongs to a turn has a foreign key on all three, so the database refuses one of another game.
  * After a change, run `npm run db:generate` and commit the migration.
  */
+import type { RollData } from '@dungeon/shared';
 import { sql } from 'drizzle-orm';
+import type { AskedRoll } from '../dm/rolls';
 import { bigint, boolean, foreignKey, index, integer, jsonb, pgTable, text, timestamp, unique, uniqueIndex, uuid } from 'drizzle-orm/pg-core';
+
+export type TurnKind = 'play' | 'recap';
 
 const game = () => ({ worldId: text('world_id').notNull(), userId: text('user_id').notNull() });
 /** Gives rows their order. */
@@ -17,6 +21,8 @@ export const turns = pgTable('turns', {
   ...game(),
   /** The Foundry user whose private note this turn answers. Null for a public one. */
   privateTo: text('private_to'),
+  /** `play`, or `recap`: a player asked what has happened. */
+  kind: text('kind').$type<TurnKind>().notNull().default('play'),
   attempts: integer('attempts').notNull().default(0),
   /** What the DM says. Never replaced once written. */
   narration: text('narration'),
@@ -50,6 +56,8 @@ export const playerMessages = pgTable('player_messages', {
   private: boolean('private').notNull(),
   /** Plain text. */
   text: text('text').notNull(),
+  /** Asks for a recap, which is given in a turn of its own. */
+  recap: boolean('recap').notNull().default(false),
   /** The turn that answers it. Null while it waits. */
   turnId: uuid('turn_id'),
   createdAt: createdAt(),
@@ -59,7 +67,10 @@ export const playerMessages = pgTable('player_messages', {
   ofTurn('player_messages_turn_game', t),
 ]);
 
-/** What the model's tool calls did, so that a retried turn does nothing twice. */
+/**
+ * What the model's tool calls did, so that a retried turn does nothing twice. One that changes
+ * something in Foundry is written down before it starts, and `seq` is part of the command's id.
+ */
 export const toolCalls = pgTable('tool_calls', {
   seq: seq(),
   ...game(),
@@ -67,8 +78,8 @@ export const toolCalls = pgTable('tool_calls', {
   key: text('key').notNull(),
   name: text('name').notNull(),
   input: jsonb('input').$type<unknown>().notNull(),
-  /** Wrapped as `{ value }`, since a bare null would be SQL's. */
-  result: jsonb('result').$type<{ value: unknown }>().notNull(),
+  /** Wrapped as `{ value }`, since a bare null would be SQL's. Null while it is under way. */
+  result: jsonb('result').$type<{ value: unknown }>(),
   createdAt: createdAt(),
 }, (t) => [unique('tool_calls_once').on(t.turnId, t.key), ofTurn('tool_calls_turn_game', t)]);
 
@@ -81,10 +92,73 @@ export const gmNotes = pgTable('gm_notes', {
   createdAt: createdAt(),
 }, (t) => [index('gm_notes_game').on(t.worldId, t.userId, t.seq), ofTurn('gm_notes_turn_game', t)]);
 
+/** Rolls the DM asked players for. The difficulty stays with the tool call. */
+export const rollRequests = pgTable('roll_requests', {
+  seq: seq(),
+  ...game(),
+  turnId: uuid('turn_id').notNull(),
+  requestId: text('request_id').notNull(),
+  actorId: text('actor_id').notNull(),
+  /** What to roll, as it was put to the player. */
+  request: jsonb('request').$type<AskedRoll>().notNull(),
+  /** The users who may answer. Null until Foundry has said so. */
+  asked: jsonb('asked').$type<string[]>(),
+  postedAt: timestamp('posted_at', { withTimezone: true }),
+  /** The roll that was accepted. */
+  result: jsonb('result').$type<RollData>(),
+  /** When it was answered or given up. */
+  closedAt: timestamp('closed_at', { withTimezone: true }),
+}, (t) => [unique('roll_requests_once').on(t.worldId, t.userId, t.requestId), ofTurn('roll_requests_turn_game', t)]);
+
+/** What happened by the rules: rolls, damage, healing, conditions and rewards. */
+export const events = pgTable('events', {
+  seq: seq(),
+  ...game(),
+  turnId: uuid('turn_id').notNull(),
+  kind: text('kind').notNull(),
+  /** What those who saw the turn may know. */
+  data: jsonb('data').$type<Record<string, unknown>>().notNull(),
+  /** What only the DM knows of it, such as the difficulty. */
+  secret: jsonb('secret').$type<Record<string, unknown>>(),
+  /** Nobody but the DM knows that it happened. */
+  hidden: boolean('hidden').notNull(),
+  createdAt: createdAt(),
+}, (t) => [index('events_turn').on(t.worldId, t.userId, t.turnId), ofTurn('events_turn_game', t)]);
+
+/** What the DM keeps about the people of the world. Never sent to Foundry. */
+export const npcs = pgTable('npcs', {
+  seq: seq(),
+  ...game(),
+  /** The name in lower case, by which it is known. */
+  key: text('key').notNull(),
+  name: text('name').notNull(),
+  notes: text('notes'),
+  agenda: text('agenda'),
+  updatedAt: timestamp('updated_at', { withTimezone: true }).notNull().defaultNow(),
+}, (t) => [unique('npcs_once').on(t.worldId, t.userId, t.key)]);
+
+/**
+ * The story of the older turns. What everyone saw and what one player saw in private are kept
+ * apart, so that the one never needs to be picked out of the other. Every version is kept.
+ */
+export const summaries = pgTable('summaries', {
+  seq: seq(),
+  ...game(),
+  /** The Foundry user who shares it with the DM. Null for what everyone knows. */
+  audience: text('audience'),
+  audienceName: text('audience_name'),
+  text: text('text').notNull(),
+  /** The last turn it covers, by `turns.seq`. */
+  upTo: bigint('up_to', { mode: 'number' }).notNull(),
+  createdAt: createdAt(),
+}, (t) => [unique('summaries_once').on(t.worldId, t.userId, t.audience, t.upTo).nullsNotDistinct()]);
+
 export const tokenUsage = pgTable('token_usage', {
   seq: seq(),
   ...game(),
   turnId: uuid('turn_id').notNull(),
+  /** `play`, `recap` or `summary`. */
+  purpose: text('purpose').notNull().default('play'),
   provider: text('provider').notNull(),
   model: text('model').notNull(),
   inputTokens: integer('input_tokens').notNull(),

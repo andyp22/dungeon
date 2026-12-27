@@ -1,0 +1,636 @@
+import type { Command, CommandResult } from '@dungeon/shared';
+import { beforeEach, describe, expect, it, vi } from 'vitest';
+import type { GameChanges, GameEvent, Npc, OpenStep, Step } from '../db/store';
+import { createCommander } from './foundry';
+import { MAX_CALLS, createToolExecutor, settleSteps } from './executor';
+import { TOOLS } from './tools';
+
+const ANN = 'player0000000001';
+const TORDEK = { id: 'actor00000000001', name: 'Tordek' };
+const MIALEE = { id: 'actor00000000002', name: 'Mialee' };
+const D20 = { formula: '1d20 + 3', total: 15, dice: [{ faces: 20, results: [{ result: 12, active: true }] }] };
+
+/** Keeps steps as the database does. */
+function memory() {
+  const rows: (OpenStep & { done?: { value: unknown } })[] = [];
+  const notes: string[] = [];
+  const people: Npc[] = [];
+  const events: GameEvent[] = [];
+  let seq = 0;
+  const status = { result: null as typeof D20 | null, closed: false, waitedMs: 0, typedMs: null as number | null };
+  return {
+    rows,
+    notes,
+    people,
+    events,
+    status,
+    done: () => rows.filter(({ done }) => done),
+    steps: (): Step[] => rows.flatMap(({ key, name, input, done }) => (done ? [{ key, name, input, result: done.value }] : [])),
+    runStep: vi.fn(async (_turnId: string, step: Omit<Step, 'result'>, change: (changes: GameChanges) => Promise<unknown>) => {
+      const known = rows.find(({ key }) => key === step.key);
+      if (known) return known.done?.value;
+      const value = await change({
+        addNote: (text) => Promise.resolve(void notes.push(text)),
+        saveNpc: (npc) => Promise.resolve(void people.push(npc)),
+      });
+      rows.push({ ...step, seq: ++seq, done: { value } });
+      return value;
+    }),
+    openStep: vi.fn((_turnId: string, step: Omit<Step, 'result'>) => {
+      let row = rows.find(({ key }) => key === step.key);
+      if (!row) rows.push((row = { ...step, seq: ++seq }));
+      return Promise.resolve({ seq: row.seq, ...(row.done && { done: { ...row.done, input: row.input } }) });
+    }),
+    openSteps: vi.fn(() => Promise.resolve(rows.filter(({ done }) => !done))),
+    closeStep: vi.fn((_turnId: string, step: number, value: unknown, happened: GameEvent[]) => {
+      const row = rows.find((candidate) => candidate.seq === step);
+      if (!row) throw new Error('no step');
+      if (!row.done) events.push(...happened);
+      row.done ??= { value };
+      return Promise.resolve(row.done.value);
+    }),
+    dropStep: vi.fn((_turnId: string, step: number) => {
+      rows.splice(rows.findIndex((candidate) => candidate.seq === step), 1);
+      return Promise.resolve();
+    }),
+    addRollRequest: vi.fn(() => Promise.resolve()),
+    rollPosted: vi.fn(() => Promise.resolve()),
+    rollStatus: vi.fn(() => Promise.resolve({ ...status })),
+    closeRoll: vi.fn(() => {
+      status.closed = true;
+      return Promise.resolve(status.result);
+    }),
+  };
+}
+
+/** Answers as the module would, once per id. */
+function module() {
+  const applied = new Map<string, unknown>();
+  const answers: Record<string, (args: never) => unknown> = {
+    read_characters: () => ({ characters: [TORDEK, MIALEE], leftOut: 0 }),
+    apply_damage: () => ({ name: 'Tordek', amount: 5, before: { value: 12, temp: 0 }, after: { value: 7, temp: 0 }, max: 12 }),
+    heal: () => ({ name: 'Tordek', amount: -5, before: { value: 7, temp: 0 }, after: { value: 12, temp: 0 }, max: 12 }),
+    set_condition: ({ active }: { active: boolean }) => ({ name: 'Tordek', active }),
+    set_exhaustion: ({ level }: { level: number }) => ({ name: 'Tordek', level }),
+    give_reward: () => ({ name: 'Tordek', xp: 350, items: ['Rope'] }),
+    roll_dice: () => ({ roll: D20 }),
+    post_roll_request: () => ({ name: 'Tordek', asked: [ANN] }),
+    remind_roll: () => ({ posted: true }),
+    close_roll_request: () => ({ found: true }),
+    list_compendiums: () => ({ compendiums: [], pages: 1 }),
+    search_compendium: () => ({ hits: [], total: 0, pages: 0 }),
+    read_compendium: () => ({ entry: 'e', name: 'n', type: 't', compendium: 'c', rules: null, text: 'x', page: 1, pages: 1 }),
+  };
+  const execute = vi.fn((command: Command): Promise<CommandResult> => {
+    const { id, name, args } = command;
+    if (!applied.has(id)) applied.set(id, answers[name]?.(args as never));
+    return Promise.resolve({ type: 'command-result', id, ok: true, data: applied.get(id) });
+  });
+  const refuseNext = (name: string, code: 'rejected' | 'failed') => {
+    const usual = execute.getMockImplementation();
+    execute.mockImplementation((command) => {
+      if (command.name !== name) return usual?.(command) as Promise<CommandResult>;
+      if (usual) execute.mockImplementation(usual);
+      return Promise.resolve({ type: 'command-result', id: command.id, ok: false, error: { code, message: 'because' } });
+    });
+  };
+  const sent = (name: string) => execute.mock.calls.map(([command]) => command).filter((command) => command.name === name);
+  return { execute, refuseNext, sent, answers, applied };
+}
+
+/** The game's characters are cut down here, and so are not checked. */
+vi.mock('@dungeon/shared', async (original) => {
+  const shared = await original<typeof import('@dungeon/shared')>();
+  return { ...shared, parseCommandData: (name: string, data: unknown) => (name === 'read_characters' ? data : shared.parseCommandData(name as 'heal', data)) };
+});
+
+let store: ReturnType<typeof memory>;
+let foundry: ReturnType<typeof module>;
+let stop: AbortController;
+let privateTo: string | null;
+const onFatal = vi.fn();
+const table = () => ({
+  turn: { id: 't', privateTo },
+  store,
+  command: createCommander({ execute: foundry.execute, game: { worldId: 'w', userId: 'u' }, signal: stop.signal, timing: { retryMs: 1, maxRetryMs: 1 }, log: () => {} }),
+  signal: stop.signal,
+  timing: { pollMs: 1, rollMs: 600_000, remindMs: 60_000, resendMs: 0 },
+});
+/** A new attempt at the turn: it knows what the ones before it did. */
+const executor = () => createToolExecutor({ ...table(), earlier: store.steps(), hold: (work) => work(), onFatal });
+beforeEach(() => {
+  store = memory();
+  foundry = module();
+  stop = new AbortController();
+  privateTo = null;
+  onFatal.mockClear();
+});
+const note = (text: unknown) => ['add_gm_note', { text }] as const;
+const HIT = ['apply_damage', { character: 'tordek', damage: [{ amount: 5, type: 'fire' }], reason: 'The torch' }] as const;
+const json = ({ content }: { content: string }) => JSON.parse(content) as Record<string, unknown>;
+
+it('offers the tools of this phase', () => {
+  expect(TOOLS.map(({ name }) => name).sort()).toEqual([
+    'add_gm_note', 'apply_damage', 'grant_reward', 'heal', 'list_compendiums', 'read_characters', 'read_compendium',
+    'request_roll', 'roll_npc', 'search_compendium', 'set_condition', 'update_npc',
+  ]);
+});
+
+describe('a tool call', () => {
+  it('saves a note', async () => {
+    expect(await executor().call(...note('The butler did it'))).toEqual({ content: '"saved; now write your reply in full"', isError: false });
+    expect(store.notes).toEqual(['The butler did it']);
+  });
+
+  it('does the same thing once when the turn is tried again', async () => {
+    const first = executor();
+    await first.call(...note('a'));
+    await first.call(...note('b'));
+    const retry = executor();
+    await retry.call(...note('b'));
+    expect((await retry.call(...note('a'))).isError).toBe(false);
+    expect(store.notes).toEqual(['a', 'b']);
+    await retry.call(...note('c'));
+    expect(store.notes).toEqual(['a', 'b', 'c']);
+  });
+
+  it('asked for twice in one attempt is done twice', async () => {
+    const { call } = executor();
+    await Promise.all([call(...note('a')), call(...note('a'))]);
+    expect(store.notes).toEqual(['a', 'a']);
+  });
+
+  it.each([
+    ['a missing argument', 'add_gm_note', {}, /text/],
+    ['an unknown argument', 'add_gm_note', { text: 'a', visible: true }, /visible/],
+    ['a wrong type', 'add_gm_note', { text: 1 }, /text/],
+    ['no input', 'add_gm_note', undefined, /object/],
+    ['too long a text', 'add_gm_note', { text: 'x'.repeat(10_000) }, /text/],
+    ['nothing to keep of a person', 'update_npc', { name: 'Meg' }, /notes|agenda/],
+    ['an empty reward', 'grant_reward', { character: 'Tordek' }, /nothing/],
+    ['a formula that is not dice', 'roll_npc', { formula: '@abilities.str.mod', label: 'x' }, /formula/],
+    ['no difficulty', 'request_roll', { character: 'Tordek', roll: { kind: 'check', ability: 'str' } }, /dc/],
+    ['exhaustion without a level', 'set_condition', { character: 'Tordek', condition: 'exhaustion' }, /level/],
+    ['an unknown tool', 'run_script', {}, /run_script/],
+    ['a name every object has', 'constructor', {}, /constructor/],
+  ])('with %s is refused and explained to the model', async (_case, name, input, expected) => {
+    const { content, isError } = await executor().call(name, input);
+    expect(isError).toBe(true);
+    expect(content).toMatch(expected);
+    expect(store.rows).toEqual([]);
+    expect(onFatal).not.toHaveBeenCalled();
+  });
+
+  it('is stored without what Postgres refuses', async () => {
+    await executor().call(...note('a\0b\ud800'));
+    expect(store.notes).toEqual(['ab\ufffd']);
+    expect(store.rows[0]?.input).toEqual({ text: 'ab\ufffd' });
+  });
+
+  it('that cannot be stored ends the turn, and says nothing of why to the model', async () => {
+    const error = new Error('db down');
+    store.runStep.mockRejectedValueOnce(error);
+    const { content, isError } = await executor().call(...note('a'));
+    expect(isError).toBe(true);
+    expect(content).not.toContain('db down');
+    expect(onFatal).toHaveBeenCalledExactlyOnceWith(error);
+  });
+
+  it('changes nothing once the turn is called off', async () => {
+    stop.abort();
+    expect((await executor().call(...note('a'))).isError).toBe(true);
+    expect((await executor().call(...HIT)).isError).toBe(true);
+    expect(store.notes).toEqual([]);
+    expect(foundry.execute).not.toHaveBeenCalled();
+  });
+
+  it('beyond any honest number ends the turn', async () => {
+    const { call } = executor();
+    for (let i = 0; i < MAX_CALLS; i++) await call(...note(`${i}`));
+    expect(onFatal).not.toHaveBeenCalled();
+    expect((await call(...note('more'))).isError).toBe(true);
+    expect(onFatal).toHaveBeenCalledOnce();
+    expect(store.notes).toHaveLength(MAX_CALLS);
+  });
+
+  it('can be waited for', async () => {
+    const running = executor();
+    void running.call(...note('a'));
+    await running.idle();
+    expect(store.notes).toEqual(['a']);
+  });
+
+  it('keeps a person in the records only', async () => {
+    await executor().call('update_npc', { name: 'Meg', agenda: 'Sell the ring' });
+    expect(store.people).toEqual([{ name: 'Meg', agenda: 'Sell the ring' }]);
+    expect(foundry.execute).not.toHaveBeenCalled();
+  });
+});
+
+describe('looking something up', () => {
+  it.each([
+    ['read_characters', {}, {}],
+    ['list_compendiums', {}, { page: 1 }],
+    ['search_compendium', { query: 'rope', type: 'Item' }, { query: 'rope', type: 'Item', page: 1 }],
+    ['read_compendium', { entry: 'Compendium.a.b.Item.c', page: 2 }, { entry: 'Compendium.a.b.Item.c', page: 2 }],
+  ])('with %s is asked of Foundry each time, and leaves no record', async (name, input, args) => {
+    const { call } = executor();
+    expect((await call(name, input)).isError).toBe(false);
+    await call(name, input);
+    const sent = foundry.sent(name);
+    expect(sent.map((command) => command.args)).toEqual([args, args]);
+    expect(sent[0]?.id).not.toBe(sent[1]?.id);
+    expect(store.rows).toEqual([]);
+  });
+
+  it('that is refused is told to the model', async () => {
+    foundry.refuseNext('read_compendium', 'rejected');
+    expect(await executor().call('read_compendium', { entry: 'x' })).toEqual({ content: '{"error":"because"}', isError: true });
+    expect(onFatal).not.toHaveBeenCalled();
+  });
+});
+
+describe('a change in Foundry', () => {
+  it('goes to the character meant, and is recorded with what everyone may know of it', async () => {
+    const outcome = await executor().call(...HIT);
+    expect(outcome.isError).toBe(false);
+    expect(json(outcome)).toMatchObject({ name: 'Tordek', after: { value: 7 } });
+    expect(foundry.sent('apply_damage')).toEqual([
+      { id: 'turn-t-1', name: 'apply_damage', args: { actorId: TORDEK.id, parts: [{ amount: 5, type: 'fire' }], magical: false } },
+    ]);
+    expect(store.events).toEqual([{ kind: 'damage', data: { who: 'Tordek', amount: 5, hp: 7, max: 12 }, secret: { reason: 'The torch' }, hidden: false }]);
+  });
+
+  it.each([
+    ['heal', { amount: 5 }, 'heal', { amount: 5, temporary: false }, 'healing'],
+    ['set_condition', { condition: 'prone' }, 'set_condition', { condition: 'prone', active: true }, 'condition'],
+    ['set_condition', { condition: 'exhaustion', level: 2 }, 'set_exhaustion', { level: 2 }, 'condition'],
+    ['grant_reward', { xp: 50, currency: { gp: 5 }, items: [{ entry: 'e' }] }, 'give_reward', { xp: 50, currency: { gp: 5 }, items: [{ entry: 'e', quantity: 1 }] }, 'reward'],
+  ])('%s %o', async (tool, input, command, args, kind) => {
+    expect((await executor().call(tool, { character: MIALEE.id, ...input, reason: 'Poison in the ale' })).isError).toBe(false);
+    expect(foundry.sent(command).map((sent) => sent.args)).toEqual([{ actorId: MIALEE.id, ...args }]);
+    expect(store.events).toMatchObject([{ kind, hidden: false, secret: { reason: 'Poison in the ale' } }]);
+    // Recaps and summaries are made from this.
+    expect(JSON.stringify(store.events[0]?.data)).not.toContain('Poison');
+  });
+
+  it('to someone who is not there is refused with the names that are', async () => {
+    const { content, isError } = await executor().call('heal', { character: 'Regdar', amount: 1 });
+    expect(isError).toBe(true);
+    expect(content).toMatch(/Tordek.*Mialee/);
+    expect(store.rows).toEqual([]);
+  });
+
+  it('to a name that two have needs the id', async () => {
+    foundry.answers.read_characters = () => ({ characters: [TORDEK, { ...MIALEE, name: 'TORDEK' }], leftOut: 0 });
+    expect((await executor().call(...HIT)).content).toMatch(/actor00000000001.*actor00000000002/);
+  });
+
+  it('is done once however often the turn is tried, even if the reason is put differently', async () => {
+    await executor().call(...HIT);
+    const again = json(await executor().call('apply_damage', { ...HIT[1], character: TORDEK.id, reason: 'Burned' }));
+    expect(again).toMatchObject({ alreadyDone: true, earlier: [{ result: { after: { value: 7 } } }] });
+    expect(foundry.sent('apply_damage')).toHaveLength(1);
+    expect(store.events).toHaveLength(1);
+  });
+
+  it.each([
+    ['apply_damage', { damage: [{ amount: 5, type: 'fire' }], magical: true }, { damage: [{ amount: 5, type: 'fire' }] }],
+    ['apply_damage', { damage: [{ amount: 2, type: 'fire' }, { amount: 5, type: 'cold' }, { amount: 1, type: 'fire' }] }, { damage: [{ amount: 5, type: 'cold' }, { amount: 3, type: 'fire' }, { amount: 0, type: 'acid' }] }],
+    ['grant_reward', { currency: { gp: 5, sp: 0 }, items: [{ entry: 'a' }, { entry: 'b' }] }, { currency: { gp: 5 }, items: [{ entry: 'b', quantity: 1 }, { entry: 'a' }] }],
+    ['set_condition', { condition: 'exhaustion', level: 2, active: false }, { condition: 'exhaustion', level: 2 }],
+  ])('%s is done once when a later attempt puts it another way', async (tool, first, second) => {
+    await executor().call(tool, { character: 'Tordek', ...first });
+    expect(json(await executor().call(tool, { character: 'Tordek', ...second }))).toMatchObject({ alreadyDone: true });
+    expect(store.rows).toHaveLength(1);
+  });
+
+  describe('that a later attempt wants differently', () => {
+    const hit = (amount: number, type = 'fire', who = 'Tordek') => ['apply_damage', { character: who, damage: [{ amount, type }] }] as const;
+    const amounts = () => foundry.sent('apply_damage').map(({ args }) => (args as { parts: { amount: number }[] }).parts[0]?.amount);
+
+    it.each([
+      ['apply_damage', { damage: [{ amount: 5, type: 'fire' }] }, { damage: [{ amount: 9, type: 'cold' }] }],
+      ['heal', { amount: 5 }, { amount: 8, temporary: true }],
+      ['grant_reward', { xp: 50 }, { xp: 75, currency: { gp: 1 } }],
+    ])('is not done again: %s', async (tool, first, second) => {
+      const applied = json(await executor().call(tool, { character: 'Tordek', ...first }));
+      const again = await executor().call(tool, { character: 'Tordek', ...second });
+      expect(json(again)).toMatchObject({ alreadyDone: true, earlier: [{ call: first, result: applied }] });
+      expect(again.content).toMatch(/not applied/i);
+      expect(again.content).toMatch(/further_to 1/);
+      expect(store.rows).toHaveLength(1);
+      expect(store.events).toHaveLength(1);
+    });
+
+    it.each([
+      ['apply_damage', { damage: [{ amount: 5, type: 'slashing' }, { amount: 3, type: 'fire' }] }, [{ damage: [{ amount: 5, type: 'slashing' }] }, { damage: [{ amount: 3, type: 'fire' }] }]],
+      ['heal', { amount: 8 }, [{ amount: 5 }, { amount: 3 }]],
+      ['grant_reward', { xp: 50, currency: { gp: 10 } }, [{ xp: 50 }, { currency: { gp: 10 } }]],
+    ])('is not done again in parts, however many calls come at once: %s', async (tool, whole, parts) => {
+      await executor().call(tool, { character: 'Tordek', ...whole });
+      const second = executor();
+      const answers = await Promise.all(parts.map((part) => second.call(tool, { character: 'Tordek', ...part })));
+      expect(answers.map((answer) => json(answer).alreadyDone)).toEqual([true, true]);
+      expect(store.rows).toHaveLength(1);
+
+      // The same for a further change, once a third attempt splits that.
+      await second.call(tool, { character: 'Tordek', ...whole, further_to: 1 });
+      expect(store.rows).toHaveLength(2);
+      const third = executor();
+      for (const flag of [{}, { further_to: 1 }]) {
+        const again = await Promise.all(parts.map((part) => third.call(tool, { character: 'Tordek', ...part, ...flag })));
+        expect(again.map((answer) => json(answer).alreadyDone)).toEqual([true, true]);
+        expect(again[0]?.content).toMatch(/further_to 2/);
+      }
+      expect(store.rows).toHaveLength(2);
+    });
+
+    it('is done if it is said to come on top of all that was done, once or more', async () => {
+      const first = executor();
+      await first.call(...hit(5));
+      await first.call(...hit(5));
+      const second = executor();
+      const further = (amount: number, further_to: number) => [hit(amount)[0], { ...hit(amount)[1], further_to }] as const;
+      await Promise.all([second.call(...further(1, 2)), second.call(...further(2, 2))]);
+      expect(amounts()).toEqual([5, 5, 1, 2]);
+      // The next attempt has to count those too.
+      const third = executor();
+      for (const wrong of [1, 2, 3, 5]) expect(json(await third.call(...further(9, wrong)))).toMatchObject({ alreadyDone: true });
+      expect(json(await third.call(...further(3, 4)))).not.toHaveProperty('alreadyDone');
+      expect(amounts()).toEqual([5, 5, 1, 2, 3]);
+      // What the model says of earlier changes is no business of Foundry's.
+      expect(JSON.stringify(foundry.execute.mock.calls)).not.toContain('further_to');
+    });
+
+    it('takes no notice of the number while nothing was done before', async () => {
+      const first = executor();
+      await first.call('grant_reward', { character: 'Tordek', xp: 5, further_to: 1 });
+      await first.call('grant_reward', { character: 'Tordek', xp: 5 });
+      expect(foundry.sent('give_reward').map(({ args }) => args)).toEqual(Array(2).fill({ actorId: TORDEK.id, xp: 5 }));
+    });
+
+    it('that Foundry refuses as a further one can be tried again', async () => {
+      await executor().call(...hit(5));
+      const second = executor();
+      foundry.refuseNext('apply_damage', 'rejected');
+      const further = ['apply_damage', { ...hit(2)[1], further_to: 1 }] as const;
+      expect((await second.call(...further)).isError).toBe(true);
+      expect(json(await second.call(...further))).not.toHaveProperty('alreadyDone');
+      expect(store.rows).toHaveLength(2);
+    });
+
+    it('is counted for each character and each tool apart', async () => {
+      await executor().call(...hit(5));
+      const retry = executor();
+      await retry.call(...hit(5, 'fire', 'Mialee'));
+      await retry.call('heal', { character: 'Tordek', amount: 2 });
+      expect(store.rows).toHaveLength(3);
+    });
+
+    it('is not done again if it was cut off, or may have been applied', async () => {
+      store.openStep.mockImplementationOnce((_turn, step) => {
+        store.rows.push({ ...step, seq: 100 });
+        return Promise.reject(new Error('crash'));
+      });
+      await executor().call(...hit(5));
+      await settleSteps(table());
+      expect(json(await executor().call(...hit(9)))).toMatchObject({ alreadyDone: true, earlier: [{ result: { amount: 5 } }] });
+      expect(amounts()).toEqual([5]);
+
+      foundry.refuseNext('heal', 'failed');
+      await executor().call('heal', { character: 'Tordek', amount: 4 });
+      expect(json(await executor().call('heal', { character: 'Tordek', amount: 6 }))).toMatchObject({ alreadyDone: true, earlier: [{ result: { uncertain: true } }] });
+      expect(foundry.sent('heal')).toHaveLength(1);
+    });
+  });
+
+  it('that Foundry refuses changed nothing, leaves no record, and can be tried another way', async () => {
+    foundry.refuseNext('apply_damage', 'rejected');
+    const attempt = executor();
+    expect(await attempt.call(...HIT)).toEqual({ content: '{"error":"because"}', isError: true });
+    expect(store.rows).toEqual([]);
+    await attempt.call(...HIT);
+    // The next attempt must find the one that worked.
+    expect(json(await executor().call(...HIT))).toMatchObject({ alreadyDone: true });
+    expect(foundry.applied.size).toBe(1 + 3);
+  });
+
+  it('that broke half way is told as such, and not repeated by a later attempt', async () => {
+    foundry.refuseNext('apply_damage', 'failed');
+    const first = await executor().call(...HIT);
+    expect(json(first)).toMatchObject({ uncertain: true });
+    expect(first.content).toMatch(/may or may not/);
+    expect(store.events).toMatchObject([{ kind: 'uncertain', hidden: true }]);
+    expect(json(await executor().call(...HIT))).toMatchObject({ alreadyDone: true, earlier: [{ result: { uncertain: true } }] });
+    expect(foundry.sent('apply_damage')).toHaveLength(1);
+  });
+
+  it('says when a blow kills outright', async () => {
+    foundry.answers.apply_damage = () => ({ name: 'Tordek', amount: 24, before: { value: 12, temp: 0 }, after: { value: 0, temp: 0 }, max: 12 });
+    expect(json(await executor().call(...HIT))).toMatchObject({ killedOutright: true });
+    foundry.answers.apply_damage = () => ({ name: 'Tordek', amount: 23, before: { value: 12, temp: 0 }, after: { value: 0, temp: 0 }, max: 12 });
+    expect(json(await executor().call(...HIT))).not.toHaveProperty('killedOutright');
+  });
+});
+
+describe('a step that was cut off', () => {
+  it.each(['before', 'after'])('%s Foundry applied it is finished under the same id, once', async (when) => {
+    store.openStep.mockImplementationOnce((_turn, step) => {
+      store.rows.push({ ...step, seq: 1 });
+      return Promise.reject(new Error('crash'));
+    });
+    await executor().call(...HIT);
+    if (when === 'after') await foundry.execute({ id: 'turn-t-1', name: 'apply_damage', args: { actorId: TORDEK.id, parts: [], magical: false } });
+    await settleSteps(table());
+    expect(foundry.applied.size).toBe(1 + 1);
+    expect(store.done()).toHaveLength(1);
+    expect(store.events).toHaveLength(1);
+    expect(json(await executor().call(...HIT))).toMatchObject({ alreadyDone: true });
+  });
+
+  it('is dropped if Foundry now refuses it', async () => {
+    store.rows.push({ key: 'k', name: 'heal', input: { character: TORDEK, amount: 1, temporary: false }, seq: 1 });
+    foundry.refuseNext('heal', 'rejected');
+    await settleSteps(table());
+    expect(store.rows).toEqual([]);
+  });
+
+  it.each([
+    ['that lacks what the tool needs', { character: TORDEK }],
+    ['of another shape', { character: 'Tordek', amount: 1, temporary: false }],
+    ['that is nothing', null],
+  ])('with an input %s counts as uncertain, and does not hold up the turn', async (_case, input) => {
+    store.rows.push({ key: 'k', name: 'heal', input, seq: 1 }, { key: 'l', name: 'heal', input: { character: TORDEK, amount: 1, temporary: false }, seq: 2 });
+    await settleSteps(table());
+    expect(store.done()[0]?.done?.value).toMatchObject({ uncertain: true });
+    expect(store.done()[1]?.done?.value).toMatchObject({ name: 'Tordek' });
+    expect(foundry.sent('heal')).toHaveLength(1);
+  });
+
+  it('of a tool there is no more counts as uncertain', async () => {
+    store.rows.push({ key: 'k', name: 'gone', input: {}, seq: 1 });
+    await settleSteps(table());
+    expect(store.done()[0]?.done?.value).toMatchObject({ uncertain: true });
+  });
+});
+
+describe('a roll for the world', () => {
+  it('is hidden: nothing of it is shown, and only the DM knows of it', async () => {
+    const outcome = json(await executor().call('roll_npc', { formula: '1d20 + 3', label: 'Goblin sneaks', dc: 15 }));
+    expect(outcome).toMatchObject({ total: 15, success: true, shown: false });
+    expect(foundry.sent('roll_dice')).toEqual([{ id: 'turn-t-1', name: 'roll_dice', args: { formula: '1d20 + 3' } }]);
+    expect(store.events).toMatchObject([{ kind: 'npc_roll', hidden: true, secret: { dc: 15, success: true } }]);
+  });
+
+  it('can be shown, without its difficulty', async () => {
+    await executor().call('roll_npc', { formula: '1d20 + 3', label: 'Goblin sneaks', dc: 15, show: true });
+    expect(foundry.sent('roll_dice')[0]?.args).toEqual({ formula: '1d20 + 3', show: { label: 'Goblin sneaks' } });
+    expect(store.events[0]).toMatchObject({ hidden: false });
+    expect(JSON.stringify(store.events[0]?.data)).not.toMatch(/dc|success/);
+  });
+
+  it('shown in a private turn is a whisper', async () => {
+    privateTo = ANN;
+    await executor().call('roll_npc', { formula: '1d20', label: 'x', show: true });
+    expect(foundry.sent('roll_dice')[0]?.args).toMatchObject({ show: { to: ANN } });
+  });
+
+  it.each(['1d20+3', 'd20 + 3', ' 3 + 1D20'])('knows the same dice when they are written %s', async (formula) => {
+    await executor().call('roll_npc', { formula: '1d20 + 3', label: 'a' });
+    expect(json(await executor().call('roll_npc', { formula, label: 'a' }))).toMatchObject({ alreadyDone: true });
+    expect(json(await executor().call('roll_npc', { formula: '1d20 + 4', label: 'a' }))).not.toHaveProperty('alreadyDone');
+  });
+
+  it('gives the first result again, whatever the difficulty is now', async () => {
+    const first = json(await executor().call('roll_npc', { formula: '1d20 + 3', label: 'a', dc: 16 }));
+    const again = json(await executor().call('roll_npc', { formula: '1d20 + 3', label: 'b', dc: 5 }));
+    expect(again).toMatchObject({ alreadyDone: true, result: first });
+    expect(foundry.sent('roll_dice')).toHaveLength(1);
+  });
+});
+
+describe('asking a player to roll', () => {
+  const ASK = ['request_roll', { character: 'Tordek', roll: { kind: 'skill', skill: 'prc' }, dc: 15, reason: 'A noise' }] as const;
+
+  it('gives the roll and how it went, and sends the difficulty nowhere', async () => {
+    store.status.result = D20;
+    const outcome = json(await executor().call(...ASK));
+    expect(outcome).toMatchObject({ who: 'Tordek', roll: 'Perception check', rolled: true, total: 15, natural: 12, dc: 15, success: true });
+    expect(foundry.sent('post_roll_request')).toEqual([
+      { id: 'turn-t-1-card', name: 'post_roll_request', args: { requestId: 'turn-t-1', actorId: TORDEK.id, roll: { kind: 'skill', skill: 'prc' }, advantage: 'normal', reason: 'A noise' } },
+    ]);
+    expect(foundry.sent('close_roll_request')[0]).toMatchObject({ id: 'turn-t-1-close', args: { requestId: 'turn-t-1', outcome: 'rolled' } });
+    expect(JSON.stringify(foundry.execute.mock.calls)).not.toMatch(/"dc"/);
+    expect(store.rollPosted).toHaveBeenCalledWith('turn-t-1', [ANN]);
+    expect(store.events).toMatchObject([{ kind: 'roll', hidden: false, data: { who: 'Tordek', total: 15 }, secret: { dc: 15, success: true } }]);
+    expect(JSON.stringify(store.events[0]?.data)).not.toMatch(/dc|success/);
+  });
+
+  it.each([
+    [{ advantage: 'advantage' }],
+    [{ bonus: '1d4' }],
+    [{ roll: { kind: 'skill', skill: 'prc', ability: 'wis' } }],
+  ])('is not asked again by a later attempt that adds %o', async (change) => {
+    store.status.result = D20;
+    await executor().call(...ASK);
+    expect(json(await executor().call(ASK[0], { ...ASK[1], ...change }))).toMatchObject({ alreadyDone: true });
+    expect(foundry.sent('post_roll_request')).toHaveLength(1);
+  });
+
+  it('misses by one', async () => {
+    store.status.result = { ...D20, total: 14 };
+    expect(json(await executor().call(...ASK))).toMatchObject({ success: false });
+  });
+
+  it('needs no difficulty for a death save, which is always against 10', async () => {
+    store.status.result = { ...D20, total: 10 };
+    const outcome = await executor().call('request_roll', { character: 'Tordek', roll: { kind: 'death' } });
+    expect(json(outcome)).toMatchObject({ dc: 10, success: true });
+  });
+
+  it('is a whisper in a private turn', async () => {
+    privateTo = ANN;
+    store.status.result = D20;
+    await executor().call(...ASK);
+    expect(foundry.sent('post_roll_request')[0]?.args).toMatchObject({ to: ANN });
+  });
+
+  it.each([
+    ['nobody rolls', { waitedMs: 600_001 }, /nobody rolled/i],
+    ['the player only writes', { waitedMs: 600_001, typedMs: 500_000 }, /wrote.*did not roll/],
+  ])('is given up when %s', async (_case, status, expected) => {
+    Object.assign(store.status, status);
+    const outcome = await executor().call(...ASK);
+    expect(outcome.isError).toBe(false);
+    expect(json(outcome)).toMatchObject({ rolled: false });
+    expect(outcome.content).toMatch(expected);
+    expect(foundry.sent('close_roll_request')[0]?.args).toMatchObject({ outcome: 'withdrawn' });
+  });
+
+  it('goes on waiting after the player wrote, and reminds them once a minute has passed', async () => {
+    Object.assign(store.status, { waitedMs: 70_000, typedMs: 59_000 });
+    const asking = executor().call(...ASK);
+    const wait = () => new Promise((resolve) => setTimeout(resolve, 30));
+    await wait();
+    expect(foundry.sent('remind_roll')).toEqual([]);
+    store.status.typedMs = 60_001;
+    await wait();
+    expect(foundry.sent('remind_roll')).toEqual([{ id: 'turn-t-1-reminder', name: 'remind_roll', args: { requestId: 'turn-t-1' } }]);
+    expect(store.closeRoll).not.toHaveBeenCalled();
+    store.status.result = D20;
+    expect(json(await asking)).toMatchObject({ rolled: true });
+  });
+
+  it('reminds nobody who has rolled, or who has not written anything', async () => {
+    Object.assign(store.status, { result: D20, typedMs: 90_000 });
+    await executor().call(...ASK);
+    Object.assign(store.status, { result: null, closed: false, typedMs: null, waitedMs: 600_001 });
+    await executor().call(...ASK);
+    expect(foundry.sent('remind_roll')).toEqual([]);
+  });
+
+  it('does not mind a reminder that cannot be posted', async () => {
+    Object.assign(store.status, { waitedMs: 70_000, typedMs: 61_000 });
+    foundry.refuseNext('remind_roll', 'failed');
+    const asking = executor().call(...ASK);
+    await new Promise((resolve) => setTimeout(resolve, 30));
+    store.status.result = D20;
+    expect(json(await asking)).toMatchObject({ rolled: true });
+    expect(foundry.sent('remind_roll')).toHaveLength(1);
+  });
+
+  it('gives a roll that was away a moment to come in after a restart', async () => {
+    store.rows.push({ key: 'k', name: 'request_roll', input: { ...ASK[1], character: TORDEK, advantage: 'normal' }, seq: 1 });
+    Object.assign(store.status, { waitedMs: 3_600_000, typedMs: 3_000_000 });
+    const settling = settleSteps({ ...table(), timing: { ...table().timing, resendMs: 5_000 } });
+    await new Promise((resolve) => setTimeout(resolve, 30));
+    expect(foundry.sent('remind_roll')).toEqual([]);
+    store.status.result = D20;
+    await settling;
+    expect(store.done()[0]?.done?.value).toMatchObject({ rolled: true });
+  });
+
+  it('whose card may not be there is given up', async () => {
+    foundry.refuseNext('post_roll_request', 'failed');
+    expect(json(await executor().call(...ASK))).toMatchObject({ rolled: false });
+    expect(store.closeRoll).toHaveBeenCalled();
+  });
+
+  it('who cannot be asked is refused', async () => {
+    foundry.refuseNext('post_roll_request', 'rejected');
+    expect((await executor().call(...ASK)).isError).toBe(true);
+    expect(store.closeRoll).toHaveBeenCalled();
+    expect(store.rows).toEqual([]);
+  });
+});
+
+it('stops the clock while Foundry or a player is waited for, not for a note', async () => {
+  const hold = vi.fn();
+  const { call } = createToolExecutor({ ...table(), earlier: [], hold: (work) => (hold(), work()), onFatal });
+  await call(...note('a'));
+  expect(hold).not.toHaveBeenCalled();
+  await call('read_characters', {});
+  await call(...HIT);
+  expect(hold).toHaveBeenCalledTimes(2);
+});

@@ -85,7 +85,7 @@ export function createAnthropicProvider(client: StreamingClient): DmProvider {
         system: [{ type: 'text', text: request.system, cache_control: { type: 'ephemeral' } }],
         cache_control: { type: 'ephemeral' },
         messages,
-        tools,
+        ...(tools.length > 0 && { tools }),
         thinking: { type: 'adaptive' },
         output_config: { effort: 'medium' },
         betas: ['server-side-fallback-2026-07-01'],

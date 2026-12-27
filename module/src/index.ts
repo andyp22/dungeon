@@ -1,6 +1,7 @@
 import { BRIDGE_SETTING, MODULE_ID } from '@dungeon/shared';
 import { startBridge } from './bridge';
-import { currentFoundry } from './foundry';
+import { currentFoundry, drawRollCard } from './foundry';
+import { registerSettings } from './settings';
 import { openStore } from './store';
 
 const log = {
@@ -11,8 +12,9 @@ const log = {
 const bridgeSetting = () => game.settings.get(MODULE_ID, BRIDGE_SETTING) as { url?: string; token?: string };
 
 Hooks.once('init', () => {
-  // Client scope stays in this browser. A world setting would be sent to every player.
-  game.settings.register(MODULE_ID, BRIDGE_SETTING, { scope: 'client', config: false, type: Object, default: {} });
+  registerSettings();
+  // On every client: a player rolls on their own.
+  Hooks.on('renderChatMessageHTML', drawRollCard);
 
   // Chat may have been missed while the connection was down, and Foundry reloads only after 5 s.
   // Registered here and not at `ready`, as the world is read before init and can take long to load.

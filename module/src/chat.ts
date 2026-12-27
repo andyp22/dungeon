@@ -1,4 +1,4 @@
-import { type ChatEvent, LIMITS, clip } from '@dungeon/shared';
+import { type ChatEvent, LIMITS, MAX_PAYLOAD_BYTES, type RollData, type RollResultEvent, clip, parseModuleMessage } from '@dungeon/shared';
 
 /** What the bridge needs of a chat message. Read from Foundry in `foundry.ts`. */
 export interface ChatLogEntry {
@@ -13,6 +13,9 @@ export interface ChatLogEntry {
   whisper: string[];
   /** See `isTyped`. */
   typed: boolean;
+  /** The roll request it says it answers. */
+  answers: string | null;
+  rolls: RollData[];
 }
 
 /**
@@ -52,6 +55,26 @@ export function toChatEvent(entry: ChatLogEntry, dmUserId: string): ChatEvent | 
         ? [dmUserId, ...whisper.filter((id) => id !== dmUserId)].slice(0, LIMITS.whisperTo)
         : whisper,
   };
+}
+
+/**
+ * The event for a roll that answers a request, or null. The player's client wrote all of it, so
+ * what the protocol would refuse, or is too big to send, is left out here.
+ */
+export function toRollResult(entry: ChatLogEntry, dmUserId: string): RollResultEvent | null {
+  const { author, actorId, answers } = entry;
+  if (!answers || !author || !actorId || author.id === dmUserId) return null;
+  const raw = JSON.stringify({
+    type: 'roll-result',
+    messageId: entry.id,
+    requestId: answers,
+    author: { userId: author.id, name: clip(author.name, LIMITS.name), isGm: author.isGM },
+    actor: { id: actorId, ownedByAuthor: entry.actorOwnedByAuthor },
+    rolls: entry.rolls,
+  } satisfies RollResultEvent);
+  if (new TextEncoder().encode(raw).length > MAX_PAYLOAD_BYTES) return null;
+  const parsed = parseModuleMessage(raw);
+  return parsed.ok && parsed.message.type === 'roll-result' ? parsed.message : null;
 }
 
 const ENTITIES: Record<string, string> = { '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;', "'": '&#x27;' };

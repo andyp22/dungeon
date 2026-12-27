@@ -46,6 +46,8 @@ const typed = (id: string): ChatLogEntry => ({
   content: id,
   whisper: [],
   typed: true,
+  answers: null,
+  rolls: [],
 });
 
 let foundry: ReturnType<typeof fakeFoundry>;
@@ -246,5 +248,29 @@ describe('player chat', () => {
     bridge = await start();
     await latest().welcome();
     expect(latest().chats()).toEqual([]);
+  });
+});
+
+describe('a roll the DM asked for', () => {
+  const rolled = (): ChatLogEntry => ({
+    ...typed('roll'), typed: false, actorId: 'actor00000000001', actorOwnedByAuthor: true, answers: 'turn-1-1',
+    rolls: [{ formula: '1d20', total: 7, dice: [{ faces: 20, results: [{ result: 7, active: true }] }] }],
+  });
+  const results = () => latest().sent.filter((message) => message.type === 'roll-result').map((message) => message.requestId);
+
+  it('is passed on until the service has it, also after a restart of the browser', async () => {
+    await latest().welcome();
+    foundry.log.push(rolled());
+    bridge.chatChanged();
+    bridge.chatChanged();
+    expect(results()).toEqual(['turn-1-1']);
+    latest().close(1006);
+    await start();
+    await latest().welcome();
+    expect(results()).toEqual(['turn-1-1']);
+    await latest().receive({ type: 'chat-received', messageId: typed('roll').id });
+    await start();
+    await latest().welcome();
+    expect(results()).toEqual([]);
   });
 });

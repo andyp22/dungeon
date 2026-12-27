@@ -26,7 +26,7 @@ export async function startService({ databaseUrl, gm, foundry, bridge: settings 
   });
   let bridge: Bridge;
   try {
-    bridge = await startBridge({ ...settings, onChat: dm.receive, onConnect: dm.wake, log });
+    bridge = await startBridge({ ...settings, onChat: dm.receive, onRoll: dm.receiveRoll, onConnect: dm.wake, log });
   } catch (error) {
     await close();
     throw error;

@@ -5,6 +5,7 @@ import {
   type ChatEvent,
   type Command,
   type CommandResult,
+  type RollResultEvent,
   MAX_PAYLOAD_BYTES,
   PROTOCOL_VERSION,
   type ServiceMessage,
@@ -42,6 +43,8 @@ export interface BridgeOptions {
    * after a rejected one do not wait for it.
    */
   onChat: (event: ChatEvent, client: ModuleClient) => Promise<void>;
+  /** The same for a roll that answers a request. */
+  onRoll: (event: RollResultEvent, client: ModuleClient) => Promise<void>;
   /** Called each time a module has been let in. */
   onConnect: (client: ModuleClient) => void;
   log: (message: string) => void;
@@ -68,7 +71,7 @@ const digest = (text: string) => createHash('sha256').update(text).digest();
 const sameToken = (a: string, b: string) => timingSafeEqual(digest(a), digest(b));
 
 /** The WebSocket server the module connects to. Has one authenticated client at a time. */
-export async function startBridge({ host, port, token, onChat, onConnect, log, timing = TIMING }: BridgeOptions): Promise<Bridge> {
+export async function startBridge({ host, port, token, onChat, onRoll, onConnect, log, timing = TIMING }: BridgeOptions): Promise<Bridge> {
   let active: { socket: WebSocket; client: ModuleClient } | null = null;
   let healthyAt = 0;
   let blocked: string | null = null;
@@ -106,20 +109,20 @@ export async function startBridge({ host, port, token, onChat, onConnect, log, t
   }
 
   /**
-   * Gets a chat event handled, trying until it works or the connection closes. The connection stays
+   * Gets a chat message or a roll handled, trying until it works or the connection closes. The connection stays
    * open: commands and the heartbeat do not depend on whatever is wrong with this one message.
    */
-  function handleChat(socket: WebSocket, client: ModuleClient, event: ChatEvent) {
+  function take(socket: WebSocket, messageId: string, handle: () => Promise<void>) {
     let retry: ReturnType<typeof setTimeout> | undefined;
     let retryMs = timing.chatRetryMs;
     socket.once('close', () => clearTimeout(retry));
     const attempt = () => {
-      onChat(event, client).then(
-        () => send(socket, { type: 'chat-received', messageId: event.messageId }),
+      handle().then(
+        () => send(socket, { type: 'chat-received', messageId }),
         (error: unknown) => {
           // The module sends it again on its next connection.
           if (socket.readyState !== socket.OPEN) return;
-          if (!retry) log(`Could not handle chat message ${event.messageId}, and keeps trying: ${String(error)}`);
+          if (!retry) log(`Could not handle chat message ${messageId}, and keeps trying: ${String(error)}`);
           retry = setTimeout(attempt, retryMs);
           retryMs = Math.min(retryMs * 2, MAX_CHAT_RETRY_MS);
         },
@@ -146,7 +149,9 @@ export async function startBridge({ host, port, token, onChat, onConnect, log, t
         case 'command-result':
           return pending.get(message.id)?.settle(message);
         case 'chat':
-          return handleChat(socket, client, message);
+          return take(socket, message.messageId, () => onChat(message, client));
+        case 'roll-result':
+          return take(socket, message.messageId, () => onRoll(message, client));
         default:
           log(`Ignored an unexpected ${message.type} from the module`);
       }

@@ -4,7 +4,7 @@ import { describeIssues } from './issues';
 import { LIMITS } from './limits';
 
 /** Raise this when a change to these messages or to a command would break the other side. */
-export const PROTOCOL_VERSION = 3;
+export const PROTOCOL_VERSION = 4;
 
 /** The WebSocket close code when a newer DM client takes over. The older one must not come back. */
 export const CLOSE_REPLACED = 4001;
@@ -49,8 +49,12 @@ const commandResultSchema = z.discriminatedUnion('ok', [
     id: requestIdSchema,
     ok: z.literal(false),
     error: z.strictObject({
-      /** `rejected`: nothing was changed. `failed`: it broke while running and may be partly applied. */
-      code: z.enum(['rejected', 'failed']),
+      /**
+       * `unavailable`: nothing was changed, and the same command can work later. `rejected`: nothing
+       * was changed, and it makes no sense as it is. `failed`: it broke while running and may be
+       * partly applied.
+       */
+      code: z.enum(['unavailable', 'rejected', 'failed']),
       message: z.string().max(LIMITS.error),
     }),
   }),
@@ -105,15 +109,15 @@ const dieSchema = z
 /** Whether a formula rolls dice: 2d6, d20, (1 + 1)d6, 2d(4). Text in brackets is a label. */
 const rollsDice = (formula: string) => /(?<![a-z])d[\d(]/i.test(formula.replace(/\[[^\]]*\]/g, ''));
 
-/** Flat amounts have no dice: a 2014 unarmed strike does 1 + Strength. */
-const rollSchema = z
+/** An evaluated roll. Flat amounts have no dice: a 2014 unarmed strike does 1 + Strength. */
+export const rollSchema = z
   .strictObject({ formula: z.string().max(LIMITS.formula), total: z.number(), dice: z.array(dieSchema).max(LIMITS.dice) })
   .refine(({ formula, dice }) => dice.length > 0 || !rollsDice(formula), 'has a total but not the dice in its formula');
 
 /**
  * The answer to a roll request. The player's client writes it, so it can be forged. Accept it only
  * if the request is open and was put to this author and actor, the author owns the actor, and the
- * rolls fit the request; and accept each request once. A plausible forgery passes the checks here:
+ * rolls fit the request; and accept each request once. It is sent again until `chat-received`. A plausible forgery passes the checks here:
  * they only refuse what no honest roll can be.
  */
 const rollResultSchema = z.strictObject({
@@ -147,7 +151,7 @@ const refusedSchema = z.strictObject({
 /** An ordinary message because a browser cannot see WebSocket ping frames. */
 const pingSchema = z.strictObject({ type: z.literal('ping'), seq });
 
-/** The service has taken charge of a chat event. The module will not send it again. */
+/** The service has taken charge of a `chat` or `roll-result` event. The module will not send it again. */
 const chatReceivedSchema = z.strictObject({ type: z.literal('chat-received'), messageId: foundryIdSchema });
 
 /**
@@ -177,6 +181,7 @@ export type CommandEnvelope = z.infer<typeof commandSchema>;
 export type CommandResult = z.infer<typeof commandResultSchema>;
 export type ChatEvent = z.infer<typeof chatSchema>;
 export type RollResultEvent = z.infer<typeof rollResultSchema>;
+export type RollData = z.infer<typeof rollSchema>;
 
 export type Parsed<Message> = { ok: true; message: Message } | { ok: false; error: string };
 
