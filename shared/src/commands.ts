@@ -1,7 +1,8 @@
 import { z } from 'zod';
 import { foundryIdSchema } from './ids';
 import type { CommandEnvelope, CommandResult } from './messages';
-import { describeIssues } from './issues';
+import { describeIssues, shorten } from './issues';
+import { LIMITS } from './limits';
 
 /**
  * Everything the service may ask the module to do. To add a command, add an entry here; the types
@@ -13,8 +14,8 @@ import { describeIssues } from './issues';
 export const commands = {
   /** Posts a public chat message as the DM. `text` is plain text: the module escapes it. */
   post_chat: {
-    args: z.strictObject({ text: z.string().min(1) }),
-    data: z.object({ messageId: foundryIdSchema }),
+    args: z.strictObject({ text: z.string().min(1).max(LIMITS.content) }),
+    data: z.strictObject({ messageId: foundryIdSchema }),
   },
 } satisfies Record<string, { args: z.ZodType; data: z.ZodType }>;
 
@@ -38,7 +39,7 @@ export function parseCommand({ id, name, args }: CommandEnvelope):
     ok: false as const,
     result: { type: 'command-result' as const, id, ok: false as const, error: { code: 'rejected' as const, message } },
   });
-  if (!isCommandName(name)) return reject(`Unknown command ${name}`);
+  if (!isCommandName(name)) return reject(`Unknown command ${shorten(name, 64)}`);
   const parsed = commands[name].args.safeParse(args);
   if (!parsed.success) return reject(`Bad arguments for ${name}: ${describeIssues(parsed.error)}`);
   return { ok: true, command: { id, name, args: parsed.data } };

@@ -1,4 +1,4 @@
-import { describeIssues } from '@dungeon/shared';
+import { LIMITS, describeIssues } from '@dungeon/shared';
 import { z } from 'zod';
 
 type Source = Record<string, string | undefined>;
@@ -20,7 +20,7 @@ const configSchema = databaseSchema
     FOUNDRY_URL: z.url({ protocol: /^https?$/, error: 'must be an http:// or https:// URL' }).default('http://127.0.0.1:30000'),
     FOUNDRY_DM_USER: z.string().default('Dungeon Master'),
     FOUNDRY_DM_PASSWORD: z.string().default(''),
-    BRIDGE_TOKEN: z.string({ error: 'must be set; the README says how to make one' }).min(32, 'must have at least 32 characters'),
+    BRIDGE_TOKEN: z.string({ error: 'must be set; the README says how to make one' }).min(32, 'must have at least 32 characters').max(LIMITS.token, `must have at most ${LIMITS.token} characters`),
     BRIDGE_PORT: z.coerce.number().int().min(1).max(65535).default(3100),
   })
   .refine((env) => env.GM_PROVIDER !== 'anthropic-api' || env.ANTHROPIC_API_KEY, {
@@ -52,19 +52,29 @@ export type Config = ReturnType<typeof loadConfig>;
 /** Only the database, for tools that need nothing else. */
 export const loadDatabaseUrl = (source: Source) => parse(databaseSchema, source).DATABASE_URL;
 
-/** The driver decodes the path, and lets a `dbname` or `database` parameter override it. */
-function databaseName(url: string): string | undefined {
+/**
+ * The database a URL names. The driver would guess a name missing from the path, and lets a
+ * `dbname` or `database` parameter override it, so those are refused.
+ */
+function databaseName(variable: string, url: string): string {
   const { pathname, searchParams } = new URL(url);
-  if (searchParams.has('dbname') || searchParams.has('database')) return undefined;
-  return decodeURIComponent(pathname.slice(1));
+  const overridden = searchParams.has('dbname') || searchParams.has('database');
+  try {
+    const name = decodeURIComponent(pathname.slice(1));
+    if (name && !overridden) return name;
+  } catch {
+    // Not decodable: refused below.
+  }
+  throw new Error(`${variable} must name its database in the URL path, and not in a dbname or database parameter.`);
 }
 
 /** The database integration tests wipe. Refuses anything that could be play data. */
 export function loadTestDatabaseUrl(source: Source): string {
   const env = parse(testDatabaseSchema, source);
-  const name = databaseName(env.TEST_DATABASE_URL);
-  if (!name?.endsWith('_test') || name === databaseName(env.DATABASE_URL)) {
-    throw new Error('TEST_DATABASE_URL must name, in its path, a database ending in _test that is not the one in DATABASE_URL.');
+  const play = databaseName('DATABASE_URL', env.DATABASE_URL);
+  const test = databaseName('TEST_DATABASE_URL', env.TEST_DATABASE_URL);
+  if (!test.endsWith('_test') || test === play) {
+    throw new Error('TEST_DATABASE_URL must name a database that ends in _test and is not the one in DATABASE_URL.');
   }
   return env.TEST_DATABASE_URL;
 }

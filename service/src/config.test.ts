@@ -1,5 +1,6 @@
 import { readFileSync } from 'node:fs';
 import { parseEnv as parseDotEnv } from 'node:util';
+import { LIMITS } from '@dungeon/shared';
 import { describe, expect, it } from 'vitest';
 import { loadConfig, loadDatabaseUrl, loadTestDatabaseUrl } from './config';
 
@@ -38,6 +39,17 @@ describe('loadConfig', () => {
     ['GM_PROVIDER', 'gpt'],
   ])('refuses %s=%j and names it', (name, value) => {
     expect(() => loadConfig({ ...env, [name]: value })).toThrow(new RegExp(name));
+  });
+
+  it.each([
+    [31, false],
+    [32, true],
+    [LIMITS.token, true],
+    [LIMITS.token + 1, false],
+  ])('with a token of %i characters, accepts it: %s', (length, accepted) => {
+    const load = () => loadConfig({ ...env, BRIDGE_TOKEN: 'x'.repeat(length) });
+    if (accepted) expect(load().bridge.token).toHaveLength(length);
+    else expect(load).toThrow(/BRIDGE_TOKEN/);
   });
 
   it('needs an API key for the Messages API only', () => {
@@ -81,6 +93,8 @@ describe('loadTestDatabaseUrl', () => {
     ['the play database percent-encoded', 'postgres://dungeon:dungeon@127.0.0.1:5434/%64ungeon'],
     ['a name not in the path, which the driver would guess', 'postgres://dungeon:dungeon@127.0.0.1:5434'],
     ['a name overridden by a parameter', 'postgres://dungeon:dungeon@127.0.0.1:5434/dungeon_test?database=dungeon'],
+    ['a name overridden by dbname', 'postgres://dungeon:dungeon@127.0.0.1:5434/dungeon_test?dbname=dungeon'],
+    ['a name that cannot be decoded', 'postgres://dungeon:dungeon@127.0.0.1:5434/%zz_test'],
     ['a database not marked as a test one', 'postgres://dungeon:dungeon@127.0.0.1:5434/other'],
   ])('refuses %s', (_case, url) => {
     expect(() => loadTestDatabaseUrl({ ...env, TEST_DATABASE_URL: url })).toThrow(/TEST_DATABASE_URL/);
@@ -88,5 +102,16 @@ describe('loadTestDatabaseUrl', () => {
 
   it('refuses when both URLs name the test database', () => {
     expect(() => loadTestDatabaseUrl({ ...env, DATABASE_URL: env.TEST_DATABASE_URL })).toThrow(/TEST_DATABASE_URL/);
+  });
+
+  // Without the play database's name there is no telling whether the test one is the same.
+  it.each([
+    ['is not in the path', 'postgres://dungeon:dungeon@127.0.0.1:5434'],
+    ['is empty', 'postgres://dungeon:dungeon@127.0.0.1:5434/'],
+    ['comes from dbname', 'postgres://dungeon:dungeon@127.0.0.1:5434/dungeon?dbname=dungeon_test'],
+    ['comes from database', 'postgres://dungeon:dungeon@127.0.0.1:5434/dungeon?database=dungeon_test'],
+    ['cannot be decoded', 'postgres://dungeon:dungeon@127.0.0.1:5434/%zz'],
+  ])('refuses when the name in DATABASE_URL %s', (_case, url) => {
+    expect(() => loadTestDatabaseUrl({ ...env, DATABASE_URL: url })).toThrow(/^DATABASE_URL must name/);
   });
 });

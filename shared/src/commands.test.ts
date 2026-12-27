@@ -1,5 +1,5 @@
 import { describe, expect, it } from 'vitest';
-import { parseCommand, parseCommandData } from './index';
+import { LIMITS, parseCommand, parseCommandData, parseModuleMessage } from './index';
 
 const envelope = (name: string, args: unknown) => ({ type: 'command' as const, id: 'c1', name, args });
 
@@ -17,6 +17,8 @@ describe('parseCommand', () => {
     ['an unknown argument', 'post_chat', { text: 'Hello', whisper: true }, 'whisper'],
     ['an unknown command', 'run_script', {}, 'run_script'],
     ['a name inherited from Object', 'toString', {}, 'toString'],
+    ['the name __proto__', '__proto__', {}, '__proto__'],
+    ['text that is too long', 'post_chat', { text: 'x'.repeat(LIMITS.content + 1) }, 'text'],
   ])('answers %s with a result that says nothing changed', (_case, name, args, mentioned) => {
     expect(parseCommand(envelope(name, args))).toEqual({
       ok: false,
@@ -30,6 +32,20 @@ describe('parseCommand', () => {
   });
 });
 
+describe('a refused command', () => {
+  it('echoes only the start of a long name', () => {
+    const answer = JSON.stringify(parseCommand(envelope('x'.repeat(LIMITS.name), {})));
+    expect(answer).toContain('x'.repeat(64));
+    expect(answer).not.toContain('x'.repeat(65));
+  });
+
+  it('gives an answer the service accepts, however bad the arguments are', () => {
+    const parsed = parseCommand(envelope('post_chat', { ['k'.repeat(LIMITS.error * 2)]: 1 }));
+    if (parsed.ok) throw new Error('expected a refusal');
+    expect(parseModuleMessage(JSON.stringify(parsed.result))).toEqual({ ok: true, message: parsed.result });
+  });
+});
+
 describe('parseCommandData', () => {
   it('returns the data the command promises', () => {
     expect(parseCommandData('post_chat', { messageId: 'message000000001' })).toEqual({ messageId: 'message000000001' });
@@ -37,5 +53,9 @@ describe('parseCommandData', () => {
 
   it('throws on anything else', () => {
     expect(() => parseCommandData('post_chat', { messageId: 'short' })).toThrow(/messageId/);
+  });
+
+  it('throws on data nobody promised', () => {
+    expect(() => parseCommandData('post_chat', { messageId: 'message000000001', extra: 1 })).toThrow(/extra/);
   });
 });

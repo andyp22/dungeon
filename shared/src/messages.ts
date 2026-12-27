@@ -1,6 +1,7 @@
 import { z } from 'zod';
 import { foundryIdSchema, requestIdSchema } from './ids';
 import { describeIssues } from './issues';
+import { LIMITS } from './limits';
 
 /** Raise this when a change to these messages or to a command would break the other side. */
 export const PROTOCOL_VERSION = 1;
@@ -8,96 +9,112 @@ export const PROTOCOL_VERSION = 1;
 // Any version is accepted here, so that a mismatch can be reported instead of looking like garbage.
 const protocol = z.int().positive();
 
+const version = z.string().max(LIMITS.version);
+
 /** Pairs a ping with its pong. */
 const seq = z.int().nonnegative();
 
 // --- Module to service ---------------------------------------------------------------------------
 
 /** The first message on a connection. Nothing else is accepted until the service has checked it. */
-const helloSchema = z.object({
+const helloSchema = z.strictObject({
   type: z.literal('hello'),
   protocol,
-  token: z.string().min(1),
+  token: z.string().min(1).max(LIMITS.token),
   /** Data is kept per world and user. */
-  worldId: z.string().min(1),
+  worldId: z.string().min(1).max(LIMITS.name),
   userId: foundryIdSchema,
-  versions: z.object({ foundry: z.string(), system: z.string(), module: z.string() }),
+  versions: z.strictObject({ foundry: version, system: version, module: version }),
 });
 
 /**
  * The answer to a ping. The bridge can be alive while Foundry's own connection is down, so the
  * module reports that too.
  */
-const pongSchema = z.object({ type: z.literal('pong'), seq, foundryConnected: z.boolean() });
+const pongSchema = z.strictObject({ type: z.literal('pong'), seq, foundryConnected: z.boolean() });
 
 const commandResultSchema = z.discriminatedUnion('ok', [
-  z.object({
+  z.strictObject({
     type: z.literal('command-result'),
     id: requestIdSchema,
     ok: z.literal(true),
     /** Checked against the command by `parseCommandData`. */
     data: z.unknown(),
   }),
-  z.object({
+  z.strictObject({
     type: z.literal('command-result'),
     id: requestIdSchema,
     ok: z.literal(false),
-    error: z.object({
+    error: z.strictObject({
       /** `rejected`: nothing was changed. `failed`: it broke while running and may be partly applied. */
       code: z.enum(['rejected', 'failed']),
-      message: z.string(),
+      message: z.string().max(LIMITS.error),
     }),
   }),
 ]);
 
 /**
- * Who wrote a chat message. Foundry's server refuses a message in another user's name (13.351,
- * `BaseChatMessage`), so this can be trusted. Everything else in a player's message is the
- * player's claim.
+ * Who a chat message says wrote it. Foundry (13.351, `BaseChatMessage`) refuses a player's message
+ * in another user's name, so no player can pose as someone else. A GM or assistant GM can post in
+ * any user's name, so the name of a player does not prove that the player wrote it. Everything else
+ * in a player's message is the player's claim.
  */
-const authorSchema = z.object({ userId: foundryIdSchema, name: z.string(), isGm: z.boolean() });
+const authorSchema = z.strictObject({ userId: foundryIdSchema, name: z.string().max(LIMITS.name), isGm: z.boolean() });
 
 /** An actor a message claims. The DM's client looks the ownership up itself; it is not from the message. */
-const claimedActorSchema = z.object({ id: foundryIdSchema, ownedByAuthor: z.boolean() });
+const claimedActorSchema = z.strictObject({ id: foundryIdSchema, ownedByAuthor: z.boolean() });
 
 /** `messageId` is Foundry's id for the chat message, so an event that is sent again can be recognised. */
-const chatSchema = z.object({
+const chatSchema = z.strictObject({
   type: z.literal('chat'),
   messageId: foundryIdSchema,
   author: authorSchema,
-  speaker: z.object({ alias: z.string(), actor: claimedActorSchema.nullable() }),
+  speaker: z.strictObject({ alias: z.string().max(LIMITS.name), actor: claimedActorSchema.nullable() }),
   /** HTML as the player's client wrote it. Untrusted. */
-  content: z.string(),
+  content: z.string().max(LIMITS.content),
   /** User ids. Empty for a public message. */
-  whisperTo: z.array(foundryIdSchema),
+  whisperTo: z.array(foundryIdSchema).max(LIMITS.whisperTo),
 });
+
+/**
+ * One term's dice, as Foundry 13.351 keeps them (`client/dice/terms`). `result` is the face that
+ * came up. `count` is there if a modifier gave the die another value, and is what the total uses:
+ * 1d20min10 that rolls 3 has result 3 and count 10. `active` is false for a dropped or rerolled die.
+ */
+const dieSchema = z
+  .strictObject({
+    faces: z.int().positive(),
+    results: z
+      .array(z.strictObject({ result: z.int().positive(), active: z.boolean(), count: z.int().optional() }))
+      .min(1)
+      .max(LIMITS.results),
+  })
+  .refine(
+    ({ faces, results }) => results.every(({ result, count = 0 }) => result <= faces && Math.abs(count) <= faces),
+    'has a result its faces cannot give',
+  );
+
+/** Whether a formula rolls dice: 2d6, d20, (1 + 1)d6, 2d(4). Text in brackets is a label. */
+const rollsDice = (formula: string) => /(?<![a-z])d[\d(]/i.test(formula.replace(/\[[^\]]*\]/g, ''));
+
+/** Flat amounts have no dice: a 2014 unarmed strike does 1 + Strength. */
+const rollSchema = z
+  .strictObject({ formula: z.string().max(LIMITS.formula), total: z.number(), dice: z.array(dieSchema).max(LIMITS.dice) })
+  .refine(({ formula, dice }) => dice.length > 0 || !rollsDice(formula), 'has a total but not the dice in its formula');
 
 /**
  * The answer to a roll request. The player's client writes it, so it can be forged. Accept it only
  * if the request is open and was put to this author and actor, the author owns the actor, and the
- * rolls fit the request; and accept each request once.
+ * rolls fit the request; and accept each request once. A plausible forgery passes the checks here:
+ * they only refuse what no honest roll can be.
  */
-const rollResultSchema = z.object({
+const rollResultSchema = z.strictObject({
   type: z.literal('roll-result'),
   messageId: foundryIdSchema,
   requestId: requestIdSchema,
   author: authorSchema,
   actor: claimedActorSchema,
-  rolls: z
-    .array(
-      z.object({
-        formula: z.string(),
-        total: z.number(),
-        dice: z.array(
-          z.object({
-            faces: z.int().positive(),
-            /** `active` is false for a dropped die, as with advantage. */
-            results: z.array(z.object({ result: z.number(), active: z.boolean() })),
-          }),
-        ),
-      }),
-    )
-    .min(1),
+  rolls: z.array(rollSchema).min(1).max(LIMITS.rolls),
 });
 
 const moduleMessageSchema = z.discriminatedUnion('type', [
@@ -110,26 +127,26 @@ const moduleMessageSchema = z.discriminatedUnion('type', [
 
 // --- Service to module ---------------------------------------------------------------------------
 
-const welcomeSchema = z.object({ type: z.literal('welcome'), protocol });
+const welcomeSchema = z.strictObject({ type: z.literal('welcome'), protocol });
 
 /** Sent before the service closes the connection. Trying again will not help. */
-const refusedSchema = z.object({
+const refusedSchema = z.strictObject({
   type: z.literal('refused'),
   protocol,
   reason: z.enum(['bad-token', 'protocol-mismatch']),
 });
 
 /** An ordinary message because a browser cannot see WebSocket ping frames. */
-const pingSchema = z.object({ type: z.literal('ping'), seq });
+const pingSchema = z.strictObject({ type: z.literal('ping'), seq });
 
 /**
  * `id` makes a retry safe: the module records the ids it has applied and answers a repeat with the
  * stored result. Name and arguments are checked by `parseCommand`, which can answer a bad command.
  */
-const commandSchema = z.object({
+const commandSchema = z.strictObject({
   type: z.literal('command'),
   id: requestIdSchema,
-  name: z.string(),
+  name: z.string().max(LIMITS.name),
   args: z.unknown(),
 });
 
