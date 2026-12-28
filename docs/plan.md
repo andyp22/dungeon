@@ -88,7 +88,7 @@ Same as Paranoia: one provider interface with Agent SDK (local, your sign-in), M
 3. Database, turn loop, providers: talk to the DM in chat.
 4. Roll requests, state tools, event log, recap.
 5. Scenes, combat, AI companions.
-6. Generated campaigns: session zero, plot and encounter planning, map library.
+6. Generated campaigns: session zero, plot and encounter planning, map library. Design: [phase-6.md](phase-6.md). `/prepare-session` starts here, for painting maps only; 8a extends it.
 6a. Map generator: layout, drawing, walls, `create_map`. Starts with one dungeon style, approved from samples before more are added.
 7. Run an installed Foundry adventure module (read its journals and scenes). Its content cannot be hidden from a player who looks.
 8. Import adventure PDFs into Postgres; journals, actors and encounters are created in Foundry at reveal.
