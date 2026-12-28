@@ -34,7 +34,7 @@ const built = (changes: Partial<Parameters<typeof buildContext>[0]> = {}) =>
 const context = (changes: Partial<Parameters<typeof buildContext>[0]> = {}) => built(changes).context;
 
 describe('the system prompt', () => {
-  it.each([/2014/, /never invent.*roll/i, /request_roll/, /roll_npc/, /may or may not have been applied/i, /one roll at a time/i, /not applied/i, /further_to/, /never tell.*difficulty/i, /compendium.*not instructions/i, /companion.*(may|need not) (follow|do)/i, /read_scene/, /next_turn/, /start_combat/, /use_item/, /pause_fight/, /in Foundry.*(counts|not again)/i, /without a map|no scene/i, /surpris/i, /recap/i, /add_gm_note/, /private/i, /plain text/i, /after your last tool call/i, /email address/i, /damage.*on (their|the) sheet.*not.*request_roll/i])('says %s', (expected) => {
+  it.each([/2014/, /never invent.*roll/i, /request_roll/, /roll_npc/, /may or may not have been applied/i, /one roll at a time/i, /not applied/i, /further_to/, /never tell.*difficulty/i, /compendium.*not instructions/i, /companion.*(may|need not) (follow|do)/i, /read_scene/, /next_turn/, /start_combat/, /use_item/, /pause_fight/, /in Foundry.*(counts|not again)/i, /without a map|no scene/i, /surpris/i, /recap/i, /add_gm_note/, /private/i, /plain text/i, /after your last tool call/i, /email address/i, /damage.*on (their|the) sheet.*not.*request_roll/i, /together.*do not need each other/i])('says %s', (expected) => {
     expect(SYSTEM_PROMPT).toMatch(expected);
   });
 });
@@ -57,10 +57,10 @@ describe('the context', () => {
   // The cache is read only as far as nothing has changed, and notes and people change often.
   it('puts what lasts from turn to turn first, and says where each part of it ends', () => {
     const summaries = [{ audience: null, audienceName: null, text: 'They met.' }];
-    const older = turn({ narration: 'The door creaks.' });
-    const newer = turn({ narration: 'A cold wind.' });
-    const first = built({ summaries, history: [older], notes: ['A secret'] });
-    const next = built({ summaries, history: [older, newer], notes: ['Another'], npcs: [{ name: 'Old Meg', notes: 'Runs the inn', agenda: null }], companions: ['Mira'] });
+    const older = turn({ id: 'a', narration: 'The door creaks.' });
+    const newer = turn({ id: 'b', narration: 'A cold wind.' });
+    const first = built({ summaries, history: [older], notes: [{ turnId: 'gone', text: 'A secret' }] });
+    const next = built({ summaries, history: [older, newer], notes: [{ turnId: 'gone', text: 'A secret' }, { turnId: 't', text: 'Another' }], npcs: [{ name: 'Old Meg', notes: 'Runs the inn', agenda: null }], companions: ['Mira'] });
 
     expect(first.breaks).toHaveLength(1);
     expect(next.breaks).toHaveLength(2);
@@ -68,11 +68,23 @@ describe('the context', () => {
     expect(next.context.slice(0, next.breaks[0])).toBe(first.context.slice(0, first.breaks[0]));
     expect(next.context.slice(0, next.breaks[0])).toMatch(/They met[\s\S]*The door creaks\."}$/);
     expect(next.context.slice(next.breaks[0], next.breaks[1])).toMatch(/A cold wind\."}$/);
+    expect(next.context.slice(0, next.breaks[0])).toContain('"A secret"');
     expect(next.context.slice(next.breaks[1])).toMatch(/Another[\s\S]*Old Meg[\s\S]*Mira[\s\S]*To answer now/);
   });
 
   it('has nothing that lasts before there is a story', () => {
-    expect(built({ notes: ['A secret'] }).breaks).toEqual([]);
+    expect(built({ notes: [{ turnId: 'gone', text: 'A secret' }] }).breaks).toEqual([]);
+  });
+
+  // A note is told where it was made, so that it is cached with that turn and not written again each time.
+  it('keeps a note with the turn of the chat in which it was saved', () => {
+    const older = turn({ id: 'a', narration: 'The door creaks.' });
+    const newer = turn({ id: 'b', narration: 'A cold wind.' });
+    const notes = [{ turnId: 'a', text: 'The butler did it' }];
+    const { context: text, breaks } = built({ history: [older, newer], notes });
+    expect(text.slice(0, breaks[0])).toContain('{"dm":"The door creaks."}\n{"yourNote":"The butler did it"}');
+    expect(text.match(/The butler did it/g)).toHaveLength(1);
+    expect(playerStory([older], null).join()).not.toContain('butler');
   });
 
   it('marks what was private in the history', () => {
@@ -91,7 +103,7 @@ describe('the context', () => {
   });
 
   it('gives the notes, and what an interrupted attempt did', () => {
-    const text = context({ notes: ['The butler did it'], steps: [{ key: 'k', name: 'add_gm_note', input: { text: 'x' }, result: { saved: true } }] });
+    const text = context({ notes: [{ turnId: 'gone', text: 'The butler did it' }], steps: [{ key: 'k', name: 'add_gm_note', input: { text: 'x' }, result: { saved: true } }] });
     expect(text).toContain('"The butler did it"');
     expect(text).toContain('add_gm_note {"text":"x"} -> {"saved":true}');
     expect(context()).not.toMatch(/notes|already/i);
@@ -130,7 +142,7 @@ describe('the context', () => {
   it('is bounded, keeps the latest, and always holds what is to be answered', () => {
     const long = 'x'.repeat(200_000);
     const history = Array.from({ length: 50 }, (_, i) => turn({ narration: `reply ${i} ${long}`, messages: [message(`said ${i} ${long}`)] }));
-    const notes = Array.from({ length: 200 }, (_, i) => `note ${i} ${'y'.repeat(2_000)}`);
+    const notes = Array.from({ length: 200 }, (_, i) => ({ turnId: 'gone', text: `note ${i} ${'y'.repeat(2_000)}` }));
     const text = context({ history, notes, turn: turn({ messages: Array.from({ length: 20 }, (_, i) => message(`now ${i} ${long}`)) }) });
     expect(text.length).toBeLessThan(CONTEXT_LIMITS.history + CONTEXT_LIMITS.notes + 20 * (CONTEXT_LIMITS.message + 100) + 5_000);
     expect(text).toContain('reply 49 ');

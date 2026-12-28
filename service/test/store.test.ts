@@ -188,7 +188,7 @@ describe('a step', () => {
     const change = (game: Pick<GameChanges, 'addNote'>) => game.addNote('The butler did it').then(() => ({ noted: [1, null] }));
     expect(await store.runStep(id, step, change)).toEqual({ noted: [1, null] });
     expect(await store.runStep(id, step, change)).toEqual({ noted: [1, null] });
-    expect(await store.notes(10)).toEqual(['The butler did it']);
+    expect(await store.notes(10)).toEqual([{ turnId: expect.any(String), text: 'The butler did it' }]);
     expect(await store.steps(id)).toEqual([{ ...step, result: { noted: [1, null] } }]);
   });
 
@@ -229,7 +229,7 @@ describe('what later turns are told', () => {
     for (const text of ['a', 'b', 'c']) {
       await store.runStep(id, { key: text, name: 'add_gm_note', input: {} }, (game) => game.addNote(text).then(() => null));
     }
-    expect(await store.notes(2)).toEqual(['b', 'c']);
+    expect((await store.notes(2)).map(({ text }) => text)).toEqual(['b', 'c']);
   });
 
   it.each(OTHERS)('has nothing of %s', async (_case, other) => {

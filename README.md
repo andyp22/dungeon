@@ -171,9 +171,9 @@ The service's window shows what each reply used, and what all replies have used 
     Tokens for play (claude-sonnet-5-6, 3 tool calls): 8 input, 1,094 output, 147,798 cache read, 6,422 cache write
     Tokens since the start: 8 input, 1,094 output, 147,798 cache read, 6,422 cache write
 
-`play` is a turn of the game, `recap` a recap, and `summary` the shortening of older turns. A turn that is tried again is counted each time. Input, cache read and cache write together are what was sent. Cache read is by far the cheapest of them, and cache write costs more than input. The story so far is kept in the cache from turn to turn: for an hour with `agent-sdk`, for 5 minutes with `anthropic-api`. After a longer pause, the next turn writes it again. These lines hold numbers only, so they give nothing away. The same numbers are stored in the database, in the table `token_usage`.
+`play` is a turn of the game, `recap` a recap, and `summary` the shortening of older turns. A turn that is tried again is counted each time. Input, cache read and cache write together are what was sent. Cache read is by far the cheapest of them, and cache write costs more than input. The story so far, with the DM's notes, is kept in the cache from turn to turn: for an hour with `agent-sdk`, for 5 minutes with `anthropic-api`. After a longer pause, the next turn writes it again. These lines hold numbers only, so they give nothing away. The same numbers are stored in the database, in the table `token_usage`.
 
-The model set in `GM_MODEL` makes the largest difference to the cost.
+Each time the DM waits for its tools it reads everything again, so a reply with many tool calls reads many times more from the cache. The model set in `GM_MODEL` makes the largest difference to the cost.
 
 ### Stop
 

@@ -254,7 +254,7 @@ describe('a private note', () => {
     expect(lines[0]).toMatch(/^Tokens for play \(some-model, 1 tool calls\): [\d,]+ input/);
     expect(lines[3]).toMatch(/^Tokens since the start: /);
     // The first turn is by then part of what the cache can keep.
-    expect(requests[1]?.context.slice(0, requests[1].breaks?.at(-1))).toMatch(/door one[\s\S]*One\."}$/);
+    expect(requests[1]?.context.slice(0, requests[1].breaks?.at(-1))).toMatch(/door one[\s\S]*One\."}\n{"yourNote":"x"}$/);
   });
 
   it('is not written to the log', async () => {
@@ -280,7 +280,7 @@ describe('a turn that fails', () => {
     await dm.receive(chat('Hello'), GAME);
     await posted(1);
     expect(table.said()).toEqual([['A scream.']]);
-    expect(await gameStore(connection.db, GAME).notes(10)).toEqual(['The butler did it']);
+    expect(await gameStore(connection.db, GAME).notes(10)).toMatchObject([{ text: 'The butler did it' }]);
     expect(requests[1]?.context).toMatch(/Already done in this turn/);
   });
 
