@@ -19,7 +19,7 @@ export interface Table {
   turn: Pick<Turn, 'id' | 'privateTo' | 'fight'>;
   store: Pick<
     GameStore,
-    'runStep' | 'openStep' | 'openSteps' | 'closeStep' | 'dropStep' | 'addRollRequest' | 'rollPosted' | 'rollStatus' | 'spentFor' | 'closeRoll' | 'takeActions' | 'actionsFor' | 'settledInRound' | 'exchanges'
+    'runStep' | 'openStep' | 'openSteps' | 'closeStep' | 'dropStep' | 'addRollRequest' | 'rollPosted' | 'rollStatus' | 'spentFor' | 'closeRoll' | 'takeActions' | 'actionsFor' | 'settledInRound' | 'exchanges' | 'plan'
   >;
   command: RunCommand;
   /** Ends a wait for a player. What is unfinished then goes on when the turn is played again. */
@@ -304,6 +304,8 @@ export function createToolExecutor({ onFatal, hold, earlier, ...table }: Table &
       let result: unknown;
       if (tool.kind === 'save') {
         result = await store.runStep(turn.id, { key: count(input), name, input }, (changes) => tool.run(changes, input));
+      } else if (tool.kind === 'recall') {
+        result = await tool.run(store, input);
       } else if (tool.kind === 'look') {
         result = await hold(async () => tool.run(look, await findCreatures(tool.refs, look, input)));
       } else {

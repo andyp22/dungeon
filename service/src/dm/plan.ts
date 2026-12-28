@@ -7,7 +7,6 @@ import { z } from 'zod';
 
 const short = z.string().trim().min(1).max(200);
 const text = z.string().trim().min(1).max(4_000);
-const number = z.int().min(1).max(20);
 
 export const goalSchema = z
   .strictObject({
@@ -19,15 +18,19 @@ export const goalSchema = z
   })
   .refine(({ told, howToWorkItOut }) => told || howToWorkItOut !== undefined, { path: ['howToWorkItOut'], message: 'say how the players can work out a goal they are not told' });
 
+export const MAX_CHAPTERS = 20;
+
+const chapterOutline = z.strictObject({ title: short, purpose: text.describe('What the chapter is for'), place: text, leadsToGoal: text.describe('How it leads to the goal') });
+
+export const laterSchema = z.strictObject({
+  chapters: z.array(chapterOutline).min(1).max(MAX_CHAPTERS).describe('The chapter you are planning and every one after it, in order. They take the place of those in the outline'),
+});
+
 export const outlineSchema = z.strictObject({
   truth: text.describe('What is really going on'),
   opponent: text.describe('Who or what stands against the party'),
   opponentAim: text.describe('What the opponent is after'),
-  chapters: z
-    .array(z.strictObject({ title: short, purpose: text.describe('What the chapter is for'), place: text, leadsToGoal: text.describe('How it leads to the goal') }))
-    .min(1)
-    .max(20)
-    .describe('Every chapter of the campaign, in order'),
+  chapters: z.array(chapterOutline).min(1).max(MAX_CHAPTERS).describe('Every chapter of the campaign, in order'),
 });
 
 export const chapterSchema = z.strictObject({
@@ -39,7 +42,7 @@ export const chapterSchema = z.strictObject({
 
 export const clueSchema = z.strictObject({
   name: short.describe('A short name of your own for the clue. Saving the same name again replaces it'),
-  chapter: number.describe('The chapter it is found in'),
+  chapter: z.int().min(1).max(MAX_CHAPTERS).describe('The chapter it is found in'),
   toGoal: z.boolean().describe('Whether it leads to the goal of the campaign'),
   conclusion: text.describe('What it lets the party conclude'),
   place: text.describe('Where and how it is found'),
@@ -90,6 +93,8 @@ export interface Draft {
   outline?: Outline;
   /** The first chapter. */
   chapter?: ChapterDetail;
+  /** When a later chapter is planned: that chapter and all after it, if they were revised. */
+  later?: Outline['chapters'];
   clues: Clue[];
   people: Person[];
   encounters: Encounter[];
@@ -98,7 +103,10 @@ export interface Draft {
 export const emptyDraft = (): Draft => ({ clues: [], people: [], encounters: [] });
 
 /** A whole plan. */
-export type Plan = Required<Draft>;
+export type Plan = Required<Omit<Draft, 'later'>>;
+
+/** The whole plan of a later chapter. */
+export type ChapterPlan = Pick<Plan, 'chapter' | 'clues' | 'people' | 'encounters'> & Pick<Draft, 'later'>;
 
 /** How many clues must lead to a goal that the players are not told. */
 export const CLUES_TO_GOAL = 3;

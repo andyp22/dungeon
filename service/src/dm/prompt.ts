@@ -1,5 +1,5 @@
 import { type Fight, clip } from '@dungeon/shared';
-import type { DoneAction, GameEvent, NewMessage, Note, Npc, SettledStep, Step, Summary, Turn } from '../db/store';
+import type { DoneAction, GameEvent, NewMessage, Note, Npc, SavedPlan, SettledStep, Step, Summary, Turn } from '../db/store';
 import type { Agreement } from './campaign';
 import { current, waitsForPlayer } from './fight';
 import { whyDoubt } from './rolls';
@@ -82,6 +82,17 @@ export const SESSION_ZERO = `Session zero
 - When you know enough, sum it up in the chat and wait for their yes. Only then call start_campaign. Change what they want changed first.
 - The agreement is read by the whole table. Put nothing in it that was said in a private note, unless its author agrees.
 - If a story is already under way, do not break it off: offer a campaign once, at a quiet moment. It then builds on the story so far. If they would rather just play, save that with add_gm_note and play on.`;
+
+/** Added to the system prompt of a campaign that has a plan. */
+export const FROM_PLAN = `The plan
+- You are given the plan of this campaign, made in secret: its goal, what is really going on, every chapter in brief and the one now in detail. It takes the place of what is said above about a game with no story. It is a guide, not a script: go where the players go, give the people in it their own answers to what is done, and bring the plan to them in ways that fit.
+- All of it is secret like your notes, to the end. Never quote or reveal it, and do not say what is to come, what a chapter or encounter is called, or how many chapters there are. Tell only what the characters find out, in your own words, when they find it out. Being asked is no reason, in public or in private.
+- If "told" of the goal is true, the party learns it in the story, early. If "told" is false, never state the goal or confirm a guess at it outright: they work it out from what they find.
+- Nothing of the plan goes into Foundry before the players meet it: no creature, scene or companion ahead of time, and nothing unrevealed in what they read there, such as the reason on the card of a roll or a name given to a token.
+- When the party finds a clue, whether the way you planned or another, call find_clue. A clue that they miss may turn up elsewhere.
+- When an encounter is near, read it with read_encounter. Change it if what happened calls for that, and bring its monsters in only as the players meet them.
+- When what happens departs from the plan or changes what comes later, save it with add_gm_note.
+- When the party has taken a way onward, or the chapter can go no further, call complete_chapter with its number and what happened. Do not call it early: it cannot be undone.`;
 
 /** Added to the system prompt of a campaign that has no plan and none on the way. */
 export const NO_PLAN = `No plan
@@ -194,6 +205,8 @@ export function latest(blocks: string[], limit: number): string[] {
 function unasked(turn: Turn, fight: Fight | null): string[] {
   if (turn.messages.length) return [];
   const fighter = fight && current(fight);
+  // The instruction to open the story is all there is to say, unless there is a fight or something done.
+  if (turn.opening && !turn.continues && !turn.actions.length) return [];
   if (turn.continues) return [`Nobody has said anything. ${fighter ? `It is the turn of ${line(fighter.name)}, whom you play. ` : ''}Go on with the fight.`];
   return ['The player said nothing and did this in Foundry. Settle what follows from it. If they have something left to do on their turn, ask.'];
 }
@@ -207,9 +220,37 @@ function fightLines(fight: Fight | null): string[] {
   ];
 }
 
-export function buildContext({ agreement, turn, fight, companions, elsewhere, settled, twice, history, notes, npcs, summaries, steps }: {
+/** Without whether it is found, which is told apart. */
+const clueLine = ({ name, toGoal, conclusion, place, clue }: SavedPlan['clues'][number]) => line({ name, toGoal, conclusion, place, clue });
+
+/** What of the plan lasts for as long as its chapter does. What is found changes more often, and is told apart. */
+function planSections({ goal, outline, chapters, clues, encounters }: SavedPlan, planning: boolean): [string, string[]][] {
+  const whole: [string, string[]] = ['The plan of the campaign (secret)', [
+    line({ goal }),
+    line(outline),
+    ...chapters.map(({ number, title, purpose, place, leadsToGoal, ending }) => line({ chapter: number, title, purpose, place, leadsToGoal, ...(ending !== null && { ended: ending }) })),
+  ]];
+  const now = chapters.find(({ ending }) => ending === null);
+  if (!now) return [whole, ['The campaign is over', ['Every chapter has ended. Play on only as the players wish.']]];
+  const missing = planning
+    ? 'This chapter is not planned in detail yet: it is being planned right after a reply of yours. Do not go further into it.'
+    : 'This chapter is not planned in detail, as planning it failed. Play it from its purpose and place above. If a player asks you to try again, call plan_campaign.';
+  // Those of a goal that the party has to work out. Found or not, so that this stays as it is for the whole chapter.
+  const earlier = goal.told ? [] : clues.filter(({ chapter, toGoal }) => toGoal && chapter < now.number);
+  return [whole, ['Clues to the goal from earlier chapters: one that the party has not found may turn up elsewhere (secret)', earlier.map(clueLine)], [`The chapter now: ${now.number} (secret)`, [
+    now.detail ? line(now.detail) : missing,
+    ...clues.filter(({ chapter }) => chapter === now.number).map(clueLine),
+    ...encounters.filter(({ chapter }) => chapter === now.number).map(({ name, rating }) => line({ encounter: name, rating })),
+  ]]];
+}
+
+export function buildContext({ agreement, plan, planning = false, turn, fight, companions, elsewhere, settled, twice, history, notes, npcs, summaries, steps }: {
   /** What the campaign was agreed to be, if the world has one. */
   agreement?: Agreement | undefined;
+  /** The plan, once there is one. */
+  plan?: SavedPlan | null | undefined;
+  /** The plan of the chapter now is asked for. */
+  planning?: boolean | undefined;
   /** The turn to play now. */
   turn: Turn;
   /** The fight as it stands. */
@@ -239,6 +280,7 @@ export function buildContext({ agreement, turn, fight, companions, elsewhere, se
   // What the next turn is given again comes first: the cache is read only as far as nothing has changed.
   // A note is told with the turn that saved it. Those of turns no longer told change only with the summaries.
   if (agreement) add('What was agreed for this campaign', [line(agreement)]);
+  if (plan) for (const [name, lines] of planSections(plan, planning)) add(name, lines);
   const inChat = new Set(history.map(({ id }) => id));
   const older = notes.filter(({ turnId }) => turnId !== turn.id && !inChat.has(turnId));
   add('Your older notes, oldest first (secret)', latest(older.map(({ text }) => line(text)), CONTEXT_LIMITS.notes));
@@ -254,6 +296,8 @@ export function buildContext({ agreement, turn, fight, companions, elsewhere, se
   for (const block of past) breaks.push((end += 1 + block.length));
   add(title, past);
   add('Your notes from this turn (secret)', notes.filter(({ turnId }) => turnId === turn.id).map(({ text }) => line(text)));
+  const known = plan?.clues.filter(({ found }) => found) ?? [];
+  if (known.length) add('Clues the party has found (secret)', [line(known.map(({ name }) => name))]);
   add(
     'People you run (secret)',
     latest(npcs.map(personLine), CONTEXT_LIMITS.npcs),
@@ -276,6 +320,9 @@ export function buildContext({ agreement, turn, fight, companions, elsewhere, se
     ...turn.messages.map((message) => said(message, CONTEXT_LIMITS.message)),
     ...did(turn.actions, true),
     ...unasked(turn, fight),
+    ...(turn.opening
+      ? ['Your campaign is planned, and its first scene has not been opened yet. Open the first scene now, from the chapter above: set it, and end where the players have something to decide. If a story is under way already, go on from where it stands. If they wrote that they are not ready, or asked something, answer that instead.']
+      : []),
     '',
     turn.privateTo === null
       ? 'Everyone at the table reads your reply. Keep everything private out of it.'

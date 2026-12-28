@@ -3,8 +3,9 @@ import { DrizzleQueryError } from 'drizzle-orm/errors';
 import { beforeEach, describe, expect, it, vi } from 'vitest';
 import { module } from './fakes';
 import { createCommander } from './foundry';
-import { type Draft, type Plan, emptyDraft } from './plan';
-import { MAX_PLAN_CALLS, PLAN_PROMPT, PLAN_TOOLS, buildPlanContext, createPlanExecutor, partyOf } from './planner';
+import type { SavedPlan } from '../db/store';
+import { type ChapterPlan, type Draft, type Plan, emptyDraft } from './plan';
+import { MAX_PLAN_CALLS, NEXT_PLAN_PROMPT, NEXT_PLAN_TOOLS, PLAN_PROMPT, PLAN_TOOLS, buildPlanContext, createPlanExecutor, partyOf } from './planner';
 
 // All of the plan in here is made up for the tests.
 
@@ -33,6 +34,7 @@ const entry = (name: string, type: string, rating: { cr?: number; xp?: number })
 let foundry: ReturnType<typeof module>;
 let draft: Draft;
 let finished: Plan[];
+let chaptersDone: ChapterPlan[];
 /** Who is in Foundry now. */
 let present: Character[];
 let store: ReturnType<typeof planStore>;
@@ -41,6 +43,7 @@ const planStore = () => ({
   planDraft: () => Promise.resolve(structuredClone(draft)),
   savePlanDraft: vi.fn((_turn: string, next: Draft) => Promise.resolve(void (draft = structuredClone(next)))),
   finishPlan: vi.fn((_turn: string, plan: Plan) => Promise.resolve(finished.push(plan) === 1)),
+  finishChapter: vi.fn((_turn: string, plan: ChapterPlan) => Promise.resolve(chaptersDone.push(plan) === 1)),
 });
 
 beforeEach(() => {
@@ -56,11 +59,13 @@ beforeEach(() => {
   foundry.answers.read_compendium = ({ entry: id }: { entry: string }) => entries[id];
   draft = emptyDraft();
   finished = [];
+  chaptersDone = [];
   store = planStore();
   onFatal.mockClear();
 });
 
-const executor = (party = partyOf(PARTY)) => createPlanExecutor({
+const executor = (party = partyOf(PARTY), plan?: SavedPlan) => createPlanExecutor({
+  plan,
   turnId: 't',
   store,
   command: createCommander({ execute: foundry.execute, game: { worldId: 'w', userId: 'u' }, signal: new AbortController().signal, timing: { retryMs: 1, maxRetryMs: 1 }, log: () => {} }),
@@ -309,7 +314,7 @@ describe('what the planner is given', () => {
   });
 
   it('holds the story so far, with the notes and people', () => {
-    const turn = { id: 'h', seq: 1, kind: 'play' as const, privateTo: null, attempts: 1, narration: 'The door creaks.', gaveUp: false, fight: null, continues: false, messages: [], actions: [], events: [] };
+    const turn = { id: 'h', seq: 1, kind: 'play' as const, privateTo: null, attempts: 1, narration: 'The door creaks.', gaveUp: false, fight: null, continues: false, opening: false, messages: [], actions: [], events: [] };
     const text = context({ history: [turn], notes: [{ turnId: 'h', text: 'The butler did it' }], npcs: [PERSON], summaries: [{ audience: null, audienceName: null, text: 'They met.' }] });
     for (const part of ['The door creaks.', 'The butler did it', '"name":"Meg"', 'They met.']) expect(text).toContain(part);
   });
@@ -320,5 +325,109 @@ describe('what the planner is given', () => {
 
   it('asks for what the design asks', () => {
     for (const part of [/never (shown|seen)/i, /finish_plan/, /three clues/i, /does nothing/i, /2014/, /25% (over|above)[^\n]*deadly/i, /story (already|so far)/i, /leave out/i]) expect(PLAN_PROMPT).toMatch(part);
+  });
+});
+
+describe('planning the next chapter', () => {
+  const outlined = (number: number, ending: string | null) => ({ number, title: `T${number}`, purpose: 'P', place: 'Here', leadsToGoal: 'L', detail: null, ending });
+  const known = (name: string, chapter: number, found: boolean, toGoal = true) => ({ ...clue(name, chapter), toGoal, found });
+  const campaign = (changes: Partial<SavedPlan> = {}): SavedPlan => ({
+    goal: GOAL, outline: { truth: 'Truth', opponent: 'Opponent', opponentAim: 'More' },
+    chapters: [outlined(1, 'They burned the mill.'), outlined(2, null), outlined(3, null)],
+    // Hat was missed: it counts for nothing until it has a new place.
+    clues: [known('Boot', 1, true), known('Hat', 1, false), known('Rope', 2, false), known('Coat', 3, false)],
+    encounters: [],
+    ...changes,
+  });
+  const next = (plan = campaign()) => executor(partyOf(PARTY), plan);
+  const chapters = (count: number) => ({ chapters: Array.from({ length: count }, (_, i) => ({ title: `New ${i}`, purpose: 'P', place: 'Q', leadsToGoal: 'L' })) });
+
+  it('has tools to save the chapter and revise what comes, and none for the goal or the truth', () => {
+    expect(NEXT_PLAN_TOOLS.map(({ name }) => name).sort()).toEqual([
+      'finish_plan', 'list_compendiums', 'read_compendium', 'save_chapter', 'save_clues', 'save_encounter', 'save_later_chapters', 'save_person', 'search_compendium',
+    ]);
+    const { call } = next();
+    return expect(call('save_goal', GOAL)).resolves.toMatchObject({ isError: true });
+  });
+
+  it('saves the chapter whole, with its clues, people and encounters', async () => {
+    const { call } = next();
+    await call('save_chapter', CHAPTER);
+    await call('save_clues', { clues: [clue('Reed', 2)] });
+    await call('save_person', PERSON);
+    await call('save_encounter', encounter([{ entry: RAT, count: 3 }]));
+    expect((await call('finish_plan', {})).isError).toBe(false);
+    expect(chaptersDone).toEqual([{ chapter: CHAPTER, clues: [clue('Reed', 2)], people: [PERSON], encounters: draft.encounters }]);
+    expect(finished).toEqual([]);
+    expect((await call('save_person', PERSON)).content).toMatch(/plan is finished/i);
+  });
+
+  it('takes the chapters from this one on anew', async () => {
+    const { call } = next();
+    await call('save_chapter', CHAPTER);
+    await call('save_clues', { clues: [clue('Coat', 2)] });
+    await call('save_later_chapters', chapters(1));
+    expect((await call('finish_plan', {})).isError).toBe(false);
+    expect(chaptersDone[0]?.later).toEqual(chapters(1).chapters);
+  });
+
+  it('refuses more chapters than a campaign can have', async () => {
+    expect((await next().call('save_later_chapters', chapters(20))).content).toMatch(/19/);
+    expect(draft.later).toBeUndefined();
+  });
+
+  it('refuses to replace a clue that was found', async () => {
+    const { content, isError } = await next().call('save_clues', { clues: [clue('boot', 2)] });
+    expect(isError).toBe(true);
+    expect(content).toMatch(/found/);
+    expect(draft.clues).toEqual([]);
+  });
+
+  it.each([
+    ['without the chapter itself', async () => {}, /save_chapter/],
+    ['with a clue for a chapter that was played', async (call: ReturnType<typeof next>['call']) => { await call('save_chapter', CHAPTER); await call('save_clues', { clues: [clue('Old', 1)] }); }, /Old/],
+    ['with a clue for a chapter there is not', async (call: ReturnType<typeof next>['call']) => { await call('save_chapter', CHAPTER); await call('save_clues', { clues: [clue('Far', 4)] }); }, /Far/],
+    ['with a clue left in a chapter that was taken out', async (call: ReturnType<typeof next>['call']) => { await call('save_chapter', CHAPTER); await call('save_later_chapters', chapters(1)); }, /Coat/],
+    ['with too few clues left to a goal the players are not told', async (call: ReturnType<typeof next>['call']) => { await call('save_chapter', CHAPTER); await call('save_clues', { clues: [{ ...clue('Coat', 3), toGoal: false }] }); }, /3 must lead to it, and 2 do/],
+  ])('is not finished %s', async (_case, work, expected) => {
+    const { call } = next();
+    await work(call);
+    const { content, isError } = await call('finish_plan', {});
+    expect(isError).toBe(true);
+    expect(content).toMatch(expected);
+    expect(store.finishChapter).not.toHaveBeenCalled();
+  });
+
+  it('does not count a clue that was missed in a chapter that was played', async () => {
+    const { call } = next(campaign({ clues: [known('Boot', 1, true), known('Hat', 1, false), known('Coat', 3, false)] }));
+    await call('save_chapter', CHAPTER);
+    expect((await call('finish_plan', {})).content).toMatch(/3 must lead to it, and 2 do/);
+    await call('save_clues', { clues: [clue('Hat', 2)] });
+    expect((await call('finish_plan', {})).isError).toBe(false);
+  });
+
+  // It was drafted before a planning failed, and the party found the clue of that name afterwards.
+  it('goes by a clue as it was found, not by an older draft of it', async () => {
+    draft = { ...emptyDraft(), chapter: CHAPTER, clues: [{ ...clue('Boot', 1), toGoal: false }] };
+    expect((await next().call('finish_plan', {})).isError).toBe(false);
+  });
+
+  it('weighs its encounters again when it is finished', async () => {
+    const { call } = next();
+    await call('save_chapter', CHAPTER);
+    await call('save_encounter', encounter([{ entry: OGRE, count: 1 }], 'Gate'));
+    present = [character('Tordek', 3)];
+    expect((await call('finish_plan', {})).content).toMatch(/Gate/);
+    expect(store.finishChapter).not.toHaveBeenCalled();
+  });
+
+  it('is told the goal, what happened and what was found, and which chapter to plan', () => {
+    const text = buildPlanContext({ agreement: AGREEMENT, characters: PARTY, party: partyOf(PARTY), history: [], notes: [], npcs: [], summaries: [], draft: { ...emptyDraft(), later: chapters(1).chapters }, plan: campaign() });
+    for (const part of ['"aim":"Aim"', 'Truth', 'They burned the mill.', '"title":"T3"', '"name":"Boot"', '"found":true', '"found":false', 'New 0']) expect(text).toContain(part);
+    expect(text.split('## To do now')[1]).toMatch(/chapter 2\b/i);
+  });
+
+  it('asks for what the design asks', () => {
+    for (const part of [/never (shown|seen)/i, /goal[^\n]*(cannot|never|does not) change/i, /save_chapter/, /save_later_chapters/, /finish_plan/, /three clues/i, /what happened/i, /found/i, /25% (over|above)[^\n]*deadly/i, /2014/]) expect(NEXT_PLAN_PROMPT).toMatch(part);
   });
 });

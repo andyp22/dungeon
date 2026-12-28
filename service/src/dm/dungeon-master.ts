@@ -9,8 +9,9 @@ import { fightKey } from './fight';
 import { type RunCommand, createCommander } from './foundry';
 import { rolledTwice } from './hits';
 import { MEMORY, type MemoryLimits, sumUp } from './memory';
-import { PLAN_PROMPT, PLAN_TOOLS, buildPlanContext, createPlanExecutor, partyOf } from './planner';
-import { CONTEXT_LIMITS, HISTORY_TURNS, NOTES, NPCS, NO_PLAN, RECAP_PROMPT, SESSION_ZERO, SYSTEM_PROMPT, buildContext, buildRetelling, playerStory } from './prompt';
+import { ENDED_ALREADY, PLAN_PLAY_TOOLS } from './campaign-tools';
+import { NEXT_PLAN_PROMPT, NEXT_PLAN_TOOLS, PLAN_PROMPT, PLAN_TOOLS, buildPlanContext, createPlanExecutor, partyOf } from './planner';
+import { CONTEXT_LIMITS, FROM_PLAN, HISTORY_TURNS, NOTES, NPCS, NO_PLAN, RECAP_PROMPT, SESSION_ZERO, SYSTEM_PROMPT, buildContext, buildRetelling, playerStory } from './prompt';
 import type { DmProvider, DmRequest } from './providers/types';
 import { judgeSheetRoll, whyNotAnswer } from './rolls';
 import { createTokenLog } from './tokens';
@@ -19,11 +20,20 @@ import { TOOLS } from './tools';
 /** How often a turn is tried before the players are told that there is no answer. */
 const MAX_ATTEMPTS = 3;
 export const GAVE_UP = 'The Dungeon Master cannot answer just now. Say something again in a moment to try once more.';
+/** In place of `GAVE_UP` when the turn had ended a chapter, which stays ended. */
+export const ENDED_UNTOLD = 'That part of our story has come to its end, but I could not tell you how just now. Ask me in a moment.';
 export const LOST = 'My last reply may not have reached you. If you cannot see it, ask me to repeat it.';
 export const NOTHING_YET = 'There is nothing to recap yet. Our story is still to begin.';
 export const PLANNING = 'I need a few minutes to plan our campaign. What you write meanwhile, I will answer afterwards.';
-export const PLANNED = 'I have planned our campaign. Tell me when you are ready to begin.';
+export const PLANNED = 'I have planned our campaign. Let us begin.';
 export const PLAN_FAILED = 'I could not plan our campaign. We can play without a plan, or you can ask me to try again.';
+export const NEXT_PLANNING = 'I need a few minutes to plan what comes next. What you write meanwhile, I will answer afterwards.';
+export const NEXT_PLANNED = 'I am ready for what comes next. Tell me when you want to go on.';
+export const NEXT_PLAN_FAILED = 'I could not plan what comes next. We can go on all the same, or you can ask me to try again.';
+
+/** What the players are told of a planning turn: of a new campaign, and of one under way. */
+const OF_A_NEW_CAMPAIGN = { task: 'the campaign', planning: PLANNING, planned: PLANNED, failed: PLAN_FAILED };
+const OF_THE_NEXT_CHAPTER = { task: 'the next chapter', planning: NEXT_PLANNING, planned: NEXT_PLANNED, failed: NEXT_PLAN_FAILED };
 
 /** A failure in words of the service's own, which can be logged even where an error may quote a secret. */
 class Plain extends Error {}
@@ -180,8 +190,8 @@ export function createDungeonMaster({ storeFor, provider, model, planModel = mod
   /** Has the model play the turn once. */
   const attempt = (store: GameStore, turn: Turn, command: RunCommand, fight: Fight | null, companions: string[] | undefined) =>
     write(store, turn, 'play', async ({ signal, hold, fail }) => {
-      const [campaign, history, notes, npcs, summaries, steps, { elsewhere }] = await Promise.all([
-        store.campaign(), store.history(HISTORY_TURNS), store.notes(NOTES), store.npcs(NPCS), store.summaries(), store.steps(turn.id), store.actionsFor(turn.id),
+      const [campaign, saved, history, notes, npcs, summaries, steps, { elsewhere }] = await Promise.all([
+        store.campaign(), store.plan(), store.history(HISTORY_TURNS), store.notes(NOTES), store.npcs(NPCS), store.summaries(), store.steps(turn.id), store.actionsFor(turn.id),
       ]);
       const keys = [turn.fight, ...[...turn.actions, ...elsewhere].map(({ fight: when }) => when)];
       const [{ steps: settled }, turns] = await Promise.all([store.settledInRound(turn.id, keys), store.exchanges(turn.id, keys)]);
@@ -190,16 +200,19 @@ export function createDungeonMaster({ storeFor, provider, model, planModel = mod
         return found.actions.length ? found.steps : [];
       });
       const executor = createToolExecutor({ turn, store, command, signal, timing, earlier: steps, hold, onFatal: fail });
-      const built = buildContext({ agreement: campaign?.agreement, turn, fight, companions, elsewhere, settled, twice, history, notes, npcs, summaries, steps });
-      // Session zero and its tool are paid for only while they can be used.
-      // As is the tool that asks again for a plan.
-      const unplanned = campaign !== null && !campaign.planned && !campaign.planRequested;
-      const without = (...names: string[]) => TOOLS.filter(({ name }) => !names.includes(name));
+      const built = buildContext({ agreement: campaign?.agreement, plan: saved, planning: campaign?.planRequested, turn, fight, companions, elsewhere, settled, twice, history, notes, npcs, summaries, steps });
+      // A tool is paid for only while it can be used: session zero's, the one that asks again for a plan, and those of a plan.
+      const without = (...left: { name: string }[]) => TOOLS.filter(({ name }) => !left.some((tool) => tool.name === name));
+      const startCampaign = { name: 'start_campaign' };
+      const planCampaign = { name: 'plan_campaign' };
+      const now = saved?.chapters.find(({ ending }) => ending === null);
       const offered = !campaign
-        ? { system: `${SYSTEM_PROMPT}\n\n${SESSION_ZERO}`, tools: without('plan_campaign') }
-        : unplanned
-          ? { system: `${SYSTEM_PROMPT}\n\n${NO_PLAN}`, tools: without('start_campaign') }
-          : { system: SYSTEM_PROMPT, tools: without('start_campaign', 'plan_campaign') };
+        ? { system: `${SYSTEM_PROMPT}\n\n${SESSION_ZERO}`, tools: without(planCampaign, ...PLAN_PLAY_TOOLS) }
+        : saved
+          ? { system: `${SYSTEM_PROMPT}\n\n${FROM_PLAN}`, tools: without(startCampaign, ...(now && !now.detail && !campaign.planRequested ? [] : [planCampaign])) }
+          : campaign.planRequested
+            ? { system: SYSTEM_PROMPT, tools: without(startCampaign, planCampaign, ...PLAN_PLAY_TOOLS) }
+            : { system: `${SYSTEM_PROMPT}\n\n${NO_PLAN}`, tools: without(startCampaign, ...PLAN_PLAY_TOOLS) };
       return { ...offered, ...built, callTool: executor.call, idle: executor.idle };
     });
 
@@ -216,35 +229,41 @@ export function createDungeonMaster({ storeFor, provider, model, planModel = mod
   /** Has the model work on the plan once. What it saves stays, finished or not. */
   const planOnce = (store: GameStore, turn: Turn, command: RunCommand, companions: string[] | undefined) =>
     write(store, turn, 'plan', async ({ signal, hold, fail }) => {
-      const [campaign, history, notes, npcs, summaries, draft] = await Promise.all([
-        store.campaign(), store.history(HISTORY_TURNS), store.notes(NOTES), store.npcs(NPCS), store.summaries(), store.planDraft(),
+      const [campaign, saved, history, notes, npcs, summaries, draft] = await Promise.all([
+        store.campaign(), store.plan(), store.history(HISTORY_TURNS), store.notes(NOTES), store.npcs(NPCS), store.summaries(), store.planDraft(),
       ]);
+      // With a plan already, it is the next chapter of it that is wanted.
+      const current = saved ?? undefined;
       if (!campaign) throw new Plain('there is no campaign');
       const answer = await hold(() => command(`look-${randomUUID()}`, 'read_characters', {}));
       if (!answer.ok) throw new Plain('the party could not be read in Foundry');
       const { characters } = answer.data;
       const party = partyOf(characters);
-      const executor = createPlanExecutor({ turnId: turn.id, store, command, party, signal, hold, onFatal: fail });
-      const context = buildPlanContext({ agreement: campaign.agreement, characters, party, companions, history, notes, npcs, summaries, draft });
-      return { system: PLAN_PROMPT, context, tools: PLAN_TOOLS, planning: true, callTool: executor.call, idle: executor.idle };
+      const executor = createPlanExecutor({ turnId: turn.id, store, command, party, plan: current, signal, hold, onFatal: fail });
+      const context = buildPlanContext({ agreement: campaign.agreement, plan: current, characters, party, companions, history, notes, npcs, summaries, draft });
+      const asked = current ? { system: NEXT_PLAN_PROMPT, tools: NEXT_PLAN_TOOLS } : { system: PLAN_PROMPT, tools: PLAN_TOOLS };
+      return { ...asked, context, planning: true, callTool: executor.call, idle: executor.idle };
     });
 
   /**
-   * Plans the campaign, and gives the message that says how that went, stored. Nothing the planner
+   * Plans the campaign or its next chapter, and gives the message that says how that went, stored. Nothing the planner
    * writes is posted or logged: the user is a player too.
    */
   async function plan(store: GameStore, turn: Turn, command: RunCommand, companions: () => string[] | undefined): Promise<string> {
+    // A chapter that has ended says that the campaign is under way, also after a restart.
+    const underWay = (await insist(() => store.plan()))?.chapters.some(({ ending }) => ending !== null);
+    const words = underWay ? OF_THE_NEXT_CHAPTER : OF_A_NEW_CAMPAIGN;
     // The id is the turn's, so a restart does not say it again.
-    await command(`turn-${turn.id}-planning`, 'post_chat', { text: PLANNING });
-    log(`Planning the campaign with ${planModel}. This takes a few minutes`);
-    const planned = async () => (await insist(() => store.campaign()))?.planned === true;
+    await command(`turn-${turn.id}-planning`, 'post_chat', { text: words.planning });
+    log(`Planning ${words.task} with ${planModel}. This takes a few minutes`);
+    const planned = async () => (await insist(() => store.campaign()))?.planRequested === false;
     const pause = backoff(timing, stop);
     let { attempts } = turn;
     // Looked at first each time: the plan may have been saved just before something else failed.
     while (!(await planned())) {
       if (attempts >= MAX_ATTEMPTS) {
-        log('Planning the campaign was given up');
-        return insist(() => store.failPlan(turn.id, PLAN_FAILED));
+        log(`Planning ${words.task} was given up`);
+        return insist(() => store.failPlan(turn.id, words.failed));
       }
       attempts = await insist(() => store.startAttempt(turn.id));
       try {
@@ -255,12 +274,12 @@ export function createDungeonMaster({ storeFor, provider, model, planModel = mod
           await store.returnAttempt(turn.id).catch(() => {});
           throw error;
         }
-        log(`Could not plan the campaign (attempt ${attempts} of ${MAX_ATTEMPTS}): ${describePlanFailure(error)}`);
+        log(`Could not plan ${words.task} (attempt ${attempts} of ${MAX_ATTEMPTS}): ${describePlanFailure(error)}`);
         if (attempts < MAX_ATTEMPTS) await pause();
       }
     }
-    log('The campaign is planned');
-    return insist(() => store.saveNarration(turn.id, PLANNED));
+    log(`Planned ${words.task}`);
+    return insist(() => store.saveNarration(turn.id, words.planned));
   }
 
   /** The reply to post, stored. */
@@ -289,7 +308,9 @@ export function createDungeonMaster({ storeFor, provider, model, planModel = mod
       return insist(() => store.saveNarration(turn.id, reply));
     }
     await settle();
-    return insist(() => store.saveNarration(turn.id, GAVE_UP, { gaveUp: true }));
+    const steps = await insist(() => store.steps(turn.id));
+    const ended = steps.some(({ name, result }) => name === 'complete_chapter' && result !== ENDED_ALREADY);
+    return insist(() => store.saveNarration(turn.id, ended ? ENDED_UNTOLD : GAVE_UP, { gaveUp: true }));
   }
 
   const keyOf = (game: ModuleClient) => JSON.stringify([game.worldId, game.userId]);

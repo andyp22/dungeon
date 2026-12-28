@@ -36,6 +36,8 @@ export const turns = pgTable('turns', {
   continues: boolean('continues').notNull().default(false),
   /** The DM waits for a player to decide something before the fight goes on. */
   paused: boolean('paused').notNull().default(false),
+  /** The DM is to open the first scene of the campaign with it. */
+  opening: boolean('opening').notNull().default(false),
   createdAt: createdAt(),
   /** When the narration was posted. */
   finishedAt: timestamp('finished_at', { withTimezone: true }),
@@ -192,6 +194,8 @@ export const campaigns = pgTable('campaigns', {
   outline: jsonb('outline').$type<Omit<Outline, 'chapters'>>(),
   /** What a planning turn has saved of a plan that is not finished. */
   draft: jsonb('draft').$type<Draft>(),
+  /** The campaign is planned, and no turn has opened its first scene yet. */
+  openingDue: boolean('opening_due').notNull().default(false),
   createdAt: createdAt(),
 }, (t) => [unique('campaigns_once').on(t.worldId, t.userId)]);
 
@@ -209,6 +213,8 @@ export const chapters = pgTable('chapters', {
   leadsToGoal: text('leads_to_goal').notNull(),
   /** Null until the chapter is planned. */
   detail: jsonb('detail').$type<ChapterDetail>(),
+  /** What happened in it, as the DM told when it ended. Null until then: the first of those is the chapter now. */
+  ending: text('ending'),
 }, (t) => [unique('chapters_once').on(t.worldId, t.userId, t.number), ofCampaign('chapters_campaign', t)]);
 
 export const clues = pgTable('clues', {
@@ -222,6 +228,7 @@ export const clues = pgTable('clues', {
   conclusion: text('conclusion').notNull(),
   place: text('place').notNull(),
   clue: text('clue').notNull(),
+  found: boolean('found').notNull().default(false),
 }, (t) => [unique('clues_once').on(t.worldId, t.userId, t.key), ofCampaign('clues_campaign', t)]);
 
 export const encounters = pgTable('encounters', {

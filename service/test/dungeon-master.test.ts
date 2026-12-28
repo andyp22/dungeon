@@ -4,11 +4,11 @@ import { afterAll, afterEach, beforeAll, beforeEach, describe, expect, it, vi } 
 import type { ModuleClient } from '../src/bridge/server';
 import { migrateDatabase } from '../src/db/migrate';
 import { type GameStore, gameStore } from '../src/db/store';
-import { GAVE_UP, LOST, NOTHING_YET, PLANNED, PLANNING as NOTICE, PLAN_FAILED, createDungeonMaster } from '../src/dm/dungeon-master';
+import { ENDED_UNTOLD, GAVE_UP, LOST, NEXT_PLANNED, NEXT_PLANNING, NEXT_PLAN_FAILED, NOTHING_YET, PLANNED, PLANNING as NOTICE, PLAN_FAILED, createDungeonMaster } from '../src/dm/dungeon-master';
 import { type FakeStep, createFakeProvider } from '../src/dm/providers/fake';
 import type { MemoryLimits } from '../src/dm/memory';
-import { PLAN_PROMPT, PLAN_TOOLS } from '../src/dm/planner';
-import { NO_PLAN, SESSION_ZERO, SYSTEM_PROMPT } from '../src/dm/prompt';
+import { NEXT_PLAN_PROMPT, NEXT_PLAN_TOOLS, PLAN_PROMPT, PLAN_TOOLS } from '../src/dm/planner';
+import { FROM_PLAN, NO_PLAN, SESSION_ZERO, SYSTEM_PROMPT } from '../src/dm/prompt';
 import type { DmProvider } from '../src/dm/providers/types';
 import { openEmptyTestDatabase } from './database';
 
@@ -303,6 +303,9 @@ describe('a world with no campaign', () => {
   const saveStart = [{ tool: 'save_goal', input: GOAL }, { tool: 'save_outline', input: OUTLINE }, { tool: 'save_person', input: PERSON }];
   const saveRest = [{ tool: 'save_chapter', input: CHAPTER }, { tool: 'save_clues', input: CLUES }, { tool: 'save_encounter', input: ENCOUNTER }, { tool: 'finish_plan', input: {} }];
   const WHOLE = [...saveStart, ...saveRest, { text: 'SECRET done' }];
+  const OPENING = [{ text: 'The marsh stinks.' }];
+  const PLANNED_SYSTEM = `${SYSTEM_PROMPT}\n\n${FROM_PLAN}`;
+  const PLAY_FROM_PLAN = ['read_encounter', 'find_clue', 'complete_chapter'];
   const agreed = [startIt, { text: 'Agreed.' }];
   const logged = () => log.mock.calls.flat().join('\n');
 
@@ -313,52 +316,87 @@ describe('a world with no campaign', () => {
   }
 
   it('has session zero, also when it was played in, until a campaign is started', async () => {
-    const { dm, requests } = start([[{ text: 'The door creaks.' }], agreed, WHOLE, [{ text: 'On we go.' }]]);
+    const { dm, requests } = start([[{ text: 'The door creaks.' }], agreed, WHOLE, OPENING, [{ text: 'On we go.' }]]);
     await dm.receive(chat('I open the door'), GAME);
     await posted(1);
     expect(await campaign()).toBeNull();
     await dm.receive(chat('Yes, that is it'), GAME);
-    await posted(4);
-    await dm.receive(chat('Onwards'), GAME);
     await posted(5);
+    await dm.receive(chat('Onwards'), GAME);
+    await posted(6);
     for (const request of requests.slice(0, 2)) {
       expect(request.system).toContain(SESSION_ZERO);
       expect(offered(request)).toBe(true);
-      expect(offered(request, 'plan_campaign')).toBe(false);
+      for (const name of ['plan_campaign', ...PLAY_FROM_PLAN]) expect(offered(request, name)).toBe(false);
     }
-    expect(requests[3]?.system).toBe(SYSTEM_PROMPT);
-    expect(requests[3] && offered(requests[3])).toBe(false);
-    expect(requests[3] && offered(requests[3], 'plan_campaign')).toBe(false);
-    expect(requests[3]?.context).toContain('"leaveOut":"Spiders"');
+    expect(requests[4]?.system).toBe(PLANNED_SYSTEM);
+    expect(requests[4] && offered(requests[4])).toBe(false);
+    expect(requests[4] && offered(requests[4], 'plan_campaign')).toBe(false);
+    for (const name of PLAY_FROM_PLAN) expect(requests[4] && offered(requests[4], name)).toBe(true);
+    expect(requests[4]?.context).toContain('"leaveOut":"Spiders"');
   });
 
   it('keeps one campaign when the turn that starts it is tried again', async () => {
     // The second attempt is not offered start_campaign any more, so it only answers.
-    const { dm, requests } = start([[startIt, { fail: 'overloaded' }], [{ text: 'Agreed.' }], WHOLE]);
+    const { dm, requests } = start([[startIt, { fail: 'overloaded' }], [{ text: 'Agreed.' }], WHOLE, OPENING]);
     await dm.receive(chat('Yes'), GAME);
-    await posted(3);
-    expect(table.said()).toEqual([['Agreed.'], [NOTICE], [PLANNED]]);
+    await posted(4);
+    expect(table.said()).toEqual([['Agreed.'], [NOTICE], [PLANNED], ['The marsh stinks.']]);
     expect(requests[1]?.context).toMatch(/Already done in this turn[\s\S]*start_campaign/);
     expect(requests[1] && offered(requests[1])).toBe(false);
     expect(await campaign()).toEqual({ agreement, planRequested: false, planned: true });
   });
 
   it('plans it right after the reply, with the planning model and tools of its own', async () => {
-    const { requests } = await begin([WHOLE]);
-    await posted(3);
-    expect(table.said()).toEqual([['Agreed.'], [NOTICE], [PLANNED]]);
+    const { requests } = await begin([WHOLE, OPENING]);
+    await posted(4);
+    expect(table.said()).toEqual([['Agreed.'], [NOTICE], [PLANNED], ['The marsh stinks.']]);
     expect(requests[1]).toMatchObject({ model: 'plan-model', system: PLAN_PROMPT, planning: true });
     expect(requests[1]?.tools.map(({ name }) => name)).toEqual(PLAN_TOOLS.map(({ name }) => name));
     expect(requests[1]?.context).toContain('"leaveOut":"Spiders"');
     expect(requests[1]?.context).toContain('"name":"Mira"');
     expect(await store().plan()).toMatchObject({ goal: GOAL, encounters: [{ rating: 'trivial', monsters: [{ name: 'Rat', xp: 10 }] }] });
     await quiet();
-    expect(requests).toHaveLength(2);
+    expect(requests).toHaveLength(3);
+  });
+
+  it('then opens the first scene from the plan, without being asked', async () => {
+    const { requests } = await begin([WHOLE, OPENING]);
+    await posted(4);
+    expect(requests[2]).toMatchObject({ model: 'some-model', system: PLANNED_SYSTEM });
+    expect(requests[2]?.context).toMatch(/SECRET truth[\s\S]*open the first scene/i);
+    for (const name of PLAY_FROM_PLAN) expect(requests[2] && offered(requests[2], name)).toBe(true);
+  });
+
+  it('asks for the first scene again, with the next message, when the turn that opens it gives up', async () => {
+    const fail = [{ fail: 'x' }];
+    const { dm, requests } = await begin([WHOLE, fail, fail, fail, OPENING, [{ text: 'On.' }]]);
+    await posted(4);
+    expect(table.said()[3]).toEqual([GAVE_UP]);
+    await quiet();
+    expect(requests).toHaveLength(5);
+    await dm.receive(chat('Hello?'), GAME);
+    await posted(5);
+    expect(requests[5]?.context).toMatch(/open the first scene/i);
+    await dm.receive(chat('I look around'), GAME);
+    await posted(6);
+    expect(requests[6]?.context).not.toMatch(/open the first scene/i);
+  });
+
+  it('opens the first scene after a restart in the middle of it', async () => {
+    const first = await begin([WHOLE, [{ stall: true }]]);
+    await vi.waitFor(() => expect(first.requests).toHaveLength(3), WAIT);
+    await first.dm.stop();
+    const { dm, requests } = start([OPENING]);
+    dm.wake(GAME);
+    await posted(4);
+    expect(table.said()[3]).toEqual(['The marsh stinks.']);
+    expect(requests[0]?.context).toMatch(/open the first scene/i);
   });
 
   it('posts, logs and sends to Foundry nothing of what the planner writes', async () => {
     await begin([[{ text: 'SECRET thoughts' }, ...WHOLE]]);
-    await posted(3);
+    await posted(4);
     await quiet();
     expect(JSON.stringify(table.posts)).not.toContain('SECRET');
     expect(logged()).not.toContain('SECRET');
@@ -368,9 +406,9 @@ describe('a world with no campaign', () => {
 
   it('records and shows the tokens it takes', async () => {
     await begin([WHOLE]);
-    await posted(3);
+    await posted(4);
     await vi.waitFor(() => expect(logged()).toMatch(/Tokens for plan \(plan-model, 7 tool calls\)/), WAIT);
-    expect([...(await connection.db.execute(sql`select purpose from token_usage order by seq`))].map(({ purpose }) => purpose)).toEqual(['play', 'plan']);
+    await vi.waitFor(async () => expect([...(await connection.db.execute(sql`select purpose from token_usage order by seq`))].map(({ purpose }) => purpose)).toEqual(['play', 'plan', 'play']), WAIT);
   });
 
   it('answers what was written meanwhile afterwards', async () => {
@@ -385,14 +423,16 @@ describe('a world with no campaign', () => {
     expect(table.posts).toHaveLength(2);
     release();
     await posted(4);
+    await quiet();
+    // The turn that answers it is the one that opens the campaign.
     expect(table.said().slice(2)).toEqual([[PLANNED], ['Now.']]);
-    expect(fake.requests[2]?.context).toContain('Are you there?');
+    expect(fake.requests[2]?.context).toMatch(/Are you there\?[\s\S]*open the first scene/i);
   });
 
   it('starts an interrupted planning again, which finds what it had saved', async () => {
     const { requests } = await begin([[...saveStart, { fail: 'SECRET overloaded' }], [...saveStart, ...saveRest]]);
-    await posted(3);
-    expect(table.said()).toEqual([['Agreed.'], [NOTICE], [PLANNED]]);
+    await posted(4);
+    expect(table.said().slice(0, 3)).toEqual([['Agreed.'], [NOTICE], [PLANNED]]);
     expect(requests[2]?.context).toMatch(/Already saved[\s\S]*SECRET truth/);
     expect(await store().npcs(10)).toHaveLength(1);
     expect(logged()).toMatch(/attempt 1 of 3/);
@@ -405,18 +445,18 @@ describe('a world with no campaign', () => {
     await first.dm.stop();
     const { dm, requests } = start([[...saveRest]]);
     dm.wake(GAME);
-    await posted(3);
-    expect(table.said()).toEqual([['Agreed.'], [NOTICE], [PLANNED]]);
+    await posted(4);
+    expect(table.said().slice(0, 3)).toEqual([['Agreed.'], [NOTICE], [PLANNED]]);
     expect(requests[0]?.context).toMatch(/Already saved[\s\S]*SECRET truth/);
     expect(await store().plan()).toMatchObject({ goal: GOAL });
   });
 
   it('does not plan again what was finished just before the model failed', async () => {
     const { requests } = await begin([[...saveStart, ...saveRest, { fail: 'overloaded' }]]);
-    await posted(3);
+    await posted(4);
     expect(table.said()[2]).toEqual([PLANNED]);
     await quiet();
-    expect(requests).toHaveLength(2);
+    expect(requests).toHaveLength(3);
   });
 
   it('gives a failing planning up after three attempts, and goes on playing', async () => {
@@ -440,8 +480,8 @@ describe('a world with no campaign', () => {
     const { dm, requests } = await begin([[...saveStart, { fail: 'x' }], [{ fail: 'x' }], [{ fail: 'x' }], [{ tool: 'plan_campaign', input: {} }, { text: 'Trying.' }], saveRest]);
     await posted(3);
     await dm.receive(chat('Try planning again'), GAME);
-    await posted(6);
-    expect(table.said().slice(3)).toEqual([['Trying.'], [NOTICE], [PLANNED]]);
+    await posted(7);
+    expect(table.said().slice(3, 6)).toEqual([['Trying.'], [NOTICE], [PLANNED]]);
     expect(requests[5]?.context).toMatch(/Already saved[\s\S]*SECRET truth/);
     expect(await campaign()).toMatchObject({ planned: true });
   });
@@ -464,11 +504,120 @@ describe('a world with no campaign', () => {
     await before.runStep(id, { key: 'a', name: 'start_campaign', input: agreement }, ({ startCampaign }) => startCampaign(agreement));
     await before.saveNarration(id, 'The marsh awaits.');
     await before.finishTurn(id);
-    const { dm, requests } = start([WHOLE]);
+    const { dm, requests } = start([WHOLE, OPENING]);
     dm.wake(GAME);
-    await posted(2);
-    expect(table.said()).toEqual([[NOTICE], [PLANNED]]);
+    await posted(3);
+    expect(table.said()).toEqual([[NOTICE], [PLANNED], ['The marsh stinks.']]);
     expect(requests[0]?.context).toContain('The marsh awaits.');
+  });
+
+  describe('once it is being played', () => {
+    const chapter = (n: number) => ({ title: `SECRET title ${n}`, purpose: 'SECRET p', place: `SECRET place ${n}`, leadsToGoal: 'SECRET l' });
+    const TWO = [...saveStart, { tool: 'save_outline', input: { ...OUTLINE, chapters: [chapter(1), chapter(2)] } }, ...saveRest];
+    const complete = (number: number, happened = 'SECRET they left') => ({ tool: 'complete_chapter', input: { chapter: number, happened } });
+    const ENDS = [complete(1), { text: 'The mill is behind you.' }];
+    // The clues of the first chapter were all missed, so new ones must lead to the goal.
+    const MOVED = { tool: 'save_clues', input: { clues: CLUES.clues.map((clue) => ({ ...clue, chapter: 2 })) } };
+    const NEXT = [MOVED, { tool: 'save_chapter', input: { ...CHAPTER, places: [{ name: 'SECRET weir', description: 'SECRET loud' }] } }, { tool: 'finish_plan', input: {} }, { text: 'SECRET done' }];
+    const chapters = async () => (await store().plan())?.chapters.map(({ ending, detail }) => [ending !== null, detail !== null]);
+
+    async function opened(script: FakeStep[][], plan: FakeStep[] = TWO) {
+      const started = await begin([plan, OPENING, ...script]);
+      await posted(4);
+      await started.dm.receive(chat('We go north'), GAME);
+      return started;
+    }
+
+    it('plans the next chapter when one ends, saying nothing of it', async () => {
+      const { requests } = await opened([ENDS, NEXT]);
+      await posted(7);
+      expect(table.said().slice(4)).toEqual([['The mill is behind you.'], [NEXT_PLANNING], [NEXT_PLANNED]]);
+      expect(requests[4]).toMatchObject({ model: 'plan-model', system: NEXT_PLAN_PROMPT, planning: true });
+      expect(requests[4]?.tools.map(({ name }) => name)).toEqual(NEXT_PLAN_TOOLS.map(({ name }) => name));
+      expect(requests[4]?.context).toMatch(/SECRET they left[\s\S]*Plan chapter 2/);
+      expect(await chapters()).toEqual([[true, true], [false, true]]);
+      expect(await store().plan()).toMatchObject({ goal: GOAL });
+      await quiet();
+      expect(requests).toHaveLength(5);
+      expect(JSON.stringify(table.execute.mock.calls)).not.toContain('SECRET');
+      expect(logged()).not.toContain('SECRET');
+    });
+
+    it('does not skip a chapter when the turn that ends one is tried again', async () => {
+      const { requests } = await opened([[complete(1), { fail: 'overloaded' }], [complete(1, 'SECRET gone'), complete(2), { text: 'Onwards.' }], NEXT]);
+      await posted(7);
+      expect(requests[4]?.context).toMatch(/being planned[\s\S]*Already done in this turn/);
+      expect(await chapters()).toEqual([[true, true], [false, true]]);
+      expect((await store().plan())?.chapters[0]?.ending).toBe('SECRET they left');
+    });
+
+    it('goes on from the outline when the next chapter cannot be planned, and plans it when asked', async () => {
+      const fail = [{ fail: 'SECRET x' }];
+      const { dm, requests } = await opened([ENDS, fail, fail, fail, [{ text: 'We play.' }], [{ tool: 'plan_campaign', input: {} }, { text: 'Trying.' }], NEXT]);
+      await posted(7);
+      expect(table.said().slice(4)).toEqual([['The mill is behind you.'], [NEXT_PLANNING], [NEXT_PLAN_FAILED]]);
+      await dm.receive(chat('Onwards'), GAME);
+      await posted(8);
+      const play = requests[7];
+      expect(play?.system).toBe(PLANNED_SYSTEM);
+      expect(play?.context).toMatch(/planning it failed[\s\S]*/);
+      expect(play?.context).toContain('SECRET place 2');
+      for (const name of ['plan_campaign', ...PLAY_FROM_PLAN]) expect(play && offered(play, name)).toBe(true);
+      await dm.receive(chat('Try planning again'), GAME);
+      await posted(11);
+      expect(table.said().slice(8)).toEqual([['Trying.'], [NEXT_PLANNING], [NEXT_PLANNED]]);
+      expect(await chapters()).toEqual([[true, true], [false, true]]);
+      expect(logged()).not.toContain('SECRET');
+    });
+
+    it('plans the next chapter after a restart in the middle of it', async () => {
+      const first = await opened([ENDS, [...NEXT.slice(0, 2), { stall: true }]]);
+      await vi.waitFor(async () => expect((await store().planDraft()).chapter).toBeDefined(), WAIT);
+      await first.dm.stop();
+      const { dm, requests } = start([NEXT]);
+      dm.wake(GAME);
+      await posted(7);
+      expect(table.said().slice(4)).toEqual([['The mill is behind you.'], [NEXT_PLANNING], [NEXT_PLANNED]]);
+      expect(requests[0]?.system).toBe(NEXT_PLAN_PROMPT);
+      expect(requests[0]?.context).toMatch(/Already saved[\s\S]*SECRET weir/);
+      expect(await chapters()).toEqual([[true, true], [false, true]]);
+    });
+
+    it('says that a part of the story has ended when the turn that ended it gives up', async () => {
+      const fail = [{ fail: 'x' }];
+      await opened([[complete(1), { fail: 'x' }], fail, fail, NEXT]);
+      await posted(7);
+      expect(table.said().slice(4)).toEqual([[ENDED_UNTOLD], [NEXT_PLANNING], [NEXT_PLANNED]]);
+    });
+
+    it('gives up in the usual words when the chapter had ended before that turn', async () => {
+      const again = [complete(1), { fail: 'x' }];
+      const { dm } = await opened([ENDS, NEXT, again, [{ fail: 'x' }], [{ fail: 'x' }]]);
+      await posted(7);
+      await dm.receive(chat('Well?'), GAME);
+      await posted(8);
+      expect(table.said()[7]).toEqual([GAVE_UP]);
+    });
+
+    it('is over after the last chapter, with nothing more to plan', async () => {
+      const { dm, requests } = await opened([ENDS, [{ text: 'Farewell.' }]], WHOLE);
+      await posted(5);
+      await quiet();
+      expect(requests).toHaveLength(4);
+      await dm.receive(chat('And then?'), GAME);
+      await posted(6);
+      expect(requests[4]?.context).toMatch(/campaign is over/i);
+      expect(requests[4] && offered(requests[4], 'plan_campaign')).toBe(false);
+    });
+
+    it('tells a recap nothing of the plan', async () => {
+      const { dm, requests } = await opened([ENDS, NEXT, [{ text: 'So far.' }]]);
+      await posted(7);
+      await dm.receive(chat('recap'), GAME);
+      await posted(8);
+      expect(requests[5]?.context).toMatch(/marsh stinks[\s\S]*mill is behind/);
+      expect(`${requests[5]?.system}${requests[5]?.context}`).not.toContain('SECRET');
+    });
   });
 });
 

@@ -123,9 +123,15 @@ The service signs in as the DM in a hidden browser and says what is wrong if it 
 
 In a world with no campaign, the DM asks what you want to play: setting and tone, what you enjoy, what to leave out, how long, your character, and whether you want companions. Make your character in Foundry first. "Surprise me" is an answer too. It sums up what you agreed and starts the campaign once you say yes, after making any companions you wanted. One world has one campaign. A world you have already played in can get one the same way.
 
-The DM then plans the campaign, in secret, with the model in `PLAN_MODEL`. It says that it needs a few minutes, and says when it is done. What you type meanwhile is answered afterwards. You run nothing, and nothing of the plan is shown, logged or sent to Foundry. It is kept in the database, so do not look into the tables `campaigns`, `chapters`, `clues`, `encounters` and `npcs` if you want no spoilers. The DM does not play from the plan yet; that comes in a later step of this phase.
+The DM then plans the campaign, in secret, with the model in `PLAN_MODEL`. It says that it needs a few minutes, says when it is done, and then opens the first scene by itself. What you type meanwhile is answered afterwards. You run nothing, and nothing of the plan is shown, logged or sent to Foundry. It is kept in the database, so do not look into the tables `campaigns`, `chapters`, `clues`, `encounters` and `npcs` if you want no spoilers.
 
 A planning that is interrupted starts again with what it had saved. After three failures the DM says so and plays without a plan; ask it in chat to try again. The service's window says how an attempt failed only in general terms, as the details could quote the plan: check `PLAN_MODEL` and your sign-in or API key.
+
+### Play the campaign
+
+The DM plays from the plan, as a guide: it goes where you go. It notes what changed and which clues you have found, and reads an encounter when you come to it. A recap tells only what you have seen.
+
+When a chapter ends, the DM closes its reply there, says that it needs a few minutes, and plans the next chapter from what you did. It may change later chapters, but never the goal of the campaign. It says when it is ready; write something to go on. If the planning fails three times, play goes on from the brief outline of that chapter, and you can ask the DM in chat to try again. After the last chapter the campaign is over.
 
 ### Roll when the DM asks
 

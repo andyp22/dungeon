@@ -1,7 +1,7 @@
 import type { Command, CommandResult, Creature, Fight, Place, RollData, RollLacks } from '@dungeon/shared';
 import { vi } from 'vitest';
 import type { Agreement } from './campaign';
-import type { DoneAction, Exchange, GameChanges, GameEvent, Npc, OpenStep, SettledStep, Step } from '../db/store';
+import type { DoneAction, Exchange, GameChanges, GameEvent, Npc, OpenStep, SavedPlan, SettledStep, Step } from '../db/store';
 
 export const ANN = 'player0000000001';
 export const SCENE = 'scene00000000001';
@@ -33,6 +33,10 @@ export function memory() {
     events,
     status,
     rolls,
+    saved: null as SavedPlan | null,
+    plan: vi.fn(() => Promise.resolve(store.saved)),
+    found: [] as string[],
+    ended: [] as [number, string][],
     did: (...more: DoneAction[]) => void (actions = [...actions, ...more]),
     paused: false,
     /** Ids of what the turn was told of. */
@@ -63,6 +67,13 @@ export function memory() {
         addNote: (text) => Promise.resolve(void notes.push(text)),
         saveNpc: (npc) => Promise.resolve(void people.push(npc)),
         requestPlan: () => Promise.resolve(store.agreed !== null),
+        findClue: (name) => Promise.resolve(name === 'Boot' ? (store.found.push(name), { found: true }) : { found: false, clues: ['Boot'] }),
+        completeChapter: (number, ending) => {
+          if (store.ended.some(([ended]) => ended === number)) return Promise.resolve({ outcome: 'already' });
+          if (number > 2) return Promise.resolve({ outcome: 'refused', why: 'the chapter now is 1' });
+          store.ended.push([number, ending]);
+          return Promise.resolve({ outcome: number === 2 ? 'over' : 'next' });
+        },
         pauseFight: () => Promise.resolve(void (store.paused = true)),
       });
       rows.push({ ...step, seq: ++seq, done: { value } });

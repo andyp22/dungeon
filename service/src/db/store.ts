@@ -1,9 +1,9 @@
 import type { Fight, PlayerAction, RollData, RollLacks } from '@dungeon/shared';
-import { type SQL, and, asc, desc, eq, gt, inArray, isNotNull, isNull, ne, or, sql } from 'drizzle-orm';
+import { type SQL, and, asc, desc, eq, gt, gte, inArray, isNotNull, isNull, ne, or, sql } from 'drizzle-orm';
 import type { PgColumn } from 'drizzle-orm/pg-core';
 import type { ModuleClient } from '../bridge/server';
 import { current, fightKey, roundBefore, roundOf, waitsForPlayer } from '../dm/fight';
-import { type ChapterDetail, type Draft, type Encounter, type Goal, type Outline, type Plan, emptyDraft, nameKey } from '../dm/plan';
+import { type ChapterDetail, type ChapterPlan, type Clue, type Draft, type Encounter, type Goal, type Outline, type Plan, emptyDraft, nameKey } from '../dm/plan';
 import type { Agreement } from '../dm/campaign';
 import type { TokenCounts } from '../dm/providers/types';
 import type { AskedRoll, Verdict } from '../dm/rolls';
@@ -72,6 +72,8 @@ export interface Turn {
   fight: string | null;
   /** The DM goes on with a fight by itself. */
   continues: boolean;
+  /** The DM opens the first scene of a campaign that was just planned. */
+  opening: boolean;
   messages: NewMessage[];
   actions: DoneAction[];
   events: GameEvent[];
@@ -127,10 +129,20 @@ export interface Campaign {
 export interface SavedPlan {
   goal: Goal;
   outline: Omit<Outline, 'chapters'>;
-  chapters: (Outline['chapters'][number] & { number: number; detail: ChapterDetail | null })[];
-  clues: Plan['clues'];
+  chapters: (Outline['chapters'][number] & { number: number; detail: ChapterDetail | null; ending: string | null })[];
+  clues: (Clue & { found: boolean })[];
   encounters: (Encounter & { chapter: number })[];
 }
+
+/** What came of ending a chapter. */
+export type ChapterEnd =
+  /** The plan of the next one is asked for. */
+  | { outcome: 'next' }
+  /** It was the last. */
+  | { outcome: 'over' }
+  /** It had ended already. */
+  | { outcome: 'already' }
+  | { outcome: 'refused'; why: string };
 
 /** What a tool may change, all in the transaction that records its call. */
 export interface GameChanges {
@@ -139,7 +151,11 @@ export interface GameChanges {
   saveNpc: (npc: Npc) => Promise<void>;
   /** Starts the campaign of this game and asks for its plan. False, and nothing changes, if there is one. */
   startCampaign: (agreement: Agreement) => Promise<boolean>;
-  /** Asks again for the plan of a campaign that has none. False, and nothing changes, if there is nothing to ask for. */
+  /** Marks a clue as found. If there is none of that name, gives the names there are. */
+  findClue: (name: string) => Promise<{ found: true } | { found: false; clues: string[] }>;
+  /** Ends the chapter now, if it is that one. Doing it again changes nothing. */
+  completeChapter: (number: number, ending: string) => Promise<ChapterEnd>;
+  /** Asks again for the plan of a campaign, or of its chapter now, that has none. False, and nothing changes, if there is nothing to ask for. */
   requestPlan: () => Promise<boolean>;
   /** Has the fight wait for a player after this turn. */
   pauseFight: () => Promise<void>;
@@ -235,6 +251,7 @@ export function gameStore(db: Database, { worldId, userId }: ModuleClient) {
     gaveUp: turns.gaveUp,
     fight: turns.fight,
     continues: turns.continues,
+    opening: turns.opening,
   };
 
   /** Milliseconds since the last thing a player did that waits for an answer, or null. */
@@ -298,6 +315,23 @@ export function gameStore(db: Database, { worldId, userId }: ModuleClient) {
       .onConflictDoUpdate({ target: [npcs.worldId, npcs.userId, npcs.key], set: { ...known, updatedAt: sql`clock_timestamp()` } });
   }
 
+  /** The chapter now: the first that has not ended. Undefined once the campaign is over. */
+  async function chapterNow(from: Pick<Database, 'select'>) {
+    const [now] = await from
+      .select({ number: chapters.number, detail: chapters.detail })
+      .from(chapters)
+      .where(mine(chapters, isNull(chapters.ending)))
+      .orderBy(asc(chapters.number))
+      .limit(1);
+    return now;
+  }
+
+  /** The campaign, held until the transaction ends. */
+  async function heldCampaign(tx: Pick<Database, 'select'>) {
+    const [row] = await tx.select({ goal: campaigns.goal, planRequestedAt: campaigns.planRequestedAt }).from(campaigns).where(mine(campaigns)).for('update');
+    return row;
+  }
+
   return {
     /** Keeps a message. One that is known already changes nothing. */
     async addMessage(message: NewMessage): Promise<void> {
@@ -327,16 +361,26 @@ export function gameStore(db: Database, { worldId, userId }: ModuleClient) {
 
         const waiting = mine(playerMessages, isNull(playerMessages.turnId));
         const [first] = await tx.select({ ...messageColumns, seq: playerMessages.seq }).from(playerMessages).where(waiting).orderBy(asc(playerMessages.seq)).limit(1);
+        // A new campaign is opened by the first turn that everyone reads, whether or not anyone has written.
+        const [due] = await tx.select({ seq: campaigns.seq }).from(campaigns).where(mine(campaigns, eq(campaigns.openingDue, true)));
+        const opening = due !== undefined && !first?.private && !first?.recap;
+        // Unasked only once: after a turn that gave up on it, a player has to ask for something first.
+        const unasked = opening && !first && !(await tx.select({ seq: turns.seq }).from(turns).where(mine(turns, eq(turns.opening, true))).limit(1)).length;
+        if (unasked) {
+          const [turn] = await tx.insert(turns).values({ ...game, opening, fight: fightKey(fight) }).returning(turnColumns);
+          await take(tx, found(turn));
+          return (await whole(tx, [found(turn)]))[0] ?? null;
+        }
         if (!first) {
           if (!fight) return null;
           const continues = await mayGoOn(tx, fight);
           if (!continues && ((await quietFor(tx)) ?? -1) < settleMs) return null;
-          const [turn] = await tx.insert(turns).values({ ...game, fight: fightKey(fight), continues }).returning(turnColumns);
+          const [turn] = await tx.insert(turns).values({ ...game, fight: fightKey(fight), continues, opening }).returning(turnColumns);
           await take(tx, found(turn));
           return (await whole(tx, [found(turn)]))[0] ?? null;
         }
         const privateTo = first.private ? first.authorId : null;
-        const [turn] = await tx.insert(turns).values({ ...game, privateTo, kind: first.recap ? 'recap' : 'play', fight: fightKey(fight) }).returning(turnColumns);
+        const [turn] = await tx.insert(turns).values({ ...game, privateTo, kind: first.recap ? 'recap' : 'play', fight: fightKey(fight), opening }).returning(turnColumns);
         const taken = tx
           .select({ seq: playerMessages.seq })
           .from(playerMessages)
@@ -456,15 +500,17 @@ export function gameStore(db: Database, { worldId, userId }: ModuleClient) {
       return found(row).narration ?? narration;
     },
 
-    /** Closes a turn whose reply was posted. */
-    finishTurn: async (turnId: string): Promise<void> => {
-      const [row] = await db
-        .update(turns)
-        .set({ finishedAt: sql`now()` })
-        .where(and(thisTurn(turnId), isNotNull(turns.narration)))
-        .returning({ id: turns.id });
-      found(row);
-    },
+    /** Closes a turn whose reply was posted. One that opened the campaign, and did not give up, has done so for good. */
+    finishTurn: (turnId: string): Promise<void> =>
+      db.transaction(async (tx) => {
+        const [row] = await tx
+          .update(turns)
+          .set({ finishedAt: sql`now()` })
+          .where(and(thisTurn(turnId), isNotNull(turns.narration)))
+          .returning({ opening: turns.opening, gaveUp: turns.gaveUp });
+        const { opening, gaveUp } = found(row);
+        if (opening && !gaveUp) await tx.update(campaigns).set({ openingDue: false }).where(mine(campaigns));
+      }),
 
     /**
      * Does one step of a turn, once: a repeat of its key gets the first result. The result must
@@ -495,12 +541,34 @@ export function gameStore(db: Database, { worldId, userId }: ModuleClient) {
           },
           saveNpc: (npc) => savePerson(tx, npc),
           requestPlan: async () => {
-            const asked = await tx
-              .update(campaigns)
-              .set({ planRequestedAt: sql`now()` })
-              .where(mine(campaigns, isNull(campaigns.goal), isNull(campaigns.planRequestedAt)))
-              .returning({ seq: campaigns.seq });
-            return asked.length > 0;
+            const campaign = await heldCampaign(tx);
+            if (!campaign || campaign.planRequestedAt) return false;
+            if (campaign.goal) {
+              const now = await chapterNow(tx);
+              if (!now || now.detail) return false;
+            }
+            await tx.update(campaigns).set({ planRequestedAt: sql`now()` }).where(mine(campaigns));
+            return true;
+          },
+          findClue: async (name) => {
+            const marked = await tx.update(clues).set({ found: true }).where(mine(clues, eq(clues.key, nameKey(name)))).returning({ seq: clues.seq });
+            if (marked.length) return { found: true };
+            const known = await tx.select({ name: clues.name }).from(clues).where(mine(clues)).orderBy(asc(clues.seq));
+            return { found: false, clues: known.map((clue) => clue.name) };
+          },
+          completeChapter: async (number, ending) => {
+            const campaign = await heldCampaign(tx);
+            if (!campaign?.goal) return { outcome: 'refused', why: 'there is no plan' };
+            const now = await chapterNow(tx);
+            if (!now || number < now.number) return { outcome: 'already' };
+            if (number > now.number) return { outcome: 'refused', why: `the chapter now is ${now.number}` };
+            // So that one turn cannot end two, however it is tried again.
+            if (campaign.planRequestedAt) return { outcome: 'refused', why: `chapter ${now.number} is still to be planned` };
+            await tx.update(chapters).set({ ending }).where(mine(chapters, eq(chapters.number, number)));
+            if (!(await chapterNow(tx))) return { outcome: 'over' };
+            // A draft that is left is that of the chapter that ended.
+            await tx.update(campaigns).set({ planRequestedAt: sql`now()`, draft: null }).where(mine(campaigns));
+            return { outcome: 'next' };
           },
         });
         const [row] = await tx
@@ -749,7 +817,7 @@ export function gameStore(db: Database, { worldId, userId }: ModuleClient) {
         const { chapters: outlined, ...outline } = plan.outline;
         const wanted = await tx
           .update(campaigns)
-          .set({ goal: plan.goal, outline, draft: null, planRequestedAt: null })
+          .set({ goal: plan.goal, outline, draft: null, planRequestedAt: null, openingDue: true })
           .where(mine(campaigns, isNotNull(campaigns.planRequestedAt)))
           .returning({ seq: campaigns.seq });
         if (!wanted.length) return false;
@@ -757,6 +825,32 @@ export function gameStore(db: Database, { worldId, userId }: ModuleClient) {
         if (plan.clues.length) await tx.insert(clues).values(plan.clues.map((clue) => ({ ...game, key: nameKey(clue.name), ...clue })));
         if (plan.encounters.length) await tx.insert(encounters).values(plan.encounters.map((encounter) => ({ ...game, chapter: 1, key: nameKey(encounter.name), ...encounter })));
         for (const person of plan.people) await savePerson(tx, person);
+        return true;
+      }),
+
+    /**
+     * Saves the whole plan of the chapter now, with the later chapters if they were revised, or
+     * nothing of it. False, and nothing changes, if none is wanted. The goal is not touched.
+     */
+    finishChapter: (turnId: string, plan: ChapterPlan): Promise<boolean> =>
+      db.transaction(async (tx) => {
+        await actingTurn(tx, turnId);
+        const campaign = await heldCampaign(tx);
+        const now = campaign?.goal && campaign.planRequestedAt ? await chapterNow(tx) : undefined;
+        if (!now) return false;
+        const { number } = now;
+        if (plan.later) {
+          await tx.delete(chapters).where(mine(chapters, gte(chapters.number, number)));
+          await tx.insert(chapters).values(plan.later.map((chapter, i) => ({ ...game, number: number + i, ...chapter })));
+        }
+        await tx.update(chapters).set({ detail: plan.chapter }).where(mine(chapters, eq(chapters.number, number)));
+        for (const clue of plan.clues) {
+          await tx.insert(clues).values({ ...game, key: nameKey(clue.name), ...clue }).onConflictDoUpdate({ target: [clues.worldId, clues.userId, clues.key], set: clue, setWhere: eq(clues.found, false) });
+        }
+        await tx.delete(encounters).where(mine(encounters, eq(encounters.chapter, number)));
+        if (plan.encounters.length) await tx.insert(encounters).values(plan.encounters.map((encounter) => ({ ...game, chapter: number, key: nameKey(encounter.name), ...encounter })));
+        for (const person of plan.people) await savePerson(tx, person);
+        await tx.update(campaigns).set({ draft: null, planRequestedAt: null }).where(mine(campaigns));
         return true;
       }),
 
@@ -780,12 +874,12 @@ export function gameStore(db: Database, { worldId, userId }: ModuleClient) {
         goal: campaign.goal,
         outline: campaign.outline,
         chapters: await db
-          .select({ number: chapters.number, title: chapters.title, purpose: chapters.purpose, place: chapters.place, leadsToGoal: chapters.leadsToGoal, detail: chapters.detail })
+          .select({ number: chapters.number, title: chapters.title, purpose: chapters.purpose, place: chapters.place, leadsToGoal: chapters.leadsToGoal, detail: chapters.detail, ending: chapters.ending })
           .from(chapters)
           .where(mine(chapters))
           .orderBy(asc(chapters.number)),
         clues: await db
-          .select({ name: clues.name, chapter: clues.chapter, toGoal: clues.toGoal, conclusion: clues.conclusion, place: clues.place, clue: clues.clue })
+          .select({ name: clues.name, chapter: clues.chapter, toGoal: clues.toGoal, conclusion: clues.conclusion, place: clues.place, clue: clues.clue, found: clues.found })
           .from(clues)
           .where(mine(clues))
           .orderBy(asc(clues.seq)),

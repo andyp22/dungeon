@@ -1,6 +1,7 @@
 import { beforeEach, describe, expect, it, vi } from 'vitest';
 import { ANN, D20, MIALEE, MIRA, TORDEK, memory, module } from './fakes';
 import { createCommander } from './foundry';
+import type { SavedPlan } from '../db/store';
 import { MAX_CALLS, createToolExecutor, settleSteps } from './executor';
 import { TOOLS } from './tools';
 
@@ -31,8 +32,8 @@ const json = ({ content }: { content: string }) => JSON.parse(content) as Record
 
 it('offers the tools of this phase', () => {
   expect(TOOLS.map(({ name }) => name).sort()).toEqual([
-    'activate_scene', 'add_gm_note', 'apply_damage', 'create_companion', 'end_combat', 'grant_reward', 'heal', 'list_compendiums', 'move_token', 'next_turn',
-    'pause_fight', 'plan_campaign', 'read_characters', 'read_compendium', 'read_creature', 'read_scene', 'remove_monsters', 'request_roll', 'rest_companion', 'reveal_secret_door', 'roll_npc', 'search_compendium', 'set_condition',
+    'activate_scene', 'add_gm_note', 'apply_damage', 'complete_chapter', 'create_companion', 'end_combat', 'find_clue', 'grant_reward', 'heal', 'list_compendiums', 'move_token', 'next_turn',
+    'pause_fight', 'plan_campaign', 'read_characters', 'read_compendium', 'read_creature', 'read_encounter', 'read_scene', 'remove_monsters', 'request_roll', 'rest_companion', 'reveal_secret_door', 'roll_npc', 'search_compendium', 'set_condition',
     'spawn_tokens', 'start_campaign', 'start_combat', 'update_npc', 'use_item',
   ]);
 });
@@ -617,5 +618,52 @@ describe('a rest of a companion', () => {
     const outcome = await executor().call('rest_companion', { character: 'Mira', length: 'long' });
     expect(outcome.isError).toBe(false);
     expect(foundry.sent('rest')[0]?.args).toEqual({ actorId: MIRA.id, length: 'long' });
+  });
+});
+
+describe('the tools of a planned campaign', () => {
+  const encounter = (chapter: number, name: string) => ({
+    chapter, name, monsters: [{ entry: 'Compendium.x.y.Actor.rat', name: 'Rat', count: 3, cr: 0, xp: 10 }], ground: 'Wet', want: 'Grain', giveUp: 'At half', map: 'A cellar', rating: 'easy', adjustedXp: 60,
+  });
+  const chapter = (number: number, ending: string | null) => ({ number, title: 't', purpose: 'p', place: 'p', leadsToGoal: 'l', detail: null, ending });
+  const plan = (): SavedPlan => ({
+    goal: { aim: 'a', win: 'w', lose: 'l', told: true }, outline: { truth: 't', opponent: 'o', opponentAim: 'a' },
+    chapters: [chapter(1, 'done'), chapter(2, null)], clues: [], encounters: [encounter(1, 'Gate'), encounter(2, 'Cellar')],
+  });
+
+  it('read an encounter of the chapter now, with the entries to bring its monsters in by', async () => {
+    store.saved = plan();
+    const read = await executor().call('read_encounter', { name: ' cellar ' });
+    expect(json(read)).toEqual({
+      name: 'Cellar', monsters: [{ entry: 'Compendium.x.y.Actor.rat', name: 'Rat', count: 3, cr: 0 }], ground: 'Wet', want: 'Grain', giveUp: 'At half', map: 'A cellar', rating: 'easy',
+    });
+    expect(store.rows).toEqual([]);
+  });
+
+  it.each(['Gate', 'Bridge'])('refuse %s, which is not an encounter of this chapter, and name those that are', async (name) => {
+    store.saved = plan();
+    const { content, isError } = await executor().call('read_encounter', { name });
+    expect(isError).toBe(true);
+    expect(content).toContain('Cellar');
+    expect(content).not.toContain('Grain');
+    expect(onFatal).not.toHaveBeenCalled();
+  });
+
+  it('mark a clue as found', async () => {
+    expect((await executor().call('find_clue', { name: 'Boot' })).isError).toBe(false);
+    expect(store.found).toEqual(['Boot']);
+    expect((await executor().call('find_clue', { name: 'Hat' })).content).toContain('Boot');
+  });
+
+  it('end a chapter once, also when the turn is tried again in other words', async () => {
+    const first = json(await executor().call('complete_chapter', { chapter: 1, happened: 'They left.' }));
+    expect(first).toMatch(/planned right after your reply/);
+    expect(JSON.stringify(await executor().call('complete_chapter', { chapter: 1, happened: 'They went.' }))).toMatch(/already/i);
+    expect(store.ended).toEqual([[1, 'They left.']]);
+  });
+
+  it('say when the campaign is over, and why a chapter cannot be ended', async () => {
+    expect(json(await executor().call('complete_chapter', { chapter: 2, happened: 'x' }))).toMatch(/campaign is over/i);
+    expect((await executor().call('complete_chapter', { chapter: 3, happened: 'x' })).content).toMatch(/chapter now is 1/);
   });
 });
