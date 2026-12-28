@@ -119,10 +119,10 @@ export const commands = {
   /**
    * Reminds whoever was asked, as openly or privately as the card was. Not posted if they have
    * rolled, if the card is closed or gone, or a second time. `because` says why a roll on the sheet
-   * did not count, and is posted once even if they were reminded before.
+   * did not count, and is posted once for each roll that did not, numbered by `miss`, even if they were reminded before.
    */
   remind_roll: {
-    args: z.strictObject({ requestId: requestIdSchema, because: rollLacksSchema.optional() }),
+    args: z.strictObject({ requestId: requestIdSchema, because: rollLacksSchema.optional(), miss: z.int().min(1).optional() }),
     data: z.strictObject({ posted: z.boolean() }),
   },
   /** Takes the button off the card, once the roll was made or is no longer waited for. */
@@ -167,6 +167,11 @@ export const commands = {
   set_exhaustion: {
     args: z.strictObject({ actorId: creatureIdSchema, level: z.int().min(0).max(6) }),
     data: z.strictObject({ name: title, level: z.number() }),
+  },
+  /** For a companion, who has nobody to rest them. */
+  rest: {
+    args: z.strictObject({ actorId: foundryIdSchema, length: z.enum(['short', 'long']) }),
+    data: z.strictObject({ name: title, before: z.number(), after: z.number(), max: z.number() }),
   },
   /** For a player's character or a companion. */
   give_reward: {

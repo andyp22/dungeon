@@ -1,5 +1,5 @@
 import { beforeEach, describe, expect, it, vi } from 'vitest';
-import { ANN, D20, MIALEE, TORDEK, memory, module } from './fakes';
+import { ANN, D20, MIALEE, MIRA, TORDEK, memory, module } from './fakes';
 import { createCommander } from './foundry';
 import { MAX_CALLS, createToolExecutor, settleSteps } from './executor';
 import { TOOLS } from './tools';
@@ -32,7 +32,7 @@ const json = ({ content }: { content: string }) => JSON.parse(content) as Record
 it('offers the tools of this phase', () => {
   expect(TOOLS.map(({ name }) => name).sort()).toEqual([
     'activate_scene', 'add_gm_note', 'apply_damage', 'create_companion', 'end_combat', 'grant_reward', 'heal', 'list_compendiums', 'move_token', 'next_turn',
-    'pause_fight', 'read_characters', 'read_compendium', 'read_creature', 'read_scene', 'remove_monsters', 'request_roll', 'reveal_secret_door', 'roll_npc', 'search_compendium', 'set_condition',
+    'pause_fight', 'read_characters', 'read_compendium', 'read_creature', 'read_scene', 'remove_monsters', 'request_roll', 'rest_companion', 'reveal_secret_door', 'roll_npc', 'search_compendium', 'set_condition',
     'spawn_tokens', 'start_combat', 'update_npc', 'use_item',
   ]);
 });
@@ -488,12 +488,24 @@ describe('asking a player to roll', () => {
     const asking = executor().call(...ASK);
     const wait = () => new Promise((resolve) => setTimeout(resolve, 30));
     await wait();
-    store.status.because = 'advantage';
+    Object.assign(store.status, { because: 'advantage', misses: 1 });
     await wait();
     expect(foundry.sent('remind_roll')).toEqual([
       { id: 'turn-t-1-reminder', name: 'remind_roll', args: { requestId: 'turn-t-1' } },
-      { id: 'turn-t-1-reminder-advantage', name: 'remind_roll', args: { requestId: 'turn-t-1', because: 'advantage' } },
+      { id: 'turn-t-1-reminder-advantage-1', name: 'remind_roll', args: { requestId: 'turn-t-1', because: 'advantage', miss: 1 } },
     ]);
+    store.status.result = [D20];
+    await asking;
+  });
+
+  it('says at once, and each time, that a roll on the sheet did not count', async () => {
+    Object.assign(store.status, { waitedMs: 1_000, typedMs: 0, because: 'mode', misses: 1 });
+    const asking = executor().call(...ASK);
+    const wait = () => new Promise((resolve) => setTimeout(resolve, 30));
+    await wait();
+    store.status.misses = 2;
+    await wait();
+    expect(foundry.sent('remind_roll').map(({ args }) => args)).toEqual([1, 2].map((miss) => ({ requestId: 'turn-t-1', because: 'mode', miss })));
     store.status.result = [D20];
     await asking;
   });
@@ -555,4 +567,12 @@ it('stops the clock while Foundry or a player is waited for, not for a note', as
   await call('read_characters', {});
   await call(...HIT);
   expect(hold).toHaveBeenCalledTimes(2);
+});
+
+describe('a rest of a companion', () => {
+  it('is taken in Foundry and remembered', async () => {
+    const outcome = await executor().call('rest_companion', { character: 'Mira', length: 'long' });
+    expect(outcome.isError).toBe(false);
+    expect(foundry.sent('rest')[0]?.args).toEqual({ actorId: MIRA.id, length: 'long' });
+  });
 });

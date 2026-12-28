@@ -2,6 +2,9 @@ import { BRIDGE_SETTING, MODULE_ID, QUIET_SECONDS } from '@dungeon/shared';
 
 const UNTICKED = 'untickedCompendiums';
 const QUIET = 'quietSeconds';
+/** `CONST.DOCUMENT_OWNERSHIP_LEVELS` */
+const NONE = 0;
+const OBSERVER = 2;
 
 /** How long the DM waits for a player who acts in Foundry. Whatever is not a valid time counts as the default. */
 export function readQuietSeconds(): number {
@@ -93,7 +96,7 @@ export function companionForm(page: Document, actors: Iterable<FoundryActor>): H
   const form = element(page, 'div', '', { class: 'standard-form scrollable', style: 'max-height: 70vh; overflow-y: auto' });
   form.append(element(
     page, 'p',
-    'The Dungeon Master plays the ticked actors as members of the party: they act, talk and fight on their own. Leave your own character unticked.', { class: 'hint' },
+    'The Dungeon Master plays the ticked actors as members of the party: they act, talk and fight on their own. Every player can then read their sheets. Leave your own character unticked.', { class: 'hint' },
   ));
   const own = [...actors].filter((actor) => {
     const { kindOf, spawn, companion } = actor.flags?.[MODULE_ID] ?? {};
@@ -119,7 +122,9 @@ export async function companionsAfter(form: HTMLElement): Promise<void> {
   for (const actor of game.actors) {
     const companion = boxes.get(actor.id);
     if (companion === undefined || companion === (actor.flags?.[MODULE_ID]?.companion === true)) continue;
-    await actor.update({ [`flags.${MODULE_ID}.companion`]: companion, ...(companion && { 'prototypeToken.actorLink': true }) });
+    // Everyone may read the sheet of who travels with them, as with a companion that the DM made.
+    const hidden = companion && (actor.ownership?.default ?? NONE) < OBSERVER;
+    await actor.update({ [`flags.${MODULE_ID}.companion`]: companion, ...(companion && { 'prototypeToken.actorLink': true }), ...(hidden && { 'ownership.default': OBSERVER }) });
     if (!companion) continue;
     for (const scene of game.scenes) {
       for (const token of scene.tokens) if (token.actorId === actor.id && !token.actorLink) await token.update({ actorLink: true });

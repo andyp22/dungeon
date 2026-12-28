@@ -1,5 +1,5 @@
 import { createHash, randomUUID } from 'node:crypto';
-import type { Creature, RollLacks } from '@dungeon/shared';
+import type { Creature } from '@dungeon/shared';
 import { z } from 'zod';
 import { sleep } from '../abort';
 import { type DoneAction, type GameStore, type Step, type Turn, storableJson } from '../db/store';
@@ -60,17 +60,21 @@ async function perform({ turn, store, command, signal, timing }: Table, tool: Ac
       });
       await store.rollPosted(requestId, asked);
       const since = Date.now();
-      let reminded: RollLacks | null | undefined;
+      let reminded = false;
+      let told = 0;
       for (;;) {
-        const { result, closed, waitedMs, typedMs, because } = await store.rollStatus(requestId);
+        const { result, closed, waitedMs, typedMs, because, misses } = await store.rollStatus(requestId);
         if (result || closed) break;
-        if (Date.now() - since >= timing.resendMs) {
-          if (waitedMs > timing.rollMs) break;
-          if (reminded !== because && typedMs !== null && typedMs > timing.remindMs) {
-            reminded = because;
-            // Asked again after a restart, and posted once. The wait does not depend on it.
-            await command(`${requestId}-reminder${because ? `-${because}` : ''}`, 'remind_roll', { requestId, ...(because && { because }) });
-          }
+        const settled = Date.now() - since >= timing.resendMs;
+        if (settled && waitedMs > timing.rollMs) break;
+        // The player is at the table and has just rolled, so they are told why at once, and each time.
+        // Both reminders are asked again after a restart, and posted once. The wait depends on neither.
+        if (because && misses > told) {
+          told = misses;
+          await command(`${requestId}-reminder-${because}-${misses}`, 'remind_roll', { requestId, because, miss: misses });
+        } else if (settled && !reminded && !because && typedMs !== null && typedMs > timing.remindMs) {
+          reminded = true;
+          await command(`${requestId}-reminder`, 'remind_roll', { requestId });
         }
         await sleep(timing.pollMs, signal);
         signal.throwIfAborted();

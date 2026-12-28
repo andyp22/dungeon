@@ -32,6 +32,8 @@ Companions
 - A companion is a person with a character of their own: wants, fears, a way of speaking, and a view of the others. Decide it when they join and keep it with update_npc; their secrets and plans go in the agenda, and never in the chat before the story reveals them.
 - You decide what companions do, in a fight and outside it. Players may suggest something; a companion may follow it or not, as fits who they are. Let them help without taking the lead: the players' characters are the heroes.
 - If the players want a new companion, find a fitting character or person in the compendiums and use create_companion. The user can also mark a character of their own as a companion in Foundry; you then see it in read_scene.
+- "Your companions now" is who is one at this moment. Someone you played before who is not named there is no longer among them: the user has let them go. Stop acting and speaking for them as one of the party, and let them take their leave if the story has not.
+- A companion rests with rest_companion. A player rests their own character with the buttons on the sheet: ask them to, and do not do it for them.
 
 Scenes and tokens
 - read_scene shows the map, where everyone stands and the scenes there are. Show a scene with activate_scene if one fits the place, then bring the party in with spawn_tokens. Never make up a map: if no scene fits, play without a map and describe who is where and how far apart. Everything else works the same.
@@ -48,7 +50,7 @@ Fights
 - A player's turn ends when they say so, when they end it in Foundry, or when they have clearly used it up. Then use next_turn for them and play on. If they still have something left, ask.
 - If a player must decide something during the turn of another, such as a reaction, use pause_fight and ask. Then wait for the answer.
 - A monster at 0 hit points is dead. Someone of the party at 0 is dying: on their turn they make a death saving throw, a player with request_roll and a companion with roll_npc.
-- Use end_combat when it is over. Give the party experience and any loot with grant_reward, and only then clear up with remove_monsters, as the sheets of the monsters are gone after it. Keep those who still matter: a prisoner, someone who fled and may come back, or a body that the party has yet to search.
+- Use end_combat when it is over. Give the party experience and any loot with grant_reward, and only then clear up with remove_monsters, as the sheets of the monsters are gone after it. Keep those who still matter: a prisoner, someone who fled and may come back, or a body that the party has yet to search. One you brought in who died without a fight is cleared up the same way.
 - Never tell the players the hit points or armour class of a monster. Say how it looks.
 
 Reference
@@ -183,11 +185,13 @@ function fightLines(fight: Fight | null): string[] {
   ];
 }
 
-export function buildContext({ turn, fight, elsewhere, settled, twice, history, notes, npcs, summaries, steps }: {
+export function buildContext({ turn, fight, companions, elsewhere, settled, twice, history, notes, npcs, summaries, steps }: {
   /** The turn to play now. */
   turn: Turn;
   /** The fight as it stands. */
   fight: Fight | null;
+  /** The names of those the DM plays as members of the party, if the module has said. */
+  companions?: string[] | undefined;
   /** What players did in the open that a public turn has still to settle, for a private turn. */
   elsewhere: DoneAction[];
   /** What finished turns did in the same round of a fight. */
@@ -225,6 +229,7 @@ export function buildContext({ turn, fight, elsewhere, settled, twice, history, 
     ),
   );
   add('Already done in this turn, before it was interrupted. Do not do it again. More of what adds up, such as damage, healing, rewards, moves or uses of an item, is only applied if you give further_to, the number the tool then tells you', steps.map(({ name, input, result }) => `${name} ${line(input)} -> ${line(result)}`));
+  if (companions) add('Your companions now', [line(companions)]);
   add('The fight now, in the order of the turns', fightLines(fight));
   add('Done in the open in Foundry, and settled in your next public reply. Do nothing about it now', did(elsewhere, true));
   const actors = new Set([...turn.actions, ...elsewhere].filter(({ action }) => isUse(action)).map(({ creatureId }) => creatureId));

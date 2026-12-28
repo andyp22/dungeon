@@ -326,6 +326,19 @@ describe('the quiet time', () => {
   });
 });
 
+describe('the companions', () => {
+  const told = () => latest().sent.flatMap((message) => (message.type === 'settings' ? [message.companions] : []));
+
+  it('are told on connecting and whenever they change', async () => {
+    foundry.companions.mockReturnValue(['Mira']);
+    await latest().welcome();
+    bridge.chatChanged();
+    foundry.companions.mockReturnValue([]);
+    bridge.chatChanged();
+    expect(told()).toEqual([['Mira'], []]);
+  });
+});
+
 describe('the fight', () => {
   const fight = (round: number): Fight => ({ id: 'fight00000000001', round, turn: null, order: [] });
   const told = () => latest().sent.filter((message) => message.type === 'fight').map((message) => message.fight?.round ?? null);

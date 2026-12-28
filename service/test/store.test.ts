@@ -426,10 +426,10 @@ describe('a roll request', () => {
     it('goes on waiting for one that does not count, and knows why', async () => {
       await begin();
       expect(await answer('m1', () => ({ verdict: 'refused', why: 'no advantage', because: 'advantage' }))).toEqual({ answered: false, held: true, refusals: ['no advantage'] });
-      expect(await store.rollStatus(request.requestId)).toMatchObject({ result: null, closed: false, because: 'advantage', typedMs: expect.any(Number) as number });
+      expect(await store.rollStatus(request.requestId)).toMatchObject({ result: null, closed: false, because: 'advantage', misses: 1, typedMs: expect.any(Number) as number });
       expect(await answer('m2', () => ({ verdict: 'other' }))).toEqual(NOT);
       expect(await answer('m3', () => ({ verdict: 'refused', why: 'forged' }))).toMatchObject({ held: true, refusals: ['forged'] });
-      expect((await store.rollStatus(request.requestId)).because).toBe('advantage');
+      expect(await store.rollStatus(request.requestId)).toMatchObject({ because: 'advantage', misses: 2 });
       expect(await answer('m4', accept)).toMatchObject({ answered: true });
     });
 

@@ -249,3 +249,12 @@ it('names only tools and arguments that exist', () => {
   const named = SYSTEM_PROMPT.match(/\b[a-z]+(?:_[a-z]+)+\b/g) ?? [];
   expect(named.filter((name) => !TOOLS.some((tool) => tool.name === name || name in tool.schema.shape))).toEqual([]);
 });
+
+describe('the companions of the moment', () => {
+  it('are named, so that one who has left is not played on', () => {
+    expect(context({ companions: ['Mira'] })).toMatch(/## Your companions now\n\["Mira"\]/);
+    expect(context({ companions: [] })).toMatch(/## Your companions now\n\[\]/);
+    expect(context()).not.toMatch(/Your companions now/);
+    expect(SYSTEM_PROMPT).toMatch(/no longer (in|among)/i);
+  });
+});

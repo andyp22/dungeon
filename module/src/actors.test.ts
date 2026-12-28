@@ -1,6 +1,6 @@
 import { ABILITIES, CHARACTER_LIMITS, SKILLS, characterSchema } from '@dungeon/shared';
 import { describe, expect, it, vi } from 'vitest';
-import { applyDamage, giveReward, heal, playerCharacter, readCharacters, setCondition, setExhaustion } from './actors';
+import { applyDamage, giveReward, heal, playerCharacter, readCharacters, rest, setCondition, setExhaustion } from './actors';
 import { companionFlags, makeActor } from './fake-world';
 import { Rejection } from './rejection';
 
@@ -218,5 +218,29 @@ describe('a reward', () => {
     const failure = await giveReward(as(actor), { xp: 1, items: [{ entry: 'e', quantity: 1 }] }, items()).catch((error: unknown) => error);
     expect(failure).not.toBeInstanceOf(Rejection);
     expect(String(failure)).toMatch(/experience and coins were given.*items may be missing/i);
+  });
+});
+
+describe('a rest', () => {
+  const companion = (hp: number) => {
+    const actor = makeActor({ name: 'Mira', flags: companionFlags });
+    actor.system.attributes.hp.value = hp;
+    const rested = () => Promise.resolve(void (actor.system.attributes.hp.value = actor.system.attributes.hp.max));
+    return Object.assign(actor, { longRest: vi.fn(rested), shortRest: vi.fn(rested) });
+  };
+  const found = (actor: ReturnType<typeof companion>, kind: 'companion' | 'player' = 'companion') => ({ id: actor.id, name: actor.name, kind, token: null, actor: actor as unknown as FoundryActor });
+
+  it('of a companion is taken as dnd5e takes it, without asking anything', async () => {
+    const mira = companion(2);
+    expect(await rest(found(mira), 'long')).toEqual({ name: 'Mira', before: 2, after: 7, max: 7 });
+    expect(mira.longRest).toHaveBeenCalledExactlyOnceWith({ dialog: false, chat: false, newDay: true });
+    await rest(found(mira), 'short');
+    expect(mira.shortRest).toHaveBeenCalledExactlyOnceWith({ dialog: false, chat: false, autoHD: true });
+  });
+
+  it('is left to the player for their own character', async () => {
+    const mira = companion(2);
+    await expect(rest(found(mira, 'player'), 'long')).rejects.toThrow(/player/);
+    expect(mira.longRest).not.toHaveBeenCalled();
   });
 });

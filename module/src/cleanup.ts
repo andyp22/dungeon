@@ -7,12 +7,15 @@ const isMonster = (actor: FoundryActor) => !inParty(actor) && !actor.hasPlayerOw
 
 const allTokens = () => [...game.scenes].flatMap((scene) => [...scene.tokens]);
 
-/** The tokens and the actors without one that the DM made and that have been in a fight, unless it has kept them since. */
+/** The tokens and the actors without one that the DM made and that have been in a fight or are dead, unless it has kept them since. */
 function leftFromFights() {
   const fought = (document: { flags?: FoundryFlags }) => flagOf(document, 'fought') === true;
-  const tokens = allTokens().filter((token) => isOwnToken(token) && fought(token) && (!token.actor || isMonster(token.actor)));
+  const dead = (actor: FoundryActor | null | undefined) => !!actor?.statuses.has('dead');
+  // One who was kept has the flag set to false.
+  const over = (token: FoundryToken) => fought(token) || (flagOf(token, 'fought') === undefined && dead(token.actor));
+  const tokens = allTokens().filter((token) => isOwnToken(token) && over(token) && (!token.actor || isMonster(token.actor)));
   const used = new Set(allTokens().map(({ actorId }) => actorId));
-  const actors = [...game.actors].filter((actor) => isOwnActor(actor) && fought(actor) && isMonster(actor) && !used.has(actor.id));
+  const actors = [...game.actors].filter((actor) => isOwnActor(actor) && (fought(actor) || (flagOf(actor, 'fought') === undefined && flagOf(actor, 'spawn') !== undefined && dead(actor))) && isMonster(actor) && !used.has(actor.id));
   return [
     ...tokens.map((token) => ({ id: tokenCreatureId(token), name: named(token.name), document: token, remove: () => token.parent.deleteEmbeddedDocuments('Token', [token.id]) })),
     ...actors.map((actor) => ({ id: actor.id, name: named(actor.name), document: actor, remove: () => actor.delete() })),

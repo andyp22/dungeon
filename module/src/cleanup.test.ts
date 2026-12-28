@@ -49,6 +49,13 @@ describe('after a fight', () => {
     expect(await removeMonsters({ keep: [] })).toEqual({ removed: [], kept: [] });
   });
 
+  it('takes away one that was killed outside a fight', async () => {
+    const [goblin, other] = await bring(GOBLIN, { count: 2 });
+    await findCreature(goblin?.id ?? '').actor.toggleStatusEffect('dead', { active: true });
+    expect(await removeMonsters({ keep: [] })).toEqual({ removed: ['Goblin 1'], kept: [] });
+    expect(tokens()).toEqual([other?.name]);
+  });
+
   it('finishes what was cut off after the tokens were gone', async () => {
     const [goblin] = await bring();
     await (await fight(goblin?.id ?? ''))();

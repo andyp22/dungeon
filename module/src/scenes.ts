@@ -11,7 +11,7 @@ const NONE = 0;
 const OBSERVER = 2;
 
 /** Walls are known only for the scene that this client has drawn. */
-async function drawn(scene: FoundryScene) {
+export async function drawn(scene: FoundryScene) {
   const until = Date.now() + DRAW_MS;
   while (!canvas.ready || canvas.scene?.id !== scene.id) {
     if (Date.now() > until) throw new Error('The scene was not drawn in time');

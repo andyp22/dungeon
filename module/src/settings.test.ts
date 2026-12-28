@@ -123,9 +123,19 @@ describe('the companions', () => {
     const form = companionForm(document, actors);
     for (const box of boxes(form)) box.checked = true;
     await companionsAfter(form);
-    expect(tordek.update).toHaveBeenCalledExactlyOnceWith({ [`flags.${MODULE_ID}.companion`]: true, 'prototypeToken.actorLink': true });
+    // Everyone at the table can open the sheet of who travels with them.
+    expect(tordek.update).toHaveBeenCalledExactlyOnceWith({ [`flags.${MODULE_ID}.companion`]: true, 'prototypeToken.actorLink': true, 'ownership.default': 2 });
     expect(tokens.map(({ update }) => update.mock.calls.length)).toEqual([1, 0, 0]);
     expect(mira.update).not.toHaveBeenCalled();
+  });
+
+  it('keep a sheet that everyone may do more with already', async () => {
+    const owned = { ...actor('a6', 'Pip'), ownership: { default: 3 } };
+    vi.stubGlobal('game', { settings, actors: [owned], scenes: [], user: { isGM: true } });
+    const form = companionForm(document, [owned] as unknown as FoundryActor[]);
+    for (const box of boxes(form)) box.checked = true;
+    await companionsAfter(form);
+    expect(owned.update).toHaveBeenCalledExactlyOnceWith({ [`flags.${MODULE_ID}.companion`]: true, 'prototypeToken.actorLink': true });
   });
 
   it('that the DM made can be let go and chosen again', () => {

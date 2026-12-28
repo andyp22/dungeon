@@ -1,12 +1,12 @@
 import { type ActionEvent, type Command, type CommandArgs, type CommandData, type Fight, LIMITS, MODULE_ID, type RollData, type RollLacks, type RollSpec } from '@dungeon/shared';
 import { claimedAction, watchActions } from './actions';
-import { applyDamage, giveReward, heal, playerCharacter, readCharacters, setCondition, setExhaustion } from './actors';
+import { applyDamage, giveReward, heal, playerCharacter, readCharacters, rest, setCondition, setExhaustion } from './actors';
 import { type RollRequest, answerOf, cardContent, renderRollCard, requestOf, rollFor } from './cards';
 import { type ChatLogEntry, isTyped, toChatHtml } from './chat';
 import { removeMonsters } from './cleanup';
 import { endCombat, nextTurn, passDefeated, startCombat } from './combat';
 import { describe, paginate } from './compendium-text';
-import { findCreature, named, readFight, readScene } from './creatures';
+import { findCreature, kindOf, named, readFight, readScene } from './creatures';
 import { rollForCreature, useItem } from './items';
 import { type Library, createLibrary } from './library';
 import { Rejection } from './rejection';
@@ -15,7 +15,7 @@ import { activateScene, createCompanion, moveToken, revealDoor, spawn } from './
 import { readQuietSeconds, readUnticked } from './settings';
 
 /** The commands that change the sheet of a creature. */
-export type CharacterCommand = Extract<Command, { name: 'apply_damage' | 'heal' | 'set_condition' | 'set_exhaustion' | 'give_reward' }>;
+export type CharacterCommand = Extract<Command, { name: 'apply_damage' | 'heal' | 'set_condition' | 'set_exhaustion' | 'give_reward' | 'rest' }>;
 
 type ReadCommand = Extract<Command, { name: 'read_scene' | 'read_creature' }>;
 /** The commands of scenes, fights and those the DM plays. */
@@ -53,6 +53,8 @@ export interface Foundry {
   quietSeconds(): number;
   /** The fight that is under way. */
   fight(): Fight | null;
+  /** The names of those the DM plays as members of the party. */
+  companions(): string[];
   /** What people did on the map and the service does not have yet. What they did in the chat is in the chat log. */
   waitingActions(): ActionEvent[];
   actionReceived(id: string): void;
@@ -104,7 +106,7 @@ function rollName(roll: RollSpec, actor: FoundryActor | undefined): string {
     case 'initiative':
       return 'Initiative';
     case 'attack':
-      return `Attack with ${actor?.items.get(roll.item)?.name ?? 'the weapon'}`;
+      return `Attack with ${actor?.items.get(roll.item)?.name ?? 'the weapon'}${roll.mode ? ` (${CONFIG.DND5E.attackModes?.[roll.mode]?.label ?? roll.mode})` : ''}`;
     case 'damage':
       return `${roll.critical ? 'Critical damage' : 'Damage'} of ${actor?.items.get(roll.item)?.name ?? 'the weapon'}`;
     case 'check':
@@ -157,25 +159,32 @@ const NOT_COUNTED: Record<RollLacks, string> = {
   critical: 'the hit was critical, and it was not rolled as critical damage',
   'not-critical': 'it was rolled as critical damage, and the hit was not critical',
   ability: 'the card asks for another ability than the sheet uses',
-  mode: 'the card asks for another way to use the weapon',
+  mode: 'the card asks for the weapon to be used in another way',
   slot: 'the card counts the higher spell slot, which the sheet may not',
 };
 
-async function remindRoll({ requestId, because }: CommandArgs<'remind_roll'>) {
+/** The card names the way to use a weapon, which the window of the sheet lets the player choose. */
+function howNot(because: RollLacks, roll: RollSpec): string {
+  const mode = because === 'mode' && (roll.kind === 'attack' || roll.kind === 'damage') ? roll.mode : undefined;
+  const label = mode && CONFIG.DND5E.attackModes?.[mode]?.label;
+  return label ? `the card asks for ${label}. Choose that as the attack mode in the window that opens when you roll` : NOT_COUNTED[because];
+}
+
+async function remindRoll({ requestId, because, miss }: CommandArgs<'remind_roll'>) {
   const own = ownMessages();
   const card = own.find((message) => requestOf(message)?.id === requestId);
   const request = card && requestOf(card);
-  if (!request || request.closed || own.some((message) => dmMessage(message, 'rollReminder') === requestId && (!because || dmMessage(message, 'because') === because))) return { posted: false };
+  if (!request || request.closed || own.some((message) => dmMessage(message, 'rollReminder') === requestId && (!because || (dmMessage(message, 'because') === because && dmMessage(message, 'miss') === miss)))) return { posted: false };
   // The roll may be on its way to the service.
   const rolled = [...game.messages].some((message) => !!message.author && request.asked.includes(message.author.id) && answerOf(message) === requestId);
   if (rolled) return { posted: false };
   const actor = game.actors.get(request.actorId);
   const name = actor?.name ?? 'Your character';
   const message = await ChatMessage.implementation.create({
-    content: toChatHtml(`${name}: a roll is still waiting for you (${rollName(request.roll, actor)}). ${because ? `The roll on the sheet does not count: ${NOT_COUNTED[because]}. ` : ''}Press the Roll button on the card to go on.`),
+    content: toChatHtml(`${name}: a roll is still waiting for you (${rollName(request.roll, actor)}). ${because ? `The roll on the sheet does not count: ${howNot(because, request.roll)}. ` : ''}Press the Roll button on the card to go on.`),
     speaker: { alias: game.user.name },
     whisper: card.whisper,
-    flags: { [MODULE_ID]: { rollReminder: requestId, ...(because && { because }) } },
+    flags: { [MODULE_ID]: { rollReminder: requestId, ...(because && { because, miss }) } },
   });
   if (!message) throw new Error('Foundry did not create the reminder');
   return { posted: true };
@@ -278,6 +287,8 @@ export function currentFoundry(changed: () => void = () => {}): Foundry {
           return setCondition(actor, args.condition, args.active);
         case 'set_exhaustion':
           return setExhaustion(actor, args.level);
+        case 'rest':
+          return rest(found, args.length);
         case 'give_reward':
           if (found.kind === 'other') throw new Rejection(`${found.name} is not of the party`);
           return giveReward(actor, args, { xpInUse: game.settings.get('dnd5e', 'levelingMode') !== 'noxp', itemData });
@@ -315,6 +326,7 @@ export function currentFoundry(changed: () => void = () => {}): Foundry {
       },
     },
     quietSeconds: readQuietSeconds,
+    companions: () => [...game.actors].filter((actor) => kindOf(actor) === 'companion').slice(0, LIMITS.creatures).map(({ name }) => named(name)),
     fight() {
       try {
         return readFight();

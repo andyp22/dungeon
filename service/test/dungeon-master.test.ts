@@ -760,6 +760,21 @@ describe('a fight', () => {
     expect(requests[0]?.context.match(/Longsword/g)).toHaveLength(1);
   });
 
+  it('is told who its companions are as they stand now', async () => {
+    const { dm, requests } = start([[{ text: 'Yes.' }]]);
+    dm.receiveSettings({ quietSeconds: 8, companions: ['Mira'] }, GAME);
+    await dm.receive(chat('Who is with me?'), GAME);
+    await posted(1);
+    expect(requests[0]?.context).toMatch(/## Your companions now\n\["Mira"\]/);
+  });
+
+  it('writes quotation marks without the backslashes that the model copies from its data', async () => {
+    const { dm } = start([[{ text: '\\"Wizard!\\" it squeals. It\\\'s gone.' }]]);
+    await dm.receive(chat('Boo'), GAME);
+    await posted(1);
+    expect(table.said()).toEqual([['"Wizard!" it squeals. It\'s gone.']]);
+  });
+
   it('waits as long as the world has it, and goes by a new time at once', async () => {
     const { dm, requests } = start([[{ text: 'You hit.' }], [{ text: 'You miss.' }]], { timing: { settleMs: 0 } });
     dm.receiveSettings({ quietSeconds: 300 }, { ...GAME, worldId: 'other-world' });

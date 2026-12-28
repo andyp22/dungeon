@@ -34,10 +34,10 @@ const holding = (activities: ReturnType<typeof activity>[], changes: object = {}
   });
 
 /** A goblin at the corner, and a hero some squares away. */
-function table(items: FoundryItem[], squaresAway = 1) {
+function table(items: FoundryItem[], squaresAway = 1, blocks?: (from: FoundryPoint, to: FoundryPoint) => boolean) {
   const goblin = makeActor({ items });
   const hero = makeActor({ name: 'Tordek', type: 'character', hasPlayerOwner: true, ac: 15, hp: 20 });
-  const cave = makeScene();
+  const cave = makeScene(blocks ? { blocks } : {});
   stubWorld({ actors: [goblin, hero], scenes: [cave] });
   const scene = cave as unknown as FoundryScene;
   const token = addToken(scene, { actorId: goblin.id, x: 500, y: 400 });
@@ -63,6 +63,28 @@ beforeEach(() => {
   made = [];
 });
 afterEach(() => vi.unstubAllGlobals());
+
+describe('a wall in the way', () => {
+  it('that hides the whole target stops an attack before anything is used up', async () => {
+    const hit = activity();
+    const { id, hero } = table([holding([hit])], 1, () => true);
+    await expect(use(id, { targets: [hero.id] })).rejects.toThrow(/cannot see Tordek/);
+    expect(hit.use).not.toHaveBeenCalled();
+    expect(made).toEqual([]);
+  });
+
+  it('that leaves a corner of the target in sight does not', async () => {
+    // The hero's square runs from 600 to 700: only its lower corners show.
+    const { id, hero } = table([holding([activity()])], 1, (_from, to) => to.y <= 450);
+    await expect(use(id, { targets: [hero.id] })).resolves.toMatchObject({ targets: [{ id: hero.id }] });
+  });
+
+  it('does not stop what covers an area', async () => {
+    const burst = activity({ type: 'save', target: { template: { type: 'sphere' } }, save: { ability: new Set(['dex']), dc: { value: 12 } } });
+    const { id, hero } = table([holding([burst])], 1, () => true);
+    await expect(use(id, { targets: [hero.id] })).resolves.toMatchObject({ targets: [{ id: hero.id }] });
+  });
+});
 
 describe('an attack', () => {
   it('is rolled unseen, with the numbers of the sheet, and compared with the armour', async () => {

@@ -126,6 +126,16 @@ export async function setCondition(actor: FoundryActor, condition: string, activ
   return { name: named(actor.name), active: actor.statuses.has(condition) };
 }
 
+/** A companion has nobody else to press the button on their sheet. Short rests spend hit dice as needed. */
+export async function rest({ actor, name, kind }: Found, length: 'short' | 'long'): Promise<CommandData<'rest'>> {
+  if (kind !== 'companion') throw new Rejection(kind === 'player' ? `${name} is a player's character, who rests with the button on the sheet` : `${name} is not of the party`);
+  const before = actor.system.attributes.hp.value;
+  if (length === 'long') await actor.longRest({ dialog: false, chat: false, newDay: true });
+  else await actor.shortRest({ dialog: false, chat: false, autoHD: true });
+  const { value, effectiveMax } = actor.system.attributes.hp;
+  return { name, before, after: value, max: effectiveMax };
+}
+
 const EXHAUSTION_MS = 10_000;
 
 /** In 5.2.5 the level that counts is read from an effect, which `dnd5e` changes on its own after the update. */

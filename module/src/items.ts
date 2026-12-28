@@ -1,7 +1,8 @@
 import { ABILITIES, type CommandArgs, type CommandData, type RollData } from '@dungeon/shared';
-import { type Found, findCreature, kindOf, named, placeOf } from './creatures';
+import { type Found, activeScene, findCreature, kindOf, named, placeOf, squares } from './creatures';
 import { Rejection } from './rejection';
 import { rollData, rollUnseen } from './rolls';
+import { drawn } from './scenes';
 
 /** Checked against `dnd5e` 5.2.5. What the others do, such as summoning, needs somebody at the screen. */
 const USABLE = new Set(['attack', 'save', 'heal', 'damage', 'utility', 'check']);
@@ -56,6 +57,23 @@ function reachOf(item: FoundryItem, activity: DnD5eActivity, mode: string | unde
   return { normal: activity.range?.units === 'ft' ? activity.range.value : null, long: null };
 }
 
+/** Just inside the corners, so that a wall along an edge of the square does not count. */
+const INSET = 0.1;
+/** Whether walls hide all of the target. One corner in sight is enough to aim at it. */
+function hidden(from: FoundryToken, to: FoundryToken): boolean {
+  const map = squares(from.parent);
+  const { size } = from.parent.grid;
+  const spot = (token: FoundryToken, across: number, down: number) => {
+    const { x, y } = map.point(placeOf(token));
+    return { x: x + across * token.width * size, y: y + down * token.height * size };
+  };
+  const eye = spot(from, 0.5, 0.5);
+  const near = INSET;
+  const far = 1 - INSET;
+  return [[0.5, 0.5], [near, near], [far, near], [near, far], [far, far]].every(([across = 0, down = 0]) =>
+    CONFIG.Canvas.polygonBackends.sight.testCollision(eye, spot(to, across, down), { type: 'sight', mode: 'any' }));
+}
+
 const withDisadvantage = (advantage: Advantage): Advantage => (advantage === 'advantage' ? 'normal' : 'disadvantage');
 
 /** The ammunition or the thrown weapon that each attack uses up. */
@@ -78,6 +96,16 @@ export async function useItem({ creatureId, item: wantedItem, activity: wantedAc
 
   const modes = (item.system.attackModes ?? []).map(({ value }) => value);
   if (wantedMode !== undefined && isAttack && !modes.includes(wantedMode)) throw new Rejection(`${item.name} cannot be used that way. It can: ${list(modes.filter((mode) => mode !== undefined))}`);
+  // What spreads from a point can reach around a wall.
+  if (isAttack || !activity.target?.template?.type) {
+    for (const target of found) {
+      if (!user.token || !target.token || user.token === target.token || user.token.parent.id !== target.token.parent.id) continue;
+      // Walls are known only for the scene that this client has drawn.
+      if (user.token.parent.id !== activeScene()?.id) continue;
+      await drawn(user.token.parent);
+      if (hidden(user.token, target.token)) throw new Rejection(`${user.name} cannot see ${target.name}: a wall is in the way. Move first, or choose another target`);
+    }
+  }
   const distances = found.map((target) => feetBetween(user.token, target.token));
   const farthest = Math.max(0, ...distances.map((feet) => feet ?? 0));
   let mode = isAttack ? (wantedMode ?? (modes[0] as Mode | undefined)) : undefined;

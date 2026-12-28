@@ -31,6 +31,7 @@ async function execute(foundry: Foundry, command: Command): Promise<unknown> {
     case 'heal':
     case 'set_condition':
     case 'set_exhaustion':
+    case 'rest':
     case 'give_reward':
       return foundry.changeCharacter(command);
     case 'read_characters':

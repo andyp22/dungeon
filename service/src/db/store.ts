@@ -598,7 +598,7 @@ export function gameStore(db: Database, { worldId, userId }: ModuleClient) {
     },
 
     /** Where a posted request stands. The clock of the database only says how long ago, and not what came first. `because` is why a roll on the sheet did not count. */
-    async rollStatus(requestId: string): Promise<{ result: RollData[] | null; closed: boolean; waitedMs: number; typedMs: number | null; because: RollLacks | null }> {
+    async rollStatus(requestId: string): Promise<{ result: RollData[] | null; closed: boolean; waitedMs: number; typedMs: number | null; because: RollLacks | null; misses: number }> {
       const since = (time: SQL) => sql<string | null>`extract(epoch from clock_timestamp() - ${time}) * 1000`;
       const [request] = await db
         .select({ actorId: rollRequests.actorId, result: rollRequests.result, closedAt: rollRequests.closedAt, asked: rollRequests.asked, refused: rollRequests.refused, postedAt: rollRequests.postedAt, postedAfter: rollRequests.postedAfter, waited: since(sql`${rollRequests.postedAt}`) })
@@ -621,6 +621,11 @@ export function gameStore(db: Database, { worldId, userId }: ModuleClient) {
               .from(playerActions)
               .where(mine(playerActions, significant, eq(playerActions.creatureId, request.actorId), inArray(playerActions.authorId, asked), afterCard(requestId)))
           : [];
+      /** How many rolls on the sheet were held back from this card. */
+      const [missed] = await db
+        .select({ count: sql<string>`count(*)` })
+        .from(playerActions)
+        .where(mine(playerActions, eq(playerActions.forCard, requestId), sql`${playerActions.action} ->> 'kind' = 'roll'`));
       const instead = [typed?.ms, rolled?.ms].flatMap((ms) => (ms == null ? [] : [Number(ms)]));
       return {
         result: request.result,
@@ -628,6 +633,7 @@ export function gameStore(db: Database, { worldId, userId }: ModuleClient) {
         waitedMs: Number(request.waited ?? 0),
         typedMs: instead.length ? Math.max(...instead) : null,
         because: request.refused,
+        misses: Number(missed?.count ?? 0),
       };
     },
 

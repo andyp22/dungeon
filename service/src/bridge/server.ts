@@ -173,7 +173,7 @@ export async function startBridge({ host, port, token, onChat, onRoll, onAction,
         case 'fight':
           return onFight(message.fight, client);
         case 'settings':
-          return onSettings({ quietSeconds: message.quietSeconds }, client);
+          return onSettings({ quietSeconds: message.quietSeconds, ...(message.companions && { companions: message.companions }) }, client);
         default:
           log(`Ignored an unexpected ${message.type} from the module`);
       }

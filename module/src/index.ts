@@ -26,6 +26,9 @@ Hooks.once('ready', async () => {
   // Only the keeper's browser has the token. Every other client leaves the service alone.
   if (!game.user.isGM || !url || !token) return;
 
+  // Foundry starts a world paused, and only a Game Master can lift that. The players have none.
+  if (game.paused) game.togglePause(false, { broadcast: true });
+
   try {
     let changed = () => {};
     const foundry = currentFoundry(() => changed());

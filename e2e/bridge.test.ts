@@ -241,6 +241,8 @@ describe('signing in', () => {
     startKeeper();
     await healthy();
     player = await visit(PLAYER);
+    // Foundry starts a world paused, and the DM lifts that, as the player cannot.
+    await vi.waitFor(async () => expect(await player.evaluate(() => (game as unknown as { paused: boolean }).paused)).toBe(false), { timeout: 20_000 });
   });
 
   it('refuses while the user is signed in elsewhere', async () => {
@@ -667,6 +669,8 @@ describe('a fight', () => {
     });
     const { creatures } = await state();
     expect(creatures.map(({ name, kind }) => [name, kind])).toEqual([['Test Dwarf', 'player'], ['Test Mira', 'companion']]);
+    // The player can read the sheet of the companion.
+    await vi.waitFor(async () => expect(await player.evaluate(() => (game as unknown as { actors: { getName: (name: string) => { visible: boolean } | undefined } }).actors.getName('Test Mira')?.visible)).toBe(true));
     const found = await bridge.execute({ id: 'find-goblin', name: 'search_compendium', args: { query: 'goblin', compendium: 'dnd5e.monsters', page: 1 } }, connected);
     if (!found.ok) throw new Error(found.error.message);
     goblin = (found.data as CommandData<'search_compendium'>).hits.find(({ name }) => name === 'Goblin')?.entry ?? '';
@@ -849,6 +853,43 @@ describe('a fight', () => {
     });
     expect(sheet.items).toBeGreaterThan(0);
     expect(sheet.biography).toEqual({ value: '', public: '' });
+  });
+
+  it('rests a companion, and lets nobody shoot through a wall', async () => {
+    if (!bridge || !connected) throw new Error('no bridge');
+    const run = (name: string, args: object) => bridge?.execute({ id: `e2e-${randomBytes(8).toString('hex')}`, name, args } as never, connected as never);
+    const idOf = async (name: string) => (await state()).creatures.find((creature) => creature.name === name)?.id ?? '';
+
+    const pip = await idOf('Test Pip');
+    expect(await run('apply_damage', { actorId: pip, parts: [{ amount: 3, type: 'fire' }], magical: false })).toMatchObject({ ok: true });
+    expect(await run('rest', { actorId: pip, length: 'long' })).toMatchObject({ ok: true, data: { name: 'Test Pip' } });
+    const rested = (await state()).creatures.find(({ name }) => name === 'Test Pip')?.hp;
+    expect(rested?.value).toBe(rested?.max);
+
+    const shot = { creatureId: await idOf('Goblin 2'), item: 'Shortbow', targets: [await idOf('Test Dwarf')], advantage: 'normal', roll: true };
+    /** Walls close around the player's token, or none of them. */
+    const fence = (up: boolean) =>
+      asGamemaster((page) =>
+        page.evaluate(async (put) => {
+          const { game: world } = globalThis as unknown as {
+            game: { scenes: { getName: (name: string) => {
+              tokens: { getName: (name: string) => { x: number; y: number } };
+              walls: Iterable<{ id: string; door: number }>;
+              createEmbeddedDocuments: (type: string, data: object[]) => Promise<unknown>;
+              deleteEmbeddedDocuments: (type: string, ids: string[]) => Promise<unknown>;
+            } } };
+          };
+          const cave = world.scenes.getName('Test Cave');
+          if (!put) return cave.deleteEmbeddedDocuments('Wall', [...cave.walls].filter(({ door }) => door === 0).map(({ id }) => id));
+          const { x, y } = cave.tokens.getName('Test Dwarf');
+          const [left, top, right, bottom] = [x - 10, y - 10, x + 110, y + 110];
+          return cave.createEmbeddedDocuments('Wall', [[left, top, right, top], [right, top, right, bottom], [right, bottom, left, bottom], [left, bottom, left, top]].map((c) => ({ c })));
+        }, up),
+      );
+    await fence(true);
+    await vi.waitFor(async () => expect(await run('use_item', shot)).toMatchObject({ ok: false, error: { code: 'rejected', message: expect.stringMatching(/cannot see Test Dwarf/) as string } }), { timeout: 20_000, interval: 500 });
+    await fence(false);
+    await vi.waitFor(async () => expect((await run('use_item', shot))?.ok).toBe(true), { timeout: 20_000, interval: 500 });
   });
 });
 

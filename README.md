@@ -78,7 +78,7 @@ Every compendium starts ticked, and so does one you add later. For the DM an unt
 
 Companions are members of the party that the DM plays, with a will of their own. There are two ways to get one:
 
-- **Your own character.** Make an actor (Player Character or NPC) with your own Game Master user, never as the DM. Then open Game Settings, Configure Settings, Claude Dungeon Master, Choose companions, tick it and Save. Leave your own character unticked. Untick a companion to take it out of the party, and tick it again to bring it back. While it is unticked the DM does not see it, unless its token is on the scene.
+- **Your own character.** Make an actor (Player Character or NPC) with your own Game Master user, never as the DM. Then open Game Settings, Configure Settings, Claude Dungeon Master, Choose companions, tick it and Save. Leave your own character unticked. Ticking an actor lets every player read its sheet, and it stays readable if you untick it. Untick a companion to take it out of the party, and tick it again to bring it back. The DM is told who its companions are and stops playing one you have let go, from its next reply. It still sees the token if one is on the scene.
 - **Ask the DM in chat**, for example "I would like a dwarf healer to join us". It makes one from the compendiums you have ticked. It then appears in the Actors tab with a sheet that everyone can read, and in the same settings screen. The sheet has the rules but not the biography, the personality or anything else the compendium has for the Game Master. An unidentified item stays unidentified.
 
 What companions want and hide is kept in the database, not on their sheets.
@@ -100,6 +100,8 @@ The DM shows scenes that are already in the world, or from compendiums you have 
 3. Run `npm start` and leave it running.
 4. Join the world as your Player user and type in chat.
 
+Foundry starts a world paused. When the DM comes in it lifts the pause, so you need no Game Master to move your token. It does the same when the service is restarted, also if you had paused the game yourself.
+
 The service signs in as the DM in a hidden browser and says what is wrong if it cannot: Foundry closed, no world launched, wrong password, module not enabled. It keeps trying, at least once a minute, so the order in which you start Foundry and the service does not matter. Without the database it stops and says so.
 
 ### Talk to the DM
@@ -109,7 +111,7 @@ The service signs in as the DM in a hidden browser and says what is wrong if it 
 | An ordinary message | The DM answers in chat, for everyone. |
 | `/w [Dungeon Master] text` | A private note. The DM whispers back to you alone, even if you whispered to others as well. Use the DM user's name if yours is different. |
 | `recap` or `!recap`, and nothing else | The DM tells what has happened so far. In a whisper it includes what only you know. Foundry does not accept `/recap`. |
-| A dice roll or an item card | No answer at once. In a fight the DM takes up what you do with your sheet, see [Fight](#fight). At other times it hears of it with your next message. Dice you only type, such as `/roll 1d20`, are not passed on. |
+| A dice roll or an item card | No answer at once. In a fight the DM takes up what you do with your sheet, see [Fight](#fight). At other times it hears of it with your next message, and the same goes for hit points you change. Dice you only type, such as `/roll 1d20`, are not passed on. |
 
 - What you type while the DM is thinking is answered together in its next reply.
 - After a reply, the DM may take a moment to sum up older turns. What you type then waits a little longer.
@@ -123,7 +125,7 @@ The DM posts a card with the check, the reason and a **Roll** button. Only the o
 
 - The DM waits up to 10 minutes. After that it goes on without a roll.
 - You can also make the same roll on your sheet, after the card was posted: the same check, skill, tool, saving throw or death save, or the same attack or damage of the same item. It counts as the answer, and the card closes.
-- A roll on the sheet does not count if the card asks for something that cannot be seen in it. You are then told why after about a minute, and the card stays open:
+- A roll on the sheet does not count if the card asks for something that cannot be seen in it. You are then told why at once, each time, and the card stays open. A card for a weapon says how it is to be used, such as Two-Handed: choose that as the attack mode in the window that opens when you roll on the sheet. The reasons are:
   - advantage or disadvantage that your roll did not have. If your sheet cancels it out, for example through exhaustion, use the card too;
   - bonus dice you left out, or any fixed bonus such as +2;
   - another ability than your sheet uses, another way to use the weapon (if it can be seen), critical damage or not, or the damage of a higher spell slot.
@@ -140,6 +142,8 @@ The DM rolls for its monsters in secret unless it chooses to show the dice. It c
 
 The DM cannot take coins or items away, so it asks you to.
 
+When the party rests, the DM rests the companions. Rest your own character with the buttons on your sheet. On a short rest a companion spends hit dice by itself.
+
 ### Fight
 
 The DM starts the fight, puts the enemies on the map and asks you to roll initiative on a card. It rolls for everyone else. Then the turns go around:
@@ -152,12 +156,13 @@ The DM starts the fight, puts the enemies on the map and asks you to roll initia
   - *An attack you type and also make on your sheet, in one round:* the service stops the second one.
   - *A sheet attack whose damage you roll on a card and on your sheet:* the one that the DM applies first counts, and the service stops the other, also if it comes in the next round.
   - The service cannot always tell a repeat from a real second attack. It then asks the DM, who can still apply it as a further one. If you have a second attack, say so. If the DM judges wrongly, a hit is missing or counts twice: tell it, and correct the hit points.
+- **Walls.** When the DM attacks or casts for anyone, a target behind a wall or a closed door cannot be chosen, unless part of it is in sight. Spells that cover an area are not checked. Darkness, fog and partial cover are left to the DM's judgement. What you roll on your own sheet is not checked.
 - **Damage to monsters** is applied by the DM. Do not apply it yourself, unless the DM has missed it.
 - **Your hit points** are changed by the DM too. If you change them yourself, it is told.
 - **At 0 hit points** monsters die. You and the companions fall unconscious and make death saving throws, you on a card.
 - If you can react in the turn of another, the DM can stop and ask. The fight waits until you answer.
 
-After the fight the DM gives you experience and loot, and then removes the monsters it brought in that took part, from the scene and from the Actors tab. It keeps those that still matter, such as a prisoner or an enemy who got away. It never removes your own actors, companions, or tokens you placed or copied. Monsters from before this version are not marked as the DM's, so delete those with your Game Master user. If the fight ever stands still, type something, and the DM goes on. It also stops by itself after 40 replies in a row without a word from you.
+After the fight the DM gives you experience and loot, and then removes the monsters it brought in that took part, from the scene and from the Actors tab. One it brought in that died without a fight is removed the same way. It keeps those that still matter, such as a prisoner or an enemy who got away. It never removes your own actors, companions, or tokens you placed or copied. Monsters from before this version are not marked as the DM's, so delete those with your Game Master user. If the fight ever stands still, type something, and the DM goes on. It also stops by itself after 40 replies in a row without a word from you.
 
 ### Stop
 

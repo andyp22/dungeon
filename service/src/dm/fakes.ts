@@ -23,7 +23,7 @@ export function memory() {
   const rolls = new Map<string, RollData[]>();
   let actions: DoneAction[] = [];
   let seq = 0;
-  const status = { result: null as RollData[] | null, closed: false, waitedMs: 0, typedMs: null as number | null, because: null as RollLacks | null };
+  const status = { result: null as RollData[] | null, closed: false, waitedMs: 0, typedMs: null as number | null, because: null as RollLacks | null, misses: 0 };
   const store = {
     rows,
     notes,

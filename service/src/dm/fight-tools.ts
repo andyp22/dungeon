@@ -295,6 +295,17 @@ export const FIGHT_TOOLS: readonly ToolDefinition[] = [
     },
   }),
   act({
+    name: 'rest_companion',
+    description: 'Has a companion take a short or long rest, which gives back what the rules give back. Use it when the party rests. The player of a character rests it on their own sheet.',
+    schema: z.strictObject({ character, length: z.enum(['short', 'long']) }),
+    refs: { character: 'party' },
+    same: ({ length }) => ({ length }),
+    run: async ({ id, change }, { character: { id: actorId }, length }) => {
+      const rested = await change(id, 'rest', { actorId, length });
+      return { value: rested, events: [shared('rest', { who: rested.name, length })] };
+    },
+  }),
+  act({
     name: 'move_token',
     description:
       'Moves a creature on the map, along straight lines from square to square. Give the corners of the way; walls stop it. In a fight a creature has its speed once a turn, and twice with the Dash action: feet and speed in the answer show it. Move the character of a player only if the player says so.',
@@ -379,7 +390,7 @@ export const FIGHT_TOOLS: readonly ToolDefinition[] = [
   act({
     name: 'remove_monsters',
     description:
-      'Clears up after a fight: takes everyone you brought in who fought, dead or alive, off the map and out of Foundry, with their sheets. That cannot be undone, so first look at what they carried (read_creature) and give the loot and the experience with grant_reward. Name in keep whoever still matters, such as a prisoner or an enemy who got away. The party, and what the user made, always stays.',
+      'Clears up after a fight: takes everyone you brought in who fought, dead or alive, or who died without one, off the map and out of Foundry, with their sheets. That cannot be undone, so first look at what they carried (read_creature) and give the loot and the experience with grant_reward. Name in keep whoever still matters, such as a prisoner or an enemy who got away. The party, and what the user made, always stays.',
     schema: z.strictObject({ keep: z.array(z.string().trim().min(1).max(100)).max(LIMITS.creatures).default([]).describe('The names or ids of those who stay') }),
     same: once,
     prepare: async (ask) => {
@@ -405,7 +416,7 @@ export const FIGHT_TOOLS: readonly ToolDefinition[] = [
   act({
     name: 'use_item',
     description:
-      'Has anyone use a weapon, spell or feature of their sheet: takes the spell slot, uses and ammunition, checks the reach, rolls the attack against armour class or the saving throws of the targets, rolls the damage or healing and applies it. For a character of a player, the player rolls with cards; for everyone else it is rolled unseen. One call is one use: a second attack is a second call. For an area, name everyone in it. Conditions and other effects are not set: read the text and use set_condition. Call it once for all that an attack or spell does, and do not apply its damage again.',
+      'Has anyone use a weapon, spell or feature of their sheet: takes the spell slot, uses and ammunition, checks the reach and that no wall hides the target, rolls the attack against armour class or the saving throws of the targets, rolls the damage or healing and applies it. For a character of a player, the player rolls with cards; for everyone else it is rolled unseen. One call is one use: a second attack is a second call. For an area, name everyone in it. Conditions and other effects are not set: read the text and use set_condition. Call it once for all that an attack or spell does, and do not apply its damage again.',
     schema: z.strictObject({
       character,
       item: z.string().trim().min(1).max(200).describe('The name of the weapon, spell or feature, as on the sheet'),

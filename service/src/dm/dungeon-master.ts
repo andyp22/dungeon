@@ -20,6 +20,9 @@ export const GAVE_UP = 'The Dungeon Master cannot answer just now. Say something
 export const LOST = 'My last reply may not have reached you. If you cannot see it, ask me to repeat it.';
 export const NOTHING_YET = 'There is nothing to recap yet. Our story is still to begin.';
 
+/** The model is given text as JSON, and now and then writes its quotation marks as it reads them there. */
+const unescapeQuotes = (text: string) => text.replace(/\\+(["'])/g, '$1');
+
 /** A message that asks for a recap and says nothing else. */
 const RECAP = /^!?\s*recap\s*[.?!]*$/i;
 
@@ -65,6 +68,8 @@ export function createDungeonMaster({ storeFor, provider, model, execute, log, t
   const fights = new Map<string, Fight | null>();
   /** The quiet time of each game, as far as its module has said. */
   const quiet = new Map<string, number>();
+  /** Who the companions of each game are, as far as its module has said. */
+  const parties = new Map<string, string[]>();
   const timers = new Map<string, NodeJS.Timeout>();
   let receiving: Promise<unknown> = Promise.resolve();
 
@@ -115,7 +120,7 @@ export function createDungeonMaster({ storeFor, provider, model, execute, log, t
         },
       });
       try {
-        const reply = clip(storable(await untilAborted(run, signal)).trim(), LIMITS.content);
+        const reply = clip(unescapeQuotes(storable(await untilAborted(run, signal))).trim(), LIMITS.content);
         // The model may have ended without waiting for its last call.
         await idle();
         signal.throwIfAborted();
@@ -139,7 +144,7 @@ export function createDungeonMaster({ storeFor, provider, model, execute, log, t
   }
 
   /** Has the model play the turn once. */
-  const attempt = (store: GameStore, turn: Turn, command: RunCommand, fight: Fight | null) =>
+  const attempt = (store: GameStore, turn: Turn, command: RunCommand, fight: Fight | null, companions: string[] | undefined) =>
     write(store, turn, 'play', async ({ signal, hold, fail }) => {
       const [history, notes, npcs, summaries, steps, { elsewhere }] = await Promise.all([
         store.history(HISTORY_TURNS), store.notes(NOTES), store.npcs(NPCS), store.summaries(), store.steps(turn.id), store.actionsFor(turn.id),
@@ -151,7 +156,7 @@ export function createDungeonMaster({ storeFor, provider, model, execute, log, t
         return found.actions.length ? found.steps : [];
       });
       const executor = createToolExecutor({ turn, store, command, signal, timing, earlier: steps, hold, onFatal: fail });
-      const context = buildContext({ turn, fight, elsewhere, settled, twice, history, notes, npcs, summaries, steps });
+      const context = buildContext({ turn, fight, companions, elsewhere, settled, twice, history, notes, npcs, summaries, steps });
       return { system: SYSTEM_PROMPT, context, tools: TOOLS, callTool: executor.call, idle: executor.idle };
     });
 
@@ -166,7 +171,7 @@ export function createDungeonMaster({ storeFor, provider, model, execute, log, t
   }
 
   /** The reply to post, stored. */
-  async function compose(store: GameStore, turn: Turn, command: RunCommand, fightNow: () => Promise<Fight | null>): Promise<string> {
+  async function compose(store: GameStore, turn: Turn, command: RunCommand, fightNow: () => Promise<Fight | null>, companions: () => string[] | undefined): Promise<string> {
     const table: Table = { turn, store, command, signal: stop, timing };
     /** Finishes what an attempt left in the middle, so that the next one can be told of it. */
     const settle = () => insist(() => settleSteps(table));
@@ -177,7 +182,7 @@ export function createDungeonMaster({ storeFor, provider, model, execute, log, t
       attempts = await insist(() => store.startAttempt(turn.id));
       let reply: string;
       try {
-        reply = await (turn.kind === 'recap' ? recap(store, turn) : attempt(store, { ...turn, actions: await store.takeActions(turn.id) }, command, await fightNow()));
+        reply = await (turn.kind === 'recap' ? recap(store, turn) : attempt(store, { ...turn, actions: await store.takeActions(turn.id) }, command, await fightNow(), companions()));
       } catch (error) {
         if (stop.aborted) {
           // Best effort: it only counts towards giving up.
@@ -219,7 +224,7 @@ export function createDungeonMaster({ storeFor, provider, model, execute, log, t
     const command = commanderOf(game);
     /** The id must always go with the same text. */
     const post = (id: string, text: string) => command(id, 'post_chat', turn.privateTo === null ? { text } : { text, to: [turn.privateTo] });
-    const reply = turn.narration ?? (await compose(store, turn, command, () => readFight(game)));
+    const reply = turn.narration ?? (await compose(store, turn, command, () => readFight(game), () => parties.get(keyOf(game))));
     const result = await post(`turn-${turn.id}`, reply);
     if (!result.ok && result.code === 'failed') {
       // It may be there or not, and posting it again could show it twice.
@@ -350,8 +355,9 @@ export function createDungeonMaster({ storeFor, provider, model, execute, log, t
       wake(game);
     },
     /** Hears how long to wait for a player, and goes by it at once. */
-    receiveSettings: ({ quietSeconds }: WorldSettings, game: ModuleClient): void => {
+    receiveSettings: ({ quietSeconds, companions }: WorldSettings, game: ModuleClient): void => {
       quiet.set(keyOf(game), quietSeconds * 1000);
+      if (companions) parties.set(keyOf(game), companions);
       wake(game);
     },
     /** Takes charge of a roll: resolves once it is stored as the answer to its request, or ignored for good. */

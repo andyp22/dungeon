@@ -202,7 +202,12 @@ const actionSchema = z.strictObject({
 const fightMessageSchema = z.strictObject({ type: z.literal('fight'), fight: fightSchema.nullable() });
 
 /** What the Game Master has set for the world. Sent on every connection and after every change. */
-const settingsSchema = z.strictObject({ type: z.literal('settings'), quietSeconds: z.number().min(QUIET_SECONDS.min).max(QUIET_SECONDS.max) });
+/** What the DM goes by and could not otherwise know of: a setting of the world, and who its companions are. */
+const settingsSchema = z.strictObject({
+  type: z.literal('settings'),
+  quietSeconds: z.number().min(QUIET_SECONDS.min).max(QUIET_SECONDS.max),
+  companions: z.array(z.string().max(LIMITS.name)).max(LIMITS.creatures).optional(),
+});
 
 const moduleMessageSchema = z.discriminatedUnion('type', [
   settingsSchema,

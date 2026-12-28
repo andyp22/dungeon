@@ -87,6 +87,8 @@ export function makeActor(changes: Partial<Record<keyof FoundryActor, unknown>> 
     getInitiativeRoll: vi.fn(() => fakeRoll('1d20 + 2', 12)),
     rollSavingThrow: vi.fn(() => Promise.resolve([fakeRoll('1d20 + 2', 12)])),
     rollAbilityCheck: vi.fn(() => Promise.resolve([fakeRoll('1d20 + 2', 12)])),
+    longRest: vi.fn(() => Promise.resolve()),
+    shortRest: vi.fn(() => Promise.resolve()),
     rollSkill: vi.fn(() => Promise.resolve([fakeRoll('1d20 + 2', 12)])),
     rollDeathSave: vi.fn(() => Promise.resolve([fakeRoll('1d20', 12)])),
     createEmbeddedDocuments: vi.fn(() => Promise.resolve([])),
@@ -213,7 +215,7 @@ export function stubWorld({ actors = [], scenes = [] }: { actors?: FakeActor[]; 
     messages: [],
   });
   vi.stubGlobal('CONFIG', {
-    Canvas: { polygonBackends: { move: { testCollision: (from: FoundryPoint, to: FoundryPoint) => (canvas.scene as unknown as ReturnType<typeof makeScene>).blocks(from, to) } } },
+    Canvas: { polygonBackends: Object.fromEntries(['move', 'sight'].map((type) => [type, { testCollision: (from: FoundryPoint, to: FoundryPoint) => (canvas.scene as unknown as ReturnType<typeof makeScene>).blocks(from, to) }])) },
     sounds: { notification: 'n' },
     DND5E: { abilities: {}, skills: {}, tools: {} },
   });

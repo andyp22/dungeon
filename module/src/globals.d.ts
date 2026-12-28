@@ -112,6 +112,7 @@ interface FoundryActor {
   flags?: FoundryFlags;
   /** The token of an unlinked token's own actor. */
   token?: FoundryToken | null;
+  ownership?: { default?: number };
   _stats?: { compendiumSource?: string | null };
   /** Whether a user who is not a Game Master owns it. */
   hasPlayerOwner: boolean;
@@ -135,6 +136,9 @@ interface FoundryActor {
   getInitiativeRoll(options?: { advantage?: boolean; disadvantage?: boolean }): FoundryRoll | null;
   calculateDamage(parts: DamagePart[]): { amount: number; temp: number } | false;
   applyDamage(parts: DamagePart[]): Promise<unknown>;
+  /** `dnd5e`: recovers what a rest recovers. */
+  longRest(config: { dialog: false; chat: false; newDay: boolean }): Promise<unknown>;
+  shortRest(config: { dialog: false; chat: false; autoHD: boolean }): Promise<unknown>;
   rollSkill: RollMethod;
   rollAbilityCheck: RollMethod;
   rollSavingThrow: RollMethod;
@@ -203,6 +207,8 @@ interface DnD5eActivity {
   type: string;
   item: FoundryItem;
   canUse: boolean;
+  /** What it covers, if it spreads over an area. */
+  target?: { template?: { type?: string } };
   /** The lowest natural roll that is a critical hit. */
   criticalThreshold?: number;
   attack?: { type: { value: string } };
@@ -359,7 +365,7 @@ declare const Item: {
 
 declare const CONFIG: {
   /** Of the scene that this client draws. */
-  Canvas: { polygonBackends: { move: { testCollision(from: FoundryPoint, to: FoundryPoint, options: { type: 'move'; mode: 'any' }): boolean } } };
+  Canvas: { polygonBackends: Record<'move' | 'sight', { testCollision(from: FoundryPoint, to: FoundryPoint, options: { type: 'move' | 'sight'; mode: 'any' }): boolean }> };
   /** Making one changes nothing. */
   Dice: {
     D20Roll: new (formula: string, data: object, options: { advantage: boolean; disadvantage: boolean; criticalSuccess?: number }) => FoundryRoll;
@@ -374,6 +380,7 @@ declare const CONFIG: {
     abilities: Record<string, { label: string }>;
     skills: Record<string, { label: string }>;
     tools: Record<string, { ability?: string }>;
+    attackModes?: Record<string, { label: string }>;
   };
 };
 
@@ -419,6 +426,8 @@ declare const game: {
     get(namespace: string, key: string): unknown;
     set(namespace: string, key: string, value: object): Promise<unknown>;
   };
+  paused: boolean;
+  togglePause(pause: boolean, options: { broadcast: boolean }): boolean;
   /** A socket.io client. */
   socket: { connected: boolean; io: { on(event: 'reconnect', run: () => void): void } };
 };
