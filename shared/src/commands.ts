@@ -49,6 +49,10 @@ export const creatureRollSchema = z.discriminatedUnion('kind', [check, save, ski
 
 export const advantageSchema = z.enum(['normal', 'advantage', 'disadvantage']);
 
+/** What a card asks for and a roll on the sheet did not have, or had and should not. */
+export const rollLacksSchema = z.enum(['advantage', 'disadvantage', 'bonus', 'critical', 'not-critical', 'ability', 'mode', 'slot']);
+export type RollLacks = z.infer<typeof rollLacksSchema>;
+
 const label = z.string().min(1).max(LIMITS.label);
 const page = z.int().min(1).max(10_000);
 const title = z.string().max(LIMITS.name);
@@ -114,10 +118,11 @@ export const commands = {
   },
   /**
    * Reminds whoever was asked, as openly or privately as the card was. Not posted if they have
-   * rolled, if the card is closed or gone, or a second time.
+   * rolled, if the card is closed or gone, or a second time. `because` says why a roll on the sheet
+   * did not count, and is posted once even if they were reminded before.
    */
   remind_roll: {
-    args: z.strictObject({ requestId: requestIdSchema }),
+    args: z.strictObject({ requestId: requestIdSchema, because: rollLacksSchema.optional() }),
     data: z.strictObject({ posted: z.boolean() }),
   },
   /** Takes the button off the card, once the roll was made or is no longer waited for. */
@@ -211,7 +216,11 @@ export const commands = {
   read_scene: {
     args: z.strictObject({}),
     data: z.strictObject({
-      scene: z.strictObject({ id: foundryIdSchema, name: title, columns: z.number(), rows: z.number(), feetPerSquare: z.number() }).nullable(),
+      scene: z.strictObject({
+        id: foundryIdSchema, name: title, columns: z.number(), rows: z.number(), feetPerSquare: z.number(),
+        /** Those nobody has found, each at a square that touches it. For the DM alone. */
+        secretDoors: z.array(z.strictObject({ id: foundryIdSchema, at: placeSchema })).max(LIMITS.creatures),
+      }).nullable(),
       /** All scenes of the world. */
       scenes: z.array(z.strictObject({ id: foundryIdSchema, name: title })).max(LIMITS.creatures),
       creatures: z.array(creatureSchema).max(LIMITS.creatures),
@@ -228,6 +237,11 @@ export const commands = {
   activate_scene: {
     args: z.union([z.strictObject({ sceneId: foundryIdSchema }), z.strictObject({ entry: z.string().max(LIMITS.name) })]),
     data: z.strictObject({ id: foundryIdSchema, name: title }),
+  },
+  /** Makes a secret door an ordinary one, which players see and can open. One that is ordinary already stays so. */
+  reveal_door: {
+    args: z.strictObject({ sceneId: foundryIdSchema, doorId: foundryIdSchema }),
+    data: z.strictObject({ at: placeSchema, locked: z.boolean() }),
   },
   /**
    * Puts creatures on the scene that is shown, in the open: every player's client learns of a hidden
@@ -273,6 +287,14 @@ export const commands = {
   end_combat: {
     args: z.strictObject({ fightId: foundryIdSchema }),
     data: z.strictObject({ found: z.boolean() }),
+  },
+  /**
+   * Takes the monsters that the DM made and that have fought off the maps and out of the actors,
+   * except those to keep, by name or id. Refused while there is a fight.
+   */
+  remove_monsters: {
+    args: z.strictObject({ keep: z.array(z.string().min(1).max(LIMITS.name)).max(LIMITS.creatures) }),
+    data: z.strictObject({ removed: z.array(title).max(LIMITS.creatures), kept: z.array(title).max(LIMITS.creatures) }),
   },
   /**
    * Uses an item or a spell: takes the slot, uses and ammunition, and with `roll` makes its rolls,

@@ -1,4 +1,4 @@
-import type { Command, CommandResult, Creature, Fight, RollData } from '@dungeon/shared';
+import type { Command, CommandResult, Creature, Fight, Place, RollData, RollLacks } from '@dungeon/shared';
 import { vi } from 'vitest';
 import type { DoneAction, Exchange, GameChanges, GameEvent, Npc, OpenStep, SettledStep, Step } from '../db/store';
 
@@ -23,7 +23,7 @@ export function memory() {
   const rolls = new Map<string, RollData[]>();
   let actions: DoneAction[] = [];
   let seq = 0;
-  const status = { result: null as RollData[] | null, closed: false, waitedMs: 0, typedMs: null as number | null };
+  const status = { result: null as RollData[] | null, closed: false, waitedMs: 0, typedMs: null as number | null, because: null as RollLacks | null };
   const store = {
     rows,
     notes,
@@ -80,6 +80,9 @@ export function memory() {
     addRollRequest: vi.fn(() => Promise.resolve()),
     rollPosted: vi.fn(() => Promise.resolve()),
     rollStatus: vi.fn((id: string) => Promise.resolve({ ...status, result: rolls.get(id) ?? status.result })),
+    /** What players used up on the sheet for one request. */
+    spent: new Map<string, { item: string; spellLevel: number | null }[]>(),
+    spentFor: vi.fn((id: string) => Promise.resolve(store.spent.get(id) ?? [])),
     closeRoll: vi.fn((id: string) => {
       status.closed = true;
       return Promise.resolve(rolls.get(id) ?? status.result);
@@ -92,7 +95,7 @@ export function memory() {
 export function module() {
   const applied = new Map<string, unknown>();
   const creatures: Creature[] = [TORDEK, MIALEE, MIRA, ...GOBLINS];
-  const state = { fight: null as Fight | null, scene: { id: SCENE, name: 'Cave', columns: 20, rows: 15, feetPerSquare: 5 } };
+  const state = { fight: null as Fight | null, scene: { id: SCENE, name: 'Cave', columns: 20, rows: 15, feetPerSquare: 5, secretDoors: [] as { id: string; at: Place }[] } };
   const answers: Record<string, (args: never) => unknown> = {
     read_characters: () => ({ characters: [], leftOut: 0 }),
     read_scene: () => ({ scene: state.scene, scenes: [{ id: SCENE, name: 'Cave' }], creatures, leftOut: 0, fight: state.fight }),

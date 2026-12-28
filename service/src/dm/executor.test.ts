@@ -32,7 +32,7 @@ const json = ({ content }: { content: string }) => JSON.parse(content) as Record
 it('offers the tools of this phase', () => {
   expect(TOOLS.map(({ name }) => name).sort()).toEqual([
     'activate_scene', 'add_gm_note', 'apply_damage', 'create_companion', 'end_combat', 'grant_reward', 'heal', 'list_compendiums', 'move_token', 'next_turn',
-    'pause_fight', 'read_characters', 'read_compendium', 'read_creature', 'read_scene', 'request_roll', 'roll_npc', 'search_compendium', 'set_condition',
+    'pause_fight', 'read_characters', 'read_compendium', 'read_creature', 'read_scene', 'remove_monsters', 'request_roll', 'reveal_secret_door', 'roll_npc', 'search_compendium', 'set_condition',
     'spawn_tokens', 'start_combat', 'update_npc', 'use_item',
   ]);
 });
@@ -481,6 +481,27 @@ describe('asking a player to roll', () => {
     expect(store.closeRoll).not.toHaveBeenCalled();
     store.status.result = [D20];
     expect(json(await asking)).toMatchObject({ rolled: true });
+  });
+
+  it('says why a roll on the sheet did not count, even if they were reminded before', async () => {
+    Object.assign(store.status, { waitedMs: 70_000, typedMs: 61_000 });
+    const asking = executor().call(...ASK);
+    const wait = () => new Promise((resolve) => setTimeout(resolve, 30));
+    await wait();
+    store.status.because = 'advantage';
+    await wait();
+    expect(foundry.sent('remind_roll')).toEqual([
+      { id: 'turn-t-1-reminder', name: 'remind_roll', args: { requestId: 'turn-t-1' } },
+      { id: 'turn-t-1-reminder-advantage', name: 'remind_roll', args: { requestId: 'turn-t-1', because: 'advantage' } },
+    ]);
+    store.status.result = [D20];
+    await asking;
+  });
+
+  it('says in the end why a roll on the sheet did not count', async () => {
+    Object.assign(store.status, { waitedMs: 700_000, typedMs: 1, because: 'advantage' });
+    const outcome = json(await executor().call(...ASK));
+    expect(outcome).toMatchObject({ rolled: false, why: expect.stringMatching(/sheet.*did not count.*advantage/) as string });
   });
 
   it('reminds nobody who has rolled, or who has not written anything', async () => {

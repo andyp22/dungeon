@@ -501,6 +501,85 @@ describe('a roll that a player is asked for', () => {
     expect(second.requests[1]?.context.split('## To answer now')[1]).toMatch(/Which button\?[\s\S]*Hello\?/);
   });
 
+  describe('and rolls with the sheet instead', () => {
+    const PERCEPTION = { skill: 'prc', ability: 'wis' };
+    const onSheet = (changes: Partial<Extract<ActionEvent['action'], { kind: 'roll' }>> = {}): ActionEvent => ({
+      type: 'action', messageId: `s${String(++count).padStart(15, '0')}`, author: { userId: ANN, name: 'Ann', isGm: false }, creature: { id: ACTOR, name: 'Tordek' }, private: false,
+      action: { kind: 'roll', roll: 'skill', item: null, rolls: [D20(12)], targets: [], sheet: PERCEPTION, cards: [table.applied.findLast((command) => command.name === 'post_roll_request')?.args.requestId ?? 'none'], ...changes },
+    });
+    const actions = () => connection.db.execute(sql`select action from player_actions`);
+
+    it('is answered by it, once, and the card is closed', async () => {
+      const { dm, requests } = start([[ASK, { text: 'You hear steps.' }]], { timing: { settleMs: 50 } });
+      await dm.receive(chat('I listen'), GAME);
+      await carded();
+      const event = onSheet();
+      await vi.waitFor(() => dm.receiveAction(event, GAME), WAIT);
+      await posted(1);
+      // Its receipt was lost, and the card is closed by now.
+      await dm.receiveAction({ ...event, action: { ...event.action, cards: [] } as ActionEvent['action'] }, GAME);
+      await quiet();
+      expect(requests).toHaveLength(1);
+      expect(await actions()).toHaveLength(0);
+      expect((await gameStore(connection.db, GAME).history(5))[0]?.events).toMatchObject([{ kind: 'roll', data: { total: 15, natural: 12 }, secret: { dc: 15, success: true } }]);
+      expect(table.applied.find((command) => command.name === 'close_roll_request')?.args).toMatchObject({ outcome: 'rolled' });
+    });
+
+    it('is not answered without the advantage it asks for, and the player is told why', async () => {
+      const { dm } = start([[{ ...ASK, input: { ...ASK.input as object, advantage: 'advantage' } }, { text: 'You hear steps.' }]], { timing: { remindMs: 100 } });
+      await dm.receive(chat('I listen'), GAME);
+      await carded();
+      await vi.waitFor(() => dm.receiveAction(onSheet(), GAME), WAIT);
+      await vi.waitFor(() => expect(table.applied.filter((command) => command.name === 'remind_roll').map(({ args }) => args)).toEqual([expect.objectContaining({ because: 'advantage' })]), WAIT);
+      expect(table.posts).toEqual([]);
+      expect(Object.keys((await actions())[0]?.action as object).sort()).toEqual(['cards', 'item', 'kind', 'roll', 'rolls', 'targets']);
+      await dm.receiveRoll(rolled(12), GAME);
+      await posted(1);
+    });
+
+    it.each([
+      ['a forged one', { rolls: [{ ...D20(12), total: 40 }] }],
+      ['another skill', { sheet: { skill: 'ste', ability: 'dex' } }],
+      ['one that names no card', { cards: [] }],
+    ])('is not answered by %s', async (_case, changes) => {
+      const { dm } = start([[ASK, { text: 'You hear steps.' }]]);
+      await dm.receive(chat('I listen'), GAME);
+      await carded();
+      await vi.waitFor(() => dm.receiveAction(onSheet(changes), GAME), WAIT);
+      await quiet();
+      expect(table.posts).toEqual([]);
+      expect(await actions()).toHaveLength(1);
+      await dm.receiveRoll(rolled(12), GAME);
+      await posted(1);
+    });
+  });
+
+  it('is taken in the order it came in, after what was told before it', async () => {
+    const order: string[] = [];
+    const storeFor = (game: ModuleClient) => {
+      const store = gameStore(connection.db, game);
+      return {
+        ...store,
+        addAction: async (...args: Parameters<GameStore['addAction']>) => {
+          await new Promise((resolve) => setTimeout(resolve, 100));
+          await store.addAction(...args);
+          order.push('action');
+        },
+        answerRoll: async (...args: Parameters<GameStore['answerRoll']>) => {
+          order.push('roll');
+          return store.answerRoll(...args);
+        },
+      };
+    };
+    const { dm } = start([], { storeFor });
+    const by = { author: { userId: ANN, name: 'Ann', isGm: false } };
+    await Promise.all([
+      dm.receiveAction({ type: 'action', messageId: 'o000000000000001', ...by, creature: { id: ACTOR, name: 'Tordek' }, private: false, action: { kind: 'use', item: 'Bow', activity: null, spellLevel: null, targets: [] } }, GAME),
+      dm.receiveRoll({ type: 'roll-result', messageId: 'o000000000000002', requestId: 'none', ...by, actor: { id: ACTOR, ownedByAuthor: true }, rolls: [D20(3)] }, GAME),
+    ]);
+    expect(order).toEqual(['action', 'roll']);
+  });
+
   it('is given up in the end', async () => {
     const { dm } = start([[ASK, { text: 'Silence.' }]], { timing: { rollMs: 50 } });
     await dm.receive(chat('I listen'), GAME);
@@ -679,6 +758,63 @@ describe('a fight', () => {
     await new Promise((resolve) => setTimeout(resolve, 400));
     expect(requests).toHaveLength(1);
     expect(requests[0]?.context.match(/Longsword/g)).toHaveLength(1);
+  });
+
+  it('waits as long as the world has it, and goes by a new time at once', async () => {
+    const { dm, requests } = start([[{ text: 'You hit.' }], [{ text: 'You miss.' }]], { timing: { settleMs: 0 } });
+    dm.receiveSettings({ quietSeconds: 300 }, { ...GAME, worldId: 'other-world' });
+    dm.receiveSettings({ quietSeconds: 200 }, GAME);
+    begin(dm, fightAt(0));
+    await dm.receiveAction(attack(), GAME);
+    await quiet();
+    expect(requests).toEqual([]);
+    dm.receiveSettings({ quietSeconds: 1 }, GAME);
+    await posted(1);
+    dm.receiveSettings({ quietSeconds: 200 }, GAME);
+    await dm.receiveAction(attack(), GAME);
+    await quiet();
+    expect(requests).toHaveLength(1);
+  });
+
+  it('makes a second attack, though the first card was answered from the sheet, and hears no more of a sheet roll that did not count', async () => {
+    const answers: string[] = [];
+    const weapon = { id: 'item000000000001', name: 'Longsword' };
+    const activity = { id: 'activity00000001', name: 'Attack', type: 'attack' };
+    const usual = table.execute.getMockImplementation();
+    table.execute.mockImplementation((command, game) => command.name === 'use_item'
+      ? Promise.resolve({ type: 'command-result', id: command.id, ok: true, data: {
+          name: 'Tordek', item: weapon, activity, others: [], scaling: 0, magical: false, healing: false, criticalAt: 20, save: null, damage: null, hasDamage: false,
+          targets: [{ id: 'actor00000000003', name: 'Goblin', kind: 'other', ac: 13, feet: 5, advantage: command.args.advantage, hitIsCritical: false, helpless: false, attack: null, damage: null }],
+        } } as CommandResult)
+      : usual?.(command, game) as Promise<CommandResult>);
+    const contexts: string[] = [];
+    const provider: DmProvider = { name: 'fake', run: async ({ callTool, context }) => {
+      contexts.push(context);
+      if (contexts.length === 1) for (const advantage of ['normal', 'advantage']) answers.push((await callTool('use_item', { character: 'Tordek', item: 'Longsword', targets: ['Goblin'], advantage })).content);
+      return 'Clang.';
+    } };
+    const { dm } = start(provider, { timing: { settleMs: 50 } });
+    begin(dm, fightAt(0));
+    const cards = () => table.applied.flatMap((command) => (command.name === 'post_roll_request' ? [command.args.requestId] : []));
+    const swing = async () => {
+      const card = cards().at(-1) ?? '';
+      await dm.receiveAction(action({ kind: 'use', item: 'Longsword', activity: 'attack', spellLevel: null, targets: [], cards: [card] }), GAME);
+      const roll = (action({ kind: 'roll', roll: 'attack', item: 'Longsword', rolls: [D20(12)], targets: [], sheet: { itemId: weapon.id, activityId: activity.id }, cards: [card] }));
+      // Sent again until the card is confirmed.
+      await vi.waitFor(() => dm.receiveAction(roll, GAME), WAIT);
+    };
+    await dm.receive(chat('I attack twice'), GAME);
+    await vi.waitFor(() => expect(cards()).toHaveLength(1), WAIT);
+    await swing();
+    await vi.waitFor(() => expect(cards()).toHaveLength(2), WAIT);
+    // This card gives advantage, which the sheet roll lacks. The player then uses the card.
+    await swing();
+    await dm.receiveRoll({ type: 'roll-result', messageId: 'r000000000000009', requestId: cards()[1] ?? '', author: { userId: ANN, name: 'Ann', isGm: false }, actor: { id: ACTOR, ownedByAuthor: true }, rolls: [D20(14)] }, GAME);
+    await posted(1);
+    expect(answers.map((answer) => JSON.parse(answer) as object)).toMatchObject([{ targets: [{ hit: true, total: 15 }] }, { targets: [{ hit: true, total: 17 }] }]);
+    expect(answers.join()).not.toContain('alreadyDone');
+    await quiet();
+    expect(contexts).toHaveLength(1);
   });
 
   it('hears in the next turn of an attack that was made while it answered', async () => {

@@ -29,6 +29,7 @@ const onChat = vi.fn<(event: unknown, client: unknown) => Promise<void>>();
 const onRoll = vi.fn<(event: unknown, client: unknown) => Promise<void>>();
 const onAction = vi.fn<(event: unknown, client: unknown) => Promise<void>>();
 const onFight = vi.fn();
+const onSettings = vi.fn();
 const onConnect = vi.fn();
 const log = vi.fn();
 let bridge: Bridge;
@@ -84,6 +85,7 @@ beforeEach(async () => {
     onRoll,
     onAction,
     onFight,
+    onSettings,
     onConnect,
     log,
     timing: { helloMs: 100, pingMs: 20, pongMs: 100, commandMs: 400, chatRetryMs: 10 },
@@ -356,11 +358,19 @@ it('tells how the fight stands, with no answer', async () => {
   expect(client.received).toHaveLength(1);
 });
 
+it('passes on the settings of the world, and nothing that is not valid', async () => {
+  const client = await module();
+  client.send({ type: 'settings', quietSeconds: 0 });
+  client.send({ type: 'settings', quietSeconds: 20 });
+  await vi.waitFor(() => expect(onSettings).toHaveBeenCalledExactlyOnceWith({ quietSeconds: 20 }, GAME));
+  expect(client.received).toHaveLength(1);
+});
+
 it('listens on the given host only', () => {
   expect(bridge.address).toBe('127.0.0.1');
 });
 
 it('fails to start when the port is taken', async () => {
-  const again = startBridge({ host: '127.0.0.1', port: bridge.port, token: TOKEN, onChat, onRoll, onAction, onFight, onConnect, log });
+  const again = startBridge({ host: '127.0.0.1', port: bridge.port, token: TOKEN, onChat, onRoll, onAction, onFight, onSettings, onConnect, log });
   await expect(again).rejects.toThrow(/EADDRINUSE/);
 });

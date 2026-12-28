@@ -406,6 +406,23 @@ describe('the fight', () => {
     expect(args('end_combat')).toEqual([{ fightId: 'fight00000000001' }]);
   });
 
+  it('is cleared up once, after the loot was given and with those who matter left', async () => {
+    foundry.state.fight = fight(GOBLIN);
+    const clear = ['remove_monsters', { keep: ['Goblin 2'] }] as const;
+    expect((await executor().call(...clear)).content).toMatch(/end_combat/);
+    foundry.answers.end_combat = () => ({ found: true });
+    const ended = json(await executor().call('end_combat', { outcome: 'The goblins gave up' }));
+    // The sheets with the loot are gone after it.
+    expect(ended.note).toMatch(/grant_reward[\s\S]*remove_monsters/);
+    foundry.state.fight = null;
+    foundry.answers.remove_monsters = () => ({ removed: ['Goblin 1'], kept: ['Goblin 2'] });
+    expect(json(await executor().call(...clear))).toEqual({ removed: ['Goblin 1'], kept: ['Goblin 2'] });
+    expect(args('remove_monsters')).toEqual([{ keep: ['Goblin 2'] }]);
+    expect(json(await executor().call('remove_monsters', {}))).toMatchObject({ alreadyDone: true });
+    expect(foundry.sent('remove_monsters')).toHaveLength(1);
+    expect(store.events.at(-1)).toEqual({ kind: 'removed', data: { who: ['Goblin 1'] }, hidden: true });
+  });
+
   it('can wait for a player', async () => {
     await executor().call('pause_fight', { reason: 'Does Tordek react?' });
     expect(store.paused).toBe(true);
@@ -418,6 +435,23 @@ describe('the scene', () => {
     await executor().call('activate_scene', { scene: 'cave' });
     expect(args('activate_scene')).toEqual([{ sceneId: SCENE }]);
     expect((await executor().call('activate_scene', { scene: 'Attic' })).content).toMatch(/Cave/);
+  });
+
+  it('has a secret door that is found opened to the players, once, and only there', async () => {
+    const [door, other] = [{ id: 'wall000000000001', at: { col: 4, row: 0 } }, { id: 'wall000000000002', at: { col: 7, row: 5 } }];
+    foundry.state.scene = { ...foundry.state.scene, secretDoors: [door, other] };
+    foundry.answers.reveal_door = () => ({ at: door.at, locked: true });
+    const find = ['reveal_secret_door', { door: door.id }] as const;
+    const outcome = await executor().call(...find);
+    expect(foundry.sent('reveal_door')).toEqual([{ id: 'turn-t-1', name: 'reveal_door', args: { sceneId: SCENE, doorId: door.id } }]);
+    expect(json(outcome)).toMatchObject({ at: door.at, locked: true, note: expect.stringMatching(/locked/i) });
+    // Players are told of the events in a recap: nothing of the other door.
+    expect(store.events).toEqual([{ kind: 'door_found', data: {}, hidden: false }]);
+    foundry.state.scene = { ...foundry.state.scene, secretDoors: [other] };
+    expect(json(await executor().call(...find))).toMatchObject({ alreadyDone: true });
+    store.rows.length = 0;
+    expect((await executor().call(...find)).content).toMatch(/no secret door/i);
+    expect(foundry.sent('reveal_door')).toHaveLength(1);
   });
 
   it('gets creatures once, however a later attempt splits them', async () => {
@@ -455,4 +489,17 @@ describe('the scene', () => {
     expect(json(await executor().call('create_companion', { entry: 'Compendium.a.b.Actor.d', name: 'Myra' }))).toMatchObject({ alreadyDone: true });
     expect(foundry.sent('create_companion')).toHaveLength(1);
   });
+});
+
+it('tells the DM what a player used up on the sheet as well, to roll for a card', async () => {
+  const fire = { roll: { formula: '1d20 + 5', total: 17, dice: [{ faces: 20, results: [{ result: 12, active: true }] }] } };
+  store.rolls.set('turn-t-1-attack-0', [fire.roll]).set('turn-t-1-damage-0', [roll(5, 'fire')]);
+  store.spent.set('turn-t-1-attack-0', [{ item: 'Chromatic Orb', spellLevel: 1 }]);
+  foundry.answers.use_item = () => used({ name: 'Tordek', item: { id: 'item000000000002', name: 'Chromatic Orb' }, targets: [target(GOBLIN)] });
+  const outcome = json(await executor().call('use_item', { character: 'Tordek', item: 'Chromatic Orb', targets: ['Goblin 1'] }));
+  expect(outcome).toMatchObject({ targets: [{ hit: true }], alsoSpentOnSheet: { what: [{ item: 'Chromatic Orb', spellLevel: 1 }], note: expect.stringMatching(/twice/) as string } });
+  expect(store.events.find(({ kind }) => kind === 'use')?.secret).toMatchObject({ alsoSpentOnSheet: [{ item: 'Chromatic Orb', spellLevel: 1 }] });
+
+  store.spent.clear();
+  expect(json(await executor().call('use_item', { character: 'Tordek', item: 'Chromatic Orb', targets: ['Goblin 1'], further_to: 1 }))).not.toHaveProperty('alsoSpentOnSheet');
 });

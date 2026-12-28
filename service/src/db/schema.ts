@@ -3,7 +3,7 @@
  * belongs to a turn has a foreign key on all three, so the database refuses one of another game.
  * After a change, run `npm run db:generate` and commit the migration.
  */
-import type { PlayerAction, RollData } from '@dungeon/shared';
+import type { PlayerAction, RollData, RollLacks } from '@dungeon/shared';
 import { sql } from 'drizzle-orm';
 import type { AskedRoll } from '../dm/rolls';
 import { bigint, boolean, foreignKey, index, integer, jsonb, pgTable, text, timestamp, unique, uniqueIndex, uuid } from 'drizzle-orm/pg-core';
@@ -91,6 +91,8 @@ export const playerActions = pgTable('player_actions', {
   fight: text('fight'),
   /** Null while no turn has been told of it. */
   turnId: uuid('turn_id'),
+  /** The roll request that it answered, or failed to. Then it is nothing the player did on their own, and no turn is told of it as such. */
+  forCard: text('for_card'),
   createdAt: createdAt(),
 }, (t) => [
   unique('player_actions_once').on(t.worldId, t.userId, t.actionId),
@@ -135,8 +137,14 @@ export const rollRequests = pgTable('roll_requests', {
   /** The users who may answer. Null until Foundry has said so. */
   asked: jsonb('asked').$type<string[]>(),
   postedAt: timestamp('posted_at', { withTimezone: true }),
+  /** The last message there was then. What came later has a higher one, which the clock cannot promise. */
+  postedAfter: bigint('posted_after', { mode: 'number' }),
   /** The rolls that were accepted. Damage of several types is several rolls. */
   result: jsonb('result').$type<RollData[]>(),
+  /** The chat message of the roll on the sheet that was the answer. */
+  answeredBy: text('answered_by'),
+  /** What the last roll on the sheet that did not count was wrong in. */
+  refused: text('refused').$type<RollLacks>(),
   /** When it was answered or given up. */
   closedAt: timestamp('closed_at', { withTimezone: true }),
 }, (t) => [unique('roll_requests_once').on(t.worldId, t.userId, t.requestId), ofTurn('roll_requests_turn_game', t)]);

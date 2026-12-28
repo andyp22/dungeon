@@ -19,8 +19,17 @@ export const inParty = (actor: FoundryActor) => kindOf(actor) !== 'other';
 const UNABLE = ['dead', 'incapacitated', 'paralyzed', 'petrified', 'stunned', 'unconscious'];
 const canAct = (actor: FoundryActor) => actor.system.attributes.hp.value > 0 && !UNABLE.some((status) => actor.statuses.has(status));
 
-/** Made for a fight without a map that has yet to begin. Once in it, they are known by the fight. */
-const waitsWithoutMap = (actor: FoundryActor) => flagOf(actor, 'spawn') !== undefined && flagOf(actor, 'companion') === undefined && flagOf(actor, 'fought') !== true;
+/**
+ * Whether the DM made it. A copy that the user makes, of it or of the whole scene, has its flags
+ * too, but not its id.
+ */
+export const isOwnActor = (actor: FoundryActor) => flagOf(actor, 'own') === actor.id;
+export const isOwnToken = (token: FoundryToken) => flagOf(token, 'own') === `${token.parent.id}.${token.id}`;
+
+/** Made without a map, and has yet to fight. */
+const waitsWithoutMap = (actor: FoundryActor) => flagOf(actor, 'spawn') !== undefined && flagOf(actor, 'companion') === undefined && flagOf(actor, 'fought') === undefined;
+/** Has fought without a map, and stays, dead or alive, until the DM removes it: there may be something to find on it. */
+const leftWithoutMap = (actor: FoundryActor) => flagOf(actor, 'spawn') !== undefined && flagOf(actor, 'companion') === undefined && flagOf(actor, 'fought') !== undefined && isOwnActor(actor);
 
 export const activeScene = (): FoundryScene | null => game.scenes.active ?? null;
 
@@ -38,6 +47,12 @@ export function squares({ grid, dimensions: { sceneX, sceneY, sceneWidth, sceneH
       const { i, j } = grid.getOffset({ x: x + grid.size / 2, y: y + grid.size / 2 });
       return { col: j - corner.j, row: i - corner.i };
     },
+    /** The square a point lies in, and not the one a token there would stand on. */
+    under({ x, y }: FoundryPoint) {
+      if (!grid.isHexagonal) return { col: Math.floor((x - sceneX) / grid.size), row: Math.floor((y - sceneY) / grid.size) };
+      const { i, j } = grid.getOffset({ x, y });
+      return { col: j - corner.j, row: i - corner.i };
+    },
     point({ col, row }: { col: number; row: number }): FoundryPoint {
       if (!grid.isHexagonal) return { x: sceneX + col * grid.size, y: sceneY + row * grid.size };
       const { x, y } = grid.getTopLeftPoint({ i: row + corner.i, j: col + corner.j });
@@ -47,6 +62,16 @@ export function squares({ grid, dimensions: { sceneX, sceneY, sceneWidth, sceneH
 }
 /** `token.x` follows the animation, so the source is read. */
 export const placeOf = (token: FoundryToken) => squares(token.parent).at(token._source);
+
+/** `CONST.WALL_DOOR_TYPES` */
+export const DOOR = 1;
+export const SECRET_DOOR = 2;
+/** A square that touches the middle of a wall. */
+export function besideWall(scene: FoundryScene, { c: [fromX = 0, fromY = 0, toX = 0, toY = 0] }: FoundryWall) {
+  return squares(scene).under({ x: (fromX + toX) / 2, y: (fromY + toY) / 2 });
+}
+const secretDoors = (scene: FoundryScene) =>
+  [...scene.walls].filter(({ door }) => door === SECRET_DOOR).slice(0, LIMITS.creatures).map((wall) => ({ id: wall.id, at: besideWall(scene, wall) }));
 
 const DISPOSITIONS: Record<number, Creature['disposition']> = { [-2]: 'secret', [-1]: 'hostile', 0: 'neutral', 1: 'friendly' };
 
@@ -99,7 +124,7 @@ export function readFight(): Fight | null {
   return parsed.success ? parsed.data : null;
 }
 
-/** Everyone a command can name: the party, the tokens on the scene, and who else is in the fight or waits for one without a map. */
+/** Everyone a command can name: the party, the tokens on the scene, who else is in the fight, and who waits for one without a map or is left from it. */
 export function readScene(): CommandData<'read_scene'> {
   const scene = activeScene();
   const tokens = [...(scene?.tokens ?? [])];
@@ -113,7 +138,7 @@ export function readScene(): CommandData<'read_scene'> {
     const id = combatantCreature(combatant);
     if (id && combatant.actor && !everyone.has(id)) everyone.set(id, { actor: combatant.actor, token: combatant.token });
   }
-  for (const actor of game.actors) if (waitsWithoutMap(actor) && !everyone.has(actor.id) && !actor.statuses.has('dead')) everyone.set(actor.id, { actor, token: null });
+  for (const actor of game.actors) if (!everyone.has(actor.id) && ((waitsWithoutMap(actor) && !actor.statuses.has('dead')) || leftWithoutMap(actor))) everyone.set(actor.id, { actor, token: null });
   const readable = [...everyone].flatMap(([id, { actor, token }]) => {
     try {
       return [creature(id, actor, token)];
@@ -123,7 +148,7 @@ export function readScene(): CommandData<'read_scene'> {
   });
   const creatures = readable.slice(0, LIMITS.creatures);
   return {
-    scene: scene && { id: scene.id, name: named(scene.name), columns: squares(scene).columns, rows: squares(scene).rows, feetPerSquare: scene.grid.distance },
+    scene: scene && { id: scene.id, name: named(scene.name), columns: squares(scene).columns, rows: squares(scene).rows, feetPerSquare: scene.grid.distance, secretDoors: secretDoors(scene) },
     scenes: [...game.scenes].slice(0, LIMITS.creatures).map(({ id, name }) => ({ id, name: named(name) })),
     creatures,
     leftOut: everyone.size - creatures.length,
@@ -151,7 +176,7 @@ export function findCreature(id: string): Found {
   } else {
     actor = game.actors.get(first);
     token = [...(activeScene()?.tokens ?? [])].find((candidate) => candidate.actorLink && candidate.actorId === first) ?? null;
-    const takesPart = actor && (token || inParty(actor) || waitsWithoutMap(actor) || startedCombat()?.turns.some((combatant) => combatantCreature(combatant) === first));
+    const takesPart = actor && (token || inParty(actor) || waitsWithoutMap(actor) || leftWithoutMap(actor) || startedCombat()?.turns.some((combatant) => combatantCreature(combatant) === first));
     if (!takesPart) actor = undefined;
   }
   if (!actor) throw new Rejection('There is no creature with that id here');

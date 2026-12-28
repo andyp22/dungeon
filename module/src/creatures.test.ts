@@ -51,6 +51,13 @@ describe('reading the scene', () => {
     expect(names()).toEqual(['Tordek', 'Mira']);
   });
 
+  it('tells the DM where the secret doors are that nobody has found', () => {
+    const cave = makeScene({ walls: [{ c: [900, 400, 900, 500], door: 2 }, { c: [500, 400, 600, 400] }, { c: [1000, 400, 1000, 500], door: 1 }, { c: [1100, 900, 1300, 900], door: 2, ds: 2 }] });
+    stubWorld({ scenes: [cave] });
+    const [first, , , last] = [...scene(cave).walls];
+    expect(readScene().scene?.secretDoors).toEqual([{ id: first?.id, at: { col: 4, row: 0 } }, { id: last?.id, at: { col: 7, row: 5 } }]);
+  });
+
   it('works without a scene', () => {
     stubWorld({ actors: [makeActor({ name: 'Tordek', type: 'character', hasPlayerOwner: true })] });
     expect(readScene()).toMatchObject({ scene: null, creatures: [{ name: 'Tordek' }] });

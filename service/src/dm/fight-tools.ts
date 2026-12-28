@@ -79,7 +79,7 @@ async function affect({ id, change }: Acting, part: string, target: Used['target
 }
 
 /** An `ask` that tells of a refusal instead of throwing it. */
-async function askFor(acting: Acting, ...request: Parameters<Acting['ask']>): Promise<Asked | { rolled: false; why: string }> {
+async function askFor(acting: Acting, ...request: Parameters<Acting['ask']>): Promise<Asked> {
   try {
     return await acting.ask(...request);
   } catch (error) {
@@ -89,6 +89,7 @@ async function askFor(acting: Acting, ...request: Parameters<Acting['ask']>): Pr
 }
 
 const naturalOf = ({ dice }: RollData) => dice[0]?.results.find(({ active }) => active)?.result;
+const SPENT_TWICE = 'To make the roll, the player used this on their sheet as well, which took a spell slot, a use or the like there. You had taken it already, so it is gone twice. Tell the player in your reply, so that they can put one back on the sheet. Nothing gives it back by itself.';
 const NOT_ROLLED = 'What was used up stays used up. Do not make up a result.';
 
 interface Usage {
@@ -207,7 +208,7 @@ export const FIGHT_TOOLS: readonly ToolDefinition[] = [
   look({
     name: 'read_scene',
     description:
-      'Reads what is on the map now, and everyone you can name in your tools: the party, and all who are here, with their id, position, hit points, armour class, speed and conditions; the scenes of this world; and the fight, with whose turn it is. Squares are counted from 0,0 at the top left. For you alone: how monsters stand is not for the players.',
+      'Reads what is on the map now, and everyone you can name in your tools: the party, and all who are here, with their id, position, hit points, armour class, speed and conditions; the secret doors nobody has found, each with its id and a square beside it; the scenes of this world; and the fight, with whose turn it is. Squares are counted from 0,0 at the top left. For you alone: how monsters stand and where a secret door is are not for the players.',
     schema: z.strictObject({}),
     run: (ask) => ask('read_scene', {}),
   }),
@@ -236,6 +237,25 @@ export const FIGHT_TOOLS: readonly ToolDefinition[] = [
     run: async ({ id, change }, { prepared }) => {
       const scene = await change(id, 'activate_scene', prepared);
       return { value: { shown: scene.name }, events: [shared('scene', { scene: scene.name })] };
+    },
+  }),
+  act({
+    name: 'reveal_secret_door',
+    description:
+      'Turns a secret door of the map into an ordinary one, which everyone then sees and can open. Until then players see a wall there. Use it at the moment a character finds the door, and not before.',
+    schema: z.strictObject({ door: z.string().min(1).max(100).describe('The id that read_scene gives with the secret doors') }),
+    same: ({ door }) => ({ door }),
+    prepare: async (ask, { door }) => {
+      const { scene } = await ask('read_scene', {});
+      if (!scene?.secretDoors.some(({ id }) => id === door)) throw new Refused('There is no secret door with that id on this map. See read_scene');
+      return { sceneId: scene.id, doorId: door };
+    },
+    run: async ({ id, change }, { prepared }) => {
+      const found = await change(id, 'reveal_door', prepared);
+      return {
+        value: { ...found, note: found.locked ? 'Everyone sees the door now. It is locked: only a Game Master can unlock it in Foundry, so ask the user to do that once the characters get it open.' : 'Everyone sees the door now, and players can open it.' },
+        events: [shared('door_found', {})],
+      };
     },
   }),
   act({
@@ -353,7 +373,23 @@ export const FIGHT_TOOLS: readonly ToolDefinition[] = [
     },
     run: async ({ id, change }, { outcome, prepared }) => {
       await change(id, 'end_combat', prepared);
-      return { value: { ended: true, note: 'If the party won, give experience with grant_reward.' }, events: [shared('fight_ended', { outcome })] };
+      return { value: { ended: true, note: 'If the party won, give experience and what the fallen carried with grant_reward. After that clear up with remove_monsters.' }, events: [shared('fight_ended', { outcome })] };
+    },
+  }),
+  act({
+    name: 'remove_monsters',
+    description:
+      'Clears up after a fight: takes everyone you brought in who fought, dead or alive, off the map and out of Foundry, with their sheets. That cannot be undone, so first look at what they carried (read_creature) and give the loot and the experience with grant_reward. Name in keep whoever still matters, such as a prisoner or an enemy who got away. The party, and what the user made, always stays.',
+    schema: z.strictObject({ keep: z.array(z.string().trim().min(1).max(100)).max(LIMITS.creatures).default([]).describe('The names or ids of those who stay') }),
+    same: once,
+    prepare: async (ask) => {
+      const { fight } = await ask('read_scene', {});
+      if (fight) throw new Refused('The fight is still under way. End it with end_combat first');
+      return {};
+    },
+    run: async ({ id, change }, { keep }) => {
+      const cleared = await change(id, 'remove_monsters', { keep });
+      return { value: cleared, events: cleared.removed.length ? [{ kind: 'removed', data: { who: cleared.removed }, hidden: true }] : [] };
     },
   }),
   save({
@@ -388,8 +424,17 @@ export const FIGHT_TOOLS: readonly ToolDefinition[] = [
     leaves: ({ character: user, targets, apply }) => [`use:${user.id}`, ...(apply === false ? [] : targets.map(({ id }) => `item-on:${id}`))],
     sameAction: ({ character: { id } }, { creatureId, action }) =>
       creatureId === id && isUse(action),
-    run: async (acting, { character: user, item, targets, activity, slot_level: slotLevel, mode, advantage, bonus, apply }) => {
+    run: async (table, { character: user, item, targets, activity, slot_level: slotLevel, mode, advantage, bonus, apply }) => {
       const byPlayer = user.kind === 'player';
+      const spent: NonNullable<Asked['spent']> = [];
+      const acting: Acting = {
+        ...table,
+        ask: async (...request) => {
+          const asked = await table.ask(...request);
+          spent.push(...(asked.spent ?? []));
+          return asked;
+        },
+      };
       const used = await acting.change(acting.id, 'use_item', {
         creatureId: user.id, item, activity, targets: targets.map(({ id }) => id), slotLevel, mode, advantage, ...(!byPlayer && { bonus }), roll: !byPlayer,
       });
@@ -400,13 +445,14 @@ export const FIGHT_TOOLS: readonly ToolDefinition[] = [
         value: {
           who: used.name, item: used.item.name, activity: used.activity.name, ...(used.others.length && { others: used.others }), ...(used.save && { dc: used.save.dc }),
           ...(!used.targets.length && rolled.length && { damage: rolled }),
+          ...(spent.length && { alsoSpentOnSheet: { what: spent, note: SPENT_TWICE } }),
           targets: fates.map(({ seen, numbers }, i) => ({ name: who(i), ...seen, ...numbers })),
         },
         events: [
           shared(
             'use',
             { who: used.name, item: used.item.name, targets: fates.length ? fates.map(({ seen }, i) => ({ name: who(i), ...seen })) : undefined },
-            { targets: fates.some(({ numbers }) => Object.keys(numbers).length) ? fates.map(({ numbers }, i) => ({ name: who(i), ...numbers })) : undefined },
+            { alsoSpentOnSheet: spent.length ? spent : undefined, targets: fates.some(({ numbers }) => Object.keys(numbers).length) ? fates.map(({ numbers }, i) => ({ name: who(i), ...numbers })) : undefined },
           ),
         ],
       };

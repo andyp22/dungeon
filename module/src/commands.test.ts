@@ -184,6 +184,8 @@ describe('a command of a fight', () => {
     ['start_combat', { fighters: [{ creatureId: 'actor00000000001' }], surprised: [] }],
     ['next_turn', { fightId, round: 1, combatant: 'combatant0000001' }],
     ['end_combat', { fightId }],
+    ['reveal_door', { sceneId: 'scene00000000001', doorId: 'wall000000000001' }],
+    ['remove_monsters', { keep: [] }],
   ])('%s that was cut off is finished, as it can tell what it has done', async (name, args) => {
     store.commands.set('c1', { state: 'started' });
     expect(await run({ type: 'command', id: 'c1', name, args })).toMatchObject({ ok: true });

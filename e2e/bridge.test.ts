@@ -4,6 +4,7 @@ import { networkInterfaces, tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { fileURLToPath } from 'node:url';
 import { type ChatEvent, type CommandData, type Creature, type Fight, MODULE_ID } from '@dungeon/shared';
+import { sql } from 'drizzle-orm';
 import type { Browser, Page } from 'playwright';
 import { afterAll, beforeAll, describe, expect, it, vi } from 'vitest';
 import { installModule } from '../module/build/install.ts';
@@ -58,6 +59,13 @@ async function stopDm() {
   dm = null;
 }
 
+/** The reply is in the chat a moment before its turn is recorded as finished, and only finished turns are in the history. */
+const recorded = () =>
+  vi.waitFor(async () => {
+    const [open] = (await database?.db.execute(sql`select count(*)::int as n from turns where finished_at is null`)) ?? [];
+    expect(open?.n).toBe(0);
+  }, { timeout: 30_000, interval: 100 });
+
 const signIn = (who: { user: string; password: string } = DM) =>
   createSignIn({
     foundry: { url: FOUNDRY_URL, ...who },
@@ -67,6 +75,7 @@ const signIn = (who: { user: string; password: string } = DM) =>
 
 let lastFight: Fight | null = null;
 let actionsHeard = 0;
+let quietSeconds = 0;
 async function openBridge() {
   bridge = await startBridge({
     host: '127.0.0.1',
@@ -85,6 +94,10 @@ async function openBridge() {
     onFight: (fight, game) => {
       lastFight = fight;
       dm?.receiveFight(fight, game);
+    },
+    onSettings: (settings, game) => {
+      quietSeconds = settings.quietSeconds;
+      dm?.receiveSettings(settings, game);
     },
     onConnect: (game) => {
       connected = game;
@@ -397,6 +410,7 @@ describe('rolls, state and compendiums', () => {
     await vi.waitFor(async () => expect(await button.count()).toBe(0));
     if (!database || !connected) throw new Error('not ready');
     await vi.waitFor(async () => expect(await countInChat('The round one.')).toBe(1), { timeout: 30_000 });
+    await recorded();
     await stopDm();
     const [turn] = (await gameStore(database.db, connected).history(50)).slice(-2);
     expect(turn?.events).toMatchObject([
@@ -407,6 +421,55 @@ describe('rolls, state and compendiums', () => {
       { kind: 'condition', data: { condition: 'prone', active: true } },
       { kind: 'healing', data: { amount: 1, hp: 8 } },
     ]);
+  });
+
+  it('takes a roll on the sheet for the card, and says why one without the advantage does not count', async () => {
+    startDm([[
+      // It gives disadvantage, which takes the advantage away.
+      { tool: 'set_condition', input: { character: 'Test Dwarf', condition: 'exhaustion', level: 0 } },
+      { tool: 'request_roll', input: { character: 'Test Dwarf', roll: { kind: 'skill', skill: 'ste' }, dc: 10, advantage: 'advantage' } },
+      { text: 'You creep along the wall.' },
+    ]], { ...TIMING, remindMs: 1_000 });
+    const onSheet = (skill: string, advantage: boolean) =>
+      player.evaluate(async ([wanted, better]) => {
+        const { actors } = game as unknown as { actors: { getName: (name: string) => { rollSkill: (...args: object[]) => Promise<{ total: number }[]> } } };
+        return (await actors.getName('Test Dwarf').rollSkill({ skill: wanted, advantage: better }, { configure: false }, {}))[0]?.total;
+      }, [skill, advantage] as const);
+    // Before the card, so it is no answer to it.
+    await onSheet('ste', true);
+    await type('I sneak past the guard');
+    const button = player.locator('#chat [data-dungeon-roll]');
+    await button.waitFor({ state: 'attached', timeout: 30_000 });
+    await onSheet('acr', true);
+    await onSheet('ste', false);
+    await vi.waitFor(async () => expect(await countInChat('The roll on the sheet does not count: it was made without the advantage')).toBe(1), { timeout: 30_000 });
+    expect(await countInChat('You creep along the wall.')).toBe(0);
+
+    const total = await onSheet('ste', true);
+    await vi.waitFor(async () => expect(await countInChat('You creep along the wall.')).toBe(1), { timeout: 30_000 });
+    await vi.waitFor(async () => expect(await button.count()).toBe(0));
+    await recorded();
+    await stopDm();
+    if (!database || !connected) throw new Error('not ready');
+    const turn = (await gameStore(database.db, connected).history(50)).find(({ events }) => events.some(({ data }) => data.roll === 'Stealth check'));
+    expect(turn?.events.filter(({ kind }) => kind === 'roll')).toMatchObject([{ data: { who: 'Test Dwarf', total } }]);
+  });
+
+  it('hears of the quiet time that the user sets in the settings, at once and on every connection', async () => {
+    expect(quietSeconds).toBe(8);
+    await asGamemaster(async (page) => {
+      await page.evaluate(() => (game as unknown as { settings: { sheet: { render: (options: object) => Promise<unknown> } } }).settings.sheet.render({ force: true }));
+      const form = page.locator('#settings-config');
+      await form.locator(`[data-action="tab"][data-tab="${MODULE_ID}"]`).click();
+      await form.locator(`input[name="${MODULE_ID}.quietSeconds"]`).fill('2');
+      await form.locator('button[type="submit"]').click();
+      await form.waitFor({ state: 'detached' });
+    });
+    await vi.waitFor(() => expect(quietSeconds).toBe(2), { timeout: 10_000 });
+    quietSeconds = 0;
+    await closeBridge();
+    await openBridge();
+    await vi.waitFor(() => expect(quietSeconds).toBe(2), { timeout: HEALTHY_WITHIN_MS });
   });
 
   it('hides a compendium from the DM as soon as it is unticked in the settings', async () => {
@@ -497,8 +560,15 @@ describe('a fight', () => {
         await tool('use_item', { character: 'Test Dwarf', item: 'Longsword', targets: [(await closeIn(tool, 'Test Dwarf')).name] });
         return 'You swing your sword.';
       }
+      if (now.includes('I swing twice')) {
+        for (let i = 0; i < 2; i++) await tool('use_item', { character: 'Test Dwarf', item: 'Longsword', mode: 'twoHanded', targets: [(await closeIn(tool, 'Test Dwarf')).name] });
+        return 'Two mighty blows.';
+      }
       if (now.includes('We win')) {
         await tool('end_combat', { outcome: 'The goblins ran away.' });
+        await tool('remove_monsters', { keep: ['Goblin 2'] });
+        const { scene } = (await tool('read_scene', {})) as unknown as Scene;
+        await tool('reveal_secret_door', { door: scene?.secretDoors[0]?.id });
         return 'It is quiet.';
       }
       if (asksForDamage && /"rolled":"(attack|damage)"/.test(now)) {
@@ -580,7 +650,9 @@ describe('a fight', () => {
         await Actor.create({ name: 'Test Mira', type: 'character', system: { attributes: { hp: { value: 200, max: 200 } } } });
         await world.actors.getName('Test Dwarf').update({ 'system.attributes.hp': { value: 200, max: 200 } });
         for (const name of ['Test Dwarf', 'Test Mira']) await world.actors.getName(name).createEmbeddedDocuments('Item', [sword]);
-        await Scenes.create({ name: 'Test Cave', width: 2000, height: 1500, padding: 0.25, grid: { type: 1, size: 100, distance: 5, units: 'ft' } });
+        await Scenes.create({ name: 'Test Cave', width: 2000, height: 1500, padding: 0.25, grid: { type: 1, size: 100, distance: 5, units: 'ft' }, walls: [{ c: [2300, 1600, 2300, 1700], door: 2 }] });
+        // One of the user's own, which no clearing up may touch.
+        await Actor.create({ name: 'Goblin 1', type: 'npc' });
       });
       await page.evaluate(async (key) => {
         const { settings } = game as unknown as { settings: { menus: Map<string, { type: new () => { render: (options: object) => Promise<unknown> } }> } };
@@ -671,6 +743,58 @@ describe('a fight', () => {
     await turnOf('Test Dwarf');
   });
 
+  it('takes the attack and the damage from the sheet for the cards, twice, and hears of neither again', async () => {
+    const seen = calls.length;
+    const heard = contexts.length;
+    const cards = player.locator('#chat [data-dungeon-roll]:not([disabled])');
+    /** As the buttons on the card that the sheet posts, which name that card in the rolls. */
+    const strike = (part: 'attack' | 'damage', mode: string) =>
+      player.evaluate(async ([what, attackMode]) => {
+        type Roll = (...args: object[]) => Promise<unknown>;
+        const page = globalThis as unknown as {
+          CONFIG: { Dice: { randomUniform: () => number } };
+          game: { actors: { getName: (name: string) => { items: { getName: (name: string) => { system: { activities: { getByType: (type: string) => { use: (...args: object[]) => Promise<{ message: { id: string } }>; rollAttack: Roll; rollDamage: Roll }[] } } } } } } };
+          swung?: string;
+        };
+        const [sword] = page.game.actors.getName('Test Dwarf').items.getName('Longsword').system.activities.getByType('attack');
+        if (!sword) throw new Error('no sword');
+        const usual = page.CONFIG.Dice.randomUniform;
+        // An 18: it hits, and is not critical.
+        page.CONFIG.Dice.randomUniform = () => 0.12;
+        try {
+          if (what === 'attack') page.swung = (await sword.use({ subsequentActions: false }, { configure: false }, {})).message.id;
+          const message = { data: { 'flags.dnd5e.originatingMessage': page.swung } };
+          await (what === 'attack' ? sword.rollAttack({ attackMode }, { configure: false }, message) : sword.rollDamage({ attackMode }, { configure: false }, message));
+        } finally {
+          page.CONFIG.Dice.randomUniform = usual;
+        }
+      }, [part, mode] as const);
+    const cardFor = (what: string, n: number) => vi.waitFor(async () => {
+      expect(await countInChat(what)).toBe(n);
+      expect(await cards.count()).toBe(1);
+    }, { timeout: 60_000 });
+    const [attacks, damages] = [await countInChat('Attack with Longsword'), await countInChat('Damage of Longsword')];
+
+    await type('I swing twice');
+    for (const n of [1, 2]) {
+      await cardFor('Attack with Longsword', attacks + n);
+      await strike('attack', 'twoHanded');
+      await cardFor('Damage of Longsword', damages + n);
+      // The dice for one hand are no answer to a card for both.
+      if (n === 1) await strike('damage', 'oneHanded');
+      await strike('damage', 'twoHanded');
+    }
+    await said('Two mighty blows.');
+    const used = calls.slice(seen).filter(({ name }) => name === 'use_item');
+    expect(used).toHaveLength(2);
+    // 1d10 for both hands.
+    for (const { result } of used) expect(result).toMatchObject({ targets: [{ hit: true, natural: 18, took: 9 }] });
+    expect(used.some(({ result }) => 'alreadyDone' in result || 'alsoSpentOnSheet' in result)).toBe(false);
+    await new Promise((resolve) => setTimeout(resolve, 4_000));
+    expect(contexts).toHaveLength(heard + 1);
+    expect(await cards.count()).toBe(0);
+  });
+
   it('carries out what the player types, with cards for the dice, and ends', async () => {
     const seen = calls.length;
     await type('I strike again');
@@ -692,7 +816,18 @@ describe('a fight', () => {
     await type('We win');
     await said('It is quiet.');
     expect((await state()).fight).toBeNull();
+    await recorded();
     await stopDm();
+    const left = await player.evaluate(() => {
+      const { actors, scenes } = game as unknown as {
+        actors: Iterable<{ name: string }>;
+        scenes: { getName: (name: string) => { tokens: Iterable<{ name: string }>; walls: Iterable<{ door: number }> } };
+      };
+      const cave = scenes.getName('Test Cave');
+      return { actors: [...actors].map(({ name }) => name).sort(), tokens: [...cave.tokens].map(({ name }) => name).sort(), doors: [...cave.walls].map(({ door }) => door) };
+    });
+    // Goblin 1 is that of the user, and the sheet is that of the one who was kept.
+    expect(left).toEqual({ actors: ['Goblin', 'Goblin 1', 'Test Dwarf', 'Test Mira'], tokens: ['Goblin 2', 'Test Dwarf', 'Test Mira'], doors: [1] });
 
     if (!database || !connected) throw new Error('not ready');
     const events = (await gameStore(database.db, connected).history(60)).flatMap((turn) => turn.events);

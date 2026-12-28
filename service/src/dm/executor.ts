@@ -1,11 +1,12 @@
 import { createHash, randomUUID } from 'node:crypto';
-import type { Creature } from '@dungeon/shared';
+import type { Creature, RollLacks } from '@dungeon/shared';
 import { z } from 'zod';
 import { sleep } from '../abort';
 import { type DoneAction, type GameStore, type Step, type Turn, storableJson } from '../db/store';
 import type { RunCommand } from './foundry';
 import { rolledTwice } from './hits';
 import type { ToolOutcome } from './providers/types';
+import { NOT_COUNTED } from './rolls';
 import { TOOLS } from './tools';
 import { type Acting, type Look, type Outcome, Refused, type Target, type ToolDefinition, Uncertain, isUse } from './tool';
 
@@ -18,7 +19,7 @@ export interface Table {
   turn: Pick<Turn, 'id' | 'privateTo' | 'fight'>;
   store: Pick<
     GameStore,
-    'runStep' | 'openStep' | 'openSteps' | 'closeStep' | 'dropStep' | 'addRollRequest' | 'rollPosted' | 'rollStatus' | 'closeRoll' | 'takeActions' | 'actionsFor' | 'settledInRound' | 'exchanges'
+    'runStep' | 'openStep' | 'openSteps' | 'closeStep' | 'dropStep' | 'addRollRequest' | 'rollPosted' | 'rollStatus' | 'spentFor' | 'closeRoll' | 'takeActions' | 'actionsFor' | 'settledInRound' | 'exchanges'
   >;
   command: RunCommand;
   /** Ends a wait for a player. What is unfinished then goes on when the turn is played again. */
@@ -59,16 +60,16 @@ async function perform({ turn, store, command, signal, timing }: Table, tool: Ac
       });
       await store.rollPosted(requestId, asked);
       const since = Date.now();
-      let reminded = false;
+      let reminded: RollLacks | null | undefined;
       for (;;) {
-        const { result, closed, waitedMs, typedMs } = await store.rollStatus(requestId);
+        const { result, closed, waitedMs, typedMs, because } = await store.rollStatus(requestId);
         if (result || closed) break;
         if (Date.now() - since >= timing.resendMs) {
           if (waitedMs > timing.rollMs) break;
-          if (!reminded && typedMs !== null && typedMs > timing.remindMs) {
-            reminded = true;
+          if (reminded !== because && typedMs !== null && typedMs > timing.remindMs) {
+            reminded = because;
             // Asked again after a restart, and posted once. The wait does not depend on it.
-            await command(`${requestId}-reminder`, 'remind_roll', { requestId });
+            await command(`${requestId}-reminder${because ? `-${because}` : ''}`, 'remind_roll', { requestId, ...(because && { because }) });
           }
         }
         await sleep(timing.pollMs, signal);
@@ -80,13 +81,16 @@ async function perform({ turn, store, command, signal, timing }: Table, tool: Ac
       shown = false;
     }
     const rolls = await store.closeRoll(requestId);
-    const { typedMs } = await store.rollStatus(requestId);
+    const { typedMs, because } = await store.rollStatus(requestId);
+    const spent = await store.spentFor(requestId);
+    const also = spent.length ? { spent } : {};
     // Only for show: a late click is refused in any case.
     await command(`${requestId}-close`, 'close_roll_request', { requestId, outcome: rolls ? 'rolled' : 'withdrawn' });
     const [roll] = rolls ?? [];
-    if (roll) return { rolled: true, roll, rolls: rolls ?? [] };
+    if (roll) return { rolled: true, roll, rolls: rolls ?? [], ...also };
     if (!shown) return { rolled: false, why: 'the card may not have been shown' };
-    return { rolled: false, why: typedMs === null ? 'nobody rolled' : 'the player wrote or did something else but did not roll' };
+    if (because) return { rolled: false, why: `the player rolled on the sheet, which did not count: ${NOT_COUNTED[because]}`, ...also };
+    return { ...also, rolled: false, why: typedMs === null ? 'nobody rolled' : 'the player wrote or did something else but did not roll' };
   };
 
   let outcome: Outcome;

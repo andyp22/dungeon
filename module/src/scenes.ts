@@ -1,5 +1,5 @@
 import { type CommandArgs, type CommandData, MODULE_ID, type Square } from '@dungeon/shared';
-import { activeScene, findCreature, flagOf, inParty, named, placeOf, squares, tokenCreatureId } from './creatures';
+import { DOOR, SECRET_DOOR, activeScene, besideWall, findCreature, flagOf, inParty, named, placeOf, squares, startedCombat, tokenCreatureId } from './creatures';
 import type { Library } from './library';
 import { Rejection } from './rejection';
 import { withoutSecrets } from './sheets';
@@ -28,16 +28,6 @@ function shownScene(): FoundryScene {
 /** Flags can hold notes of whoever made the scene, and code of other modules reads them. */
 const visible = (value: unknown) => (Array.isArray(value) ? (value as { hidden?: boolean }[]).filter(({ hidden }) => !hidden).map((part) => ({ ...part, flags: {} })) : []);
 
-/** `CONST.WALL_DOOR_TYPES.SECRET` */
-const SECRET_DOOR = 2;
-/** A secret door becomes a wall: in the data of the scene every player's client could find it. */
-const openWalls = (value: unknown) =>
-  visible(value).map((wall) => {
-    if ((wall as { door?: number }).door !== SECRET_DOOR) return wall;
-    const rest = Object.fromEntries(Object.entries(wall).filter(([key]) => key !== 'doorSound' && key !== 'animation'));
-    return { ...rest, door: 0, ds: 0 };
-  });
-
 /** The scene to show, copied from a compendium the first time. */
 async function sceneFor(args: CommandArgs<'activate_scene'>, library: Pick<Library, 'entry'>): Promise<FoundryScene> {
   if ('sceneId' in args) {
@@ -50,10 +40,11 @@ async function sceneFor(args: CommandArgs<'activate_scene'>, library: Pick<Libra
   if (copied) return copied;
   const data = game.scenes.fromCompendium(document);
   // Every player's client is sent all of a scene, hidden or not, so what could tell of the adventure stays behind.
+  // Secret doors come along: Foundry draws them as walls for players.
   const made = await Scene.implementation.create({
     ...data,
     active: false, tokens: [], notes: [], regions: [], drawings: [], templates: [], journal: null, journalEntryPage: null, playlist: null, playlistSound: null,
-    walls: openWalls(data.walls), tiles: visible(data.tiles), lights: visible(data.lights), sounds: visible(data.sounds), flags: { [MODULE_ID]: { copyOf: entry } },
+    walls: visible(data.walls), tiles: visible(data.tiles), lights: visible(data.lights), sounds: visible(data.sounds), flags: { [MODULE_ID]: { copyOf: entry } },
   });
   if (!made) throw new Error('Foundry did not make the scene');
   return made;
@@ -64,6 +55,17 @@ export async function activateScene(args: CommandArgs<'activate_scene'>, library
   if (!scene.active) await scene.activate();
   await drawn(scene);
   return { id: scene.id, name: named(scene.name) };
+}
+
+/** `CONST.WALL_DOOR_STATES.LOCKED` */
+const LOCKED = 2;
+
+export async function revealDoor({ sceneId, doorId }: CommandArgs<'reveal_door'>): Promise<CommandData<'reveal_door'>> {
+  const scene = game.scenes.get(sceneId);
+  const wall = scene?.walls.get(doorId);
+  if (!scene || !wall || (wall.door !== SECRET_DOOR && wall.door !== DOOR)) throw new Rejection('There is no secret door with that id');
+  if (wall.door === SECRET_DOOR) await wall.update({ door: DOOR });
+  return { at: besideWall(scene, wall), locked: wall.ds === LOCKED };
 }
 
 const middle = (scene: FoundryScene, square: Square, size = 1): FoundryPoint => {
@@ -147,13 +149,17 @@ export async function spawn(
     if (scene && base) actor = base;
     else {
       const names = scene ? [document.name ?? ''] : namesFor(name ?? document.name ?? '', count, [...game.actors].map((other) => other.name));
-      const data = names.map((own) => ({
-        ...withoutSecrets({ ...game.actors.fromCompendium(document), name: own }),
-        ownership: { default: NONE },
-        folder: null,
-        flags: { [MODULE_ID]: scene ? { kindOf: source } : { spawn: id } },
-      }));
-      const actors = await Actor.implementation.create(data);
+      const data = names.map((called) => {
+        const _id = foundry.utils.randomID();
+        return {
+          ...withoutSecrets({ ...game.actors.fromCompendium(document), name: called }),
+          _id,
+          ownership: { default: NONE },
+          folder: null,
+          flags: { [MODULE_ID]: { own: _id, ...(scene ? { kindOf: source } : { spawn: id }) } },
+        };
+      });
+      const actors = await Actor.implementation.create(data, { keepId: true });
       if (actors.length !== names.length) throw new Error('Foundry did not make the creatures');
       if (!scene) return listed(actors);
       const [first] = actors;
@@ -169,15 +175,21 @@ export async function spawn(
   const { columns, rows } = squares(scene);
   const places = freeSquares(scene, at ?? { col: Math.floor(columns / 2), row: Math.floor(rows / 2) }, count, size);
   const names = party ? [actor.name] : namesFor(name ?? actor.name, count, [...scene.tokens].map((token) => token.name));
-  const tokens = await scene.createEmbeddedDocuments('Token', places.map((square, i) => ({
-    ...prototype,
-    name: names[i] ?? actor.name,
-    ...squares(scene).point(square),
-    hidden: false,
-    actorLink: party,
-    disposition: DISPOSITIONS[disposition],
-    flags: { ...(prototype.flags as object | undefined), [MODULE_ID]: { spawn: id } },
-  })));
+  // Whoever comes in during a fight belongs to it.
+  const fought = !party && startedCombat() !== undefined;
+  const tokens = await scene.createEmbeddedDocuments('Token', places.map((square, i) => {
+    const _id = foundry.utils.randomID();
+    return {
+      ...prototype,
+      _id,
+      name: names[i] ?? actor.name,
+      ...squares(scene).point(square),
+      hidden: false,
+      actorLink: party,
+      disposition: DISPOSITIONS[disposition],
+      flags: { ...(prototype.flags as object | undefined), [MODULE_ID]: { spawn: id, own: `${scene.id}.${_id}`, ...(fought && { fought }) } },
+    };
+  }), { keepId: true });
   if (tokens.length !== count) throw new Error('Foundry did not put them on the map');
   return { creatures: tokens.map((token) => ({ id: tokenCreatureId(token), name: named(token.name), at: placeOf(token) })) };
 }

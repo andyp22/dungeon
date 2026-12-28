@@ -88,7 +88,7 @@ What companions want and hide is kept in the database, not on their sheets.
 The DM shows scenes that are already in the world, or from compendiums you have ticked. It finds them by name, so give yours names that say what they are, such as "Forest road". Draw the walls: tokens the DM moves are stopped by them. Use a square grid. Hexes have not been tried.
 
 - The DM puts the party and the monsters on the scene itself. Do not prepare hidden tokens: a player's browser is sent those too.
-- Of a scene from a compendium the DM copies the map, walls, lights and sounds. Tokens, notes, drawings, regions and everything hidden stay behind, as they could give the adventure away. A secret door is copied as an ordinary wall, since a player's browser could find it: when your characters discover it, make it a door with your Game Master user.
+- Of a scene from a compendium the DM copies the map, walls, lights and sounds. Tokens, notes, drawings, regions and everything hidden stay behind, as they could give the adventure away. Secret doors stay secret doors. Foundry draws them as walls for players and only a Game Master can open them, but a player with the browser's developer tools could find them. When your characters discover one, the DM turns it into an ordinary door that you can open. If it is locked, only a Game Master can unlock it. In scenes that an earlier version copied, secret doors are plain walls: change them with your Game Master user, or delete the scene and let the DM copy it again.
 - Without a fitting scene the DM describes who is where, and fights work without a map.
 
 ## Play
@@ -122,9 +122,18 @@ The service signs in as the DM in a hidden browser and says what is wrong if it 
 The DM posts a card with the check, the reason and a **Roll** button. Only the owner of the character can press it. Foundry rolls at once with the bonuses on your sheet, and the DM goes on with the result. You are never told the difficulty.
 
 - The DM waits up to 10 minutes. After that it goes on without a roll.
-- If you type instead of rolling, or roll on your sheet instead, the card stays open. A minute later you are reminded once to roll. The DM answers what you typed or did after the roll, or after the 10 minutes.
+- You can also make the same roll on your sheet, after the card was posted: the same check, skill, tool, saving throw or death save, or the same attack or damage of the same item. It counts as the answer, and the card closes.
+- A roll on the sheet does not count if the card asks for something that cannot be seen in it. You are then told why after about a minute, and the card stays open:
+  - advantage or disadvantage that your roll did not have. If your sheet cancels it out, for example through exhaustion, use the card too;
+  - bonus dice you left out, or any fixed bonus such as +2;
+  - another ability than your sheet uses, another way to use the weapon (if it can be seen), critical damage or not, or the damage of a higher spell slot.
+- A roll on the sheet that does not count is not applied later either. The DM is told of it if no other roll comes. Damage for an attack that still waits for its card does not count.
+- For a spell, or a feature with limited uses, use the card. The DM takes the spell slot or the use before it asks you to roll. If you use the item on your sheet to make the roll, the sheet takes another one. The DM is told and should tell you, but nothing is given back by itself: correct it on your sheet.
+- Advantage, disadvantage or a bonus that you pick yourself in the roll dialog of the sheet still counts for a card that asks for neither. The DM cannot see whether it came from you or from your sheet, so only add what you are entitled to.
+- Initiative and plain dice are only rolled with the card.
+- If you type instead of rolling, the card stays open. A minute later you are reminded to roll. The DM answers what you typed after the roll, or after the 10 minutes.
 - In a private conversation the card and your roll are whispers.
-- A roll you make in another way, or a number you type, does not answer the card. During a fight that includes the attack button on your sheet: if a card is waiting, use the card.
+- Any other roll, or a number you type, does not answer the card.
 - If you or the service go away meanwhile, the card stays and a roll made on it still counts when the service is back.
 
 The DM rolls for its monsters in secret unless it chooses to show the dice. It changes damage, healing, conditions and exhaustion of everyone in play, and gives experience, coins and items to the party. If the DM has to start its answer again, what it had already done is not done again, even if it then decides on another amount or splits it up: damage, healing, rewards, attacks, spells, moves, new monsters and new companions. The DM can still add a further one, but has to say that it comes on top of them. If it forgets to, that one is missing; if it says so wrongly, something is given twice. The same goes for each character on its own: if the DM picks another character the second time, both are affected.
@@ -137,7 +146,7 @@ The DM starts the fight, puts the enemies on the map and asks you to roll initia
 
 - **Companions and monsters** act one after the other without you. The DM tells you what happened every few turns and stops when it is your turn. You can suggest something to a companion in chat; it may or may not listen.
 - **On your turn** you have two ways, and can mix them:
-  - *In Foundry.* Move your token, target an enemy, and use your sheet as usual. Roll the damage too if you think you hit. The DM sees your attack, your damage and your moves, and applies what follows. It waits until you have done nothing for 8 seconds, so you need not hurry. End your turn with the button in the combat tracker.
+  - *In Foundry.* Move your token, target an enemy, and use your sheet as usual. Roll the damage too if you think you hit. The DM sees your attack, your damage and your moves, and applies what follows. It waits until you have done nothing for 8 seconds, so you need not hurry. To change that, log in as your Game Master user, open Game Settings, Configure Settings, Claude Dungeon Master, and set **Seconds to wait for a player** to a number from 1 to 300. It counts as soon as you save, without a restart. End your turn with the button in the combat tracker.
   - *In chat.* Type what you do: "I run to the door and shoot the archer". The DM moves your token, uses the item, and gives you cards to roll. Say when you are done.
 - Do one thing in one way. If you attack on your sheet and the DM also asks for the damage on a card, use one of the two. If the same thing comes in both ways, this is what happens:
   - *An attack you type and also make on your sheet, in one round:* the service stops the second one.
@@ -148,7 +157,7 @@ The DM starts the fight, puts the enemies on the map and asks you to roll initia
 - **At 0 hit points** monsters die. You and the companions fall unconscious and make death saving throws, you on a card.
 - If you can react in the turn of another, the DM can stop and ask. The fight waits until you answer.
 
-After the fight the monsters stay on the scene and in the Actors tab. Those of a fight without a map are then out of the DM's sight. Delete them with your Game Master user when you like. If the fight ever stands still, type something, and the DM goes on. It also stops by itself after 40 replies in a row without a word from you.
+After the fight the DM gives you experience and loot, and then removes the monsters it brought in that took part, from the scene and from the Actors tab. It keeps those that still matter, such as a prisoner or an enemy who got away. It never removes your own actors, companions, or tokens you placed or copied. Monsters from before this version are not marked as the DM's, so delete those with your Game Master user. If the fight ever stands still, type something, and the DM goes on. It also stops by itself after 40 replies in a row without a word from you.
 
 ### Stop
 
@@ -164,7 +173,7 @@ After pulling a new version:
     npm run browser:install
     npm run module:install
 
-Restart Foundry, then `npm start`, which also brings the database up to date. Do all of it for phase 5: the module and the service of phase 4 do not work with the new ones. If the module and the service do not match, the service says so and stops.
+Restart Foundry, then `npm start`, which also brings the database up to date. Do all of it for this version: an older module or service does not work with the new ones. If the module and the service do not match, the service says so and stops.
 
 ### What is kept where
 

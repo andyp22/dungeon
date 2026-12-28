@@ -25,13 +25,14 @@ export async function startBridge({ url, token, foundry, store, openSocket, log 
   const handled = await store.handledMessages(existing.map(({ id }) => id), existing.filter(({ action }) => action).map(({ id }) => id));
 
   let retryMs = FIRST_RETRY_MS;
-  /** Tells how the fight stands, and forwards new player chat, the rolls the DM asked for and what players did. Does nothing without a welcomed connection. */
+  /** Tells what is set and how the fight stands, and forwards new player chat, the rolls the DM asked for and what players did. Does nothing without a welcomed connection. */
   let forwardChat = () => {};
 
   function connect() {
     const socket = openSocket(url);
     const sent = new Set<string>();
     let toldFight: string | undefined;
+    let toldQuiet: number | undefined;
     let open = true;
     let stopped = false;
 
@@ -69,7 +70,12 @@ export async function startBridge({ url, token, foundry, store, openSocket, log 
           log.info('Connected to the service');
           retryMs = FIRST_RETRY_MS;
           forwardChat = () => {
-            // First, so that the service knows whose turn it is when it hears of the rest.
+            const quietSeconds = foundry.quietSeconds();
+            if (quietSeconds !== toldQuiet) {
+              toldQuiet = quietSeconds;
+              send({ type: 'settings', quietSeconds });
+            }
+            // Before the rest, so that the service knows whose turn it is when it hears of the rest.
             const fight = foundry.fight();
             const told = JSON.stringify(fight);
             if (told !== toldFight) {

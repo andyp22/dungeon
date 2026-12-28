@@ -1,6 +1,13 @@
-import { BRIDGE_SETTING, MODULE_ID } from '@dungeon/shared';
+import { BRIDGE_SETTING, MODULE_ID, QUIET_SECONDS } from '@dungeon/shared';
 
 const UNTICKED = 'untickedCompendiums';
+const QUIET = 'quietSeconds';
+
+/** How long the DM waits for a player who acts in Foundry. Whatever is not a valid time counts as the default. */
+export function readQuietSeconds(): number {
+  const value = game.settings.get(MODULE_ID, QUIET);
+  return typeof value === 'number' && value >= QUIET_SECONDS.min && value <= QUIET_SECONDS.max ? value : QUIET_SECONDS.default;
+}
 
 /** The compendiums the DM may not use. What is not in the list is allowed, so a new one is too. */
 export function readUnticked(): string[] {
@@ -148,6 +155,17 @@ export function registerSettings() {
   game.settings.register(MODULE_ID, BRIDGE_SETTING, { scope: 'client', config: false, type: Object, default: {} });
   // Players can read this one. It may hold the ids of compendiums and nothing else.
   game.settings.register(MODULE_ID, UNTICKED, { scope: 'world', config: false, type: Array, default: [] });
+  const { min, max, default: usual } = QUIET_SECONDS;
+  // Of the world, so that the DM's client has it when another Game Master saves it. Players can read it too.
+  game.settings.register(MODULE_ID, QUIET, {
+    name: 'Seconds to wait for a player',
+    hint: `In a fight, how many seconds you must have done nothing in Foundry before the Dungeon Master takes up what you did. From ${min} to ${max}; ${usual} if it is empty.`,
+    scope: 'world',
+    config: true,
+    // Without a step it is a box to type in and not a slider.
+    type: new foundry.data.fields.NumberField({ required: true, nullable: true, min, max }),
+    default: usual,
+  });
   game.settings.registerMenu(MODULE_ID, 'compendiums', {
     name: "The Dungeon Master's compendiums",
     label: 'Choose compendiums',

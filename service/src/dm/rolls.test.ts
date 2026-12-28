@@ -1,6 +1,6 @@
-import type { RollData } from '@dungeon/shared';
+import type { PlayerAction, RollData } from '@dungeon/shared';
 import { describe, expect, it } from 'vitest';
-import { type AskedRoll, describeRoll, whyNotAnswer } from './rolls';
+import { type AskedRoll, describeRoll, judgeSheetRoll, whyNotAnswer } from './rolls';
 
 const ANN = 'player0000000001';
 const ACTOR = 'actor00000000001';
@@ -106,5 +106,111 @@ describe('the rolls of a fight', () => {
   it('must add up', () => {
     expect(whyNotAnswer(open(damage), answer({ rolls: [roll('1d8 + 3', 30, die(8, 5))] }))).not.toBeNull();
     expect(whyNotAnswer(open(damage), answer({ rolls: [roll('9999', 9999)] }))).not.toBeNull();
+  });
+});
+
+describe('a roll made on the sheet', () => {
+  const [item, activity] = ['item000000000001', 'activity00000001'];
+  type Sheet = Extract<PlayerAction, { kind: 'roll' }>['sheet'];
+  const made = (kind: string, sheet: Sheet = {}, rolls = [roll('1d20 + 3', 10, die(20, 7))]) => ({ kind: 'roll' as const, roll: kind, item: null, rolls, targets: [], sheet, cards: [] });
+  const judge = (asked: AskedRoll['roll'], action: ReturnType<typeof made>, how: Partial<AskedRoll> = {}, by: object = {}) =>
+    judgeSheetRoll(open({ roll: asked, advantage: 'normal', ...how }), { ...answer(), rolls: undefined, ...by } as never, action);
+  const [prc, dex] = [{ kind: 'skill', skill: 'prc' } as const, { kind: 'save', ability: 'dex' } as const];
+  const attack = { kind: 'attack', item, activity } as const;
+  const damage = { kind: 'damage', item, activity, critical: false } as const;
+  const hurt = (sheet: Sheet = {}) => made('damage', { itemId: item, activityId: activity, critical: false, ...sheet }, [roll('1d8 + 3', 8, die(8, 5)), roll('1d6[fire]', 2, die(6, 2))]);
+
+  it.each([
+    ['a skill', prc, made('skill', { skill: 'prc', ability: 'wis' })],
+    ['a skill with the ability it has on the sheet', { ...prc, ability: 'wis' }, made('skill', { skill: 'prc', ability: 'wis' })],
+    ['a check', { kind: 'check', ability: 'str' }, made('ability', { ability: 'str' })],
+    ['a save', dex, made('save', { ability: 'dex' })],
+    ['a tool', { kind: 'tool', tool: 'thief', ability: 'dex' }, made('tool', { tool: 'thief', ability: 'dex' })],
+    ['a death save', { kind: 'death' }, made('death')],
+    ['an attack', attack, made('attack', { itemId: item, activityId: activity, mode: 'oneHanded' })],
+    ['damage', damage, hurt()],
+    ['critical damage', { ...damage, critical: true }, hurt({ critical: true })],
+    ['damage done as the attack before it was', { ...damage, mode: 'twoHanded' }, hurt({ mode: 'twoHanded', twoHanded: true })],
+    ['damage with the dice for both hands', { ...damage, mode: 'twoHanded' }, hurt({ twoHanded: true })],
+    ['damage of a thrown versatile weapon', { ...damage, mode: 'thrown' }, hurt({ twoHanded: false })],
+    // The message does not say how. The dice of such a weapon are the same in every way.
+    ['damage that tells nothing of how it was done', { ...damage, mode: 'thrown' }, hurt()],
+  ] as [string, AskedRoll['roll'], ReturnType<typeof made>][])('answers the card that asks for it: %s', (_case, asked, action) => {
+    expect(judge(asked, action)).toEqual({ verdict: 'accepted' });
+  });
+
+  it.each([
+    ['another skill', prc, made('skill', { skill: 'ste', ability: 'dex' })],
+    ['another ability', dex, made('save', { ability: 'con' })],
+    ['a check instead of a save', dex, made('ability', { ability: 'dex' })],
+    ['another tool', { kind: 'tool', tool: 'thief', ability: 'dex' }, made('tool', { tool: 'lute', ability: 'cha' })],
+    ['another weapon', attack, made('attack', { itemId: 'item000000000002', activityId: activity })],
+    ['another use of the weapon', attack, made('attack', { itemId: item, activityId: 'activity00000002' })],
+    ['the damage of another weapon', attack, made('damage', { itemId: 'item000000000002', activityId: activity })],
+    ['an attack instead of the damage', damage, made('attack', { itemId: item, activityId: activity })],
+    ['a skill for plain dice', { kind: 'dice', formula: '1d20 + 3' }, made('skill', { skill: 'prc' })],
+    ['initiative', { kind: 'initiative' }, made('ability', { ability: 'dex' })],
+    ['one that does not say what it was', prc, { ...made('skill'), sheet: undefined }],
+  ] as [string, AskedRoll['roll'], ReturnType<typeof made>][])('has nothing to do with a card for something else: %s', (_case, asked, action) => {
+    expect(judge(asked, action)).toEqual({ verdict: 'other' });
+  });
+
+  it.each([
+    ['another player', { author: { userId: 'player0000000002', name: 'Bob', isGm: false } }],
+    ['another character', { actor: { id: 'actor00000000002', ownedByAuthor: true } }],
+    ['a character that is not theirs', { actor: { id: ACTOR, ownedByAuthor: false } }],
+  ])('does not count of %s', (_case, by) => {
+    expect(judge(prc, made('skill', { skill: 'prc' }), {}, by)).toMatchObject({ verdict: 'refused' });
+  });
+
+  it('does not take damage while the attack it follows is not settled', () => {
+    expect(judge(attack, hurt())).toEqual({ verdict: 'refused', why: expect.stringMatching(/attack/) as string });
+  });
+
+  const skilled = (...rolls: RollData[]) => made('skill', { skill: 'prc', ability: 'wis' }, rolls);
+  const [plain, high, low] = [roll('1d20 + 3', 10, die(20, 7)), roll('2d20kh + 3', 18, die(20, 15, [7])), roll('2d20r1=1kl + 3', 10, die(20, 7, [15]))];
+
+  it.each([
+    ['dice that do not add up', skilled(roll('1d20 + 3', 25, die(20, 7)))],
+    ['a bonus no sheet has', skilled(roll('1d20 + 900', 907, die(20, 7)))],
+    ['two rolls at once', skilled(plain, plain)],
+  ])('is checked as one on a card is: %s', (_case, action) => {
+    const verdict = judge(prc, action);
+    expect(verdict).toMatchObject({ verdict: 'refused', why: expect.any(String) });
+    expect(verdict).not.toHaveProperty('because');
+  });
+
+  it.each([
+    ['advantage', { advantage: 'advantage' }, plain, 'advantage'],
+    ['advantage', { advantage: 'advantage' }, low, 'advantage'],
+    ['advantage', { advantage: 'advantage' }, high, null],
+    ['disadvantage', { advantage: 'disadvantage' }, plain, 'disadvantage'],
+    ['disadvantage', { advantage: 'disadvantage' }, high, 'disadvantage'],
+    ['disadvantage', { advantage: 'disadvantage' }, low, null],
+    ['advantage with an elven eye', { advantage: 'advantage' }, roll('3d20kh + 3', 18, die(20, 15, [7], [2])), null],
+    ['bonus dice', { bonus: '1d4' }, plain, 'bonus'],
+    ['bonus dice', { bonus: '1d4' }, roll('1d20 + 3 + 1d4', 12, die(20, 7), die(4, 2)), null],
+    // Nobody can tell it from the numbers of the sheet.
+    ['a fixed bonus', { bonus: '2' }, roll('1d20 + 3 + 2', 12, die(20, 7)), 'bonus'],
+    // The sheet gives it, or the player has chosen it. On a card it counts too.
+    ['nothing of the kind', {}, high, null],
+  ] as [string, Partial<AskedRoll>, RollData, string | null][])('is no answer without the %s that the card asks for: %o', (_what, how, result, because) => {
+    const verdict = judge(prc, skilled(result), how);
+    if (because) expect(verdict).toMatchObject({ verdict: 'refused', because });
+    else expect(verdict).toEqual({ verdict: 'accepted' });
+  });
+
+  it.each([
+    ['the usual ability', { ...prc, ability: 'str' }, skilled(plain), 'ability'],
+    ['the usual ability of a tool', { kind: 'tool', tool: 'thief', ability: 'int' }, made('tool', { tool: 'thief', ability: 'dex' }), 'ability'],
+    ['one hand', { ...attack, mode: 'twoHanded' }, made('attack', { itemId: item, activityId: activity, mode: 'oneHanded' }), 'mode'],
+    ['damage of another way to attack', { ...damage, mode: 'offhand' }, hurt({ mode: 'oneHanded' }), 'mode'],
+    ['the dice for one hand', { ...damage, mode: 'twoHanded' }, hurt({ twoHanded: false }), 'mode'],
+    ['the dice for both hands', { ...damage, mode: 'oneHanded' }, hurt({ twoHanded: true }), 'mode'],
+    ['ordinary damage', { ...damage, critical: true }, hurt(), 'critical'],
+    ['critical damage', damage, hurt({ critical: true }), 'not-critical'],
+    ['the lowest slot', { ...damage, scaling: 1 }, hurt(), 'slot'],
+  ] as [string, AskedRoll['roll'], ReturnType<typeof made>, string][])('is no answer with %s when the card asks for something else', (_what, asked, action, because) => {
+    expect(judge(asked, action)).toMatchObject({ verdict: 'refused', because });
   });
 });

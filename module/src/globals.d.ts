@@ -14,7 +14,7 @@ declare const Hooks: {
   on(
     name:
       | 'createCombat' | 'updateCombat' | 'deleteCombat' | 'createCombatant' | 'updateCombatant' | 'deleteCombatant'
-      | 'createActiveEffect' | 'deleteActiveEffect',
+      | 'createActiveEffect' | 'deleteActiveEffect' | 'createSetting' | 'updateSetting',
     run: () => void,
   ): number;
   /** `options.dnd5e.hp` holds the hit points as they were, if they changed. */
@@ -48,8 +48,8 @@ interface FoundryRoll {
   total: number;
   /** Every dice term, with those inside others. */
   dice: { faces: number; results: { result: number; active?: boolean; count?: number }[] }[];
-  /** `type` is the damage type `dnd5e` has settled on. */
-  options?: { type?: string };
+  /** `type` is the damage type `dnd5e` has settled on, and `target` what a d20 has to reach, if it knows. */
+  options?: { type?: string; isCritical?: boolean; target?: number };
   evaluate(options?: { allowInteractive: boolean }): Promise<FoundryRoll>;
   toMessage(
     data: { speaker: object; flavor?: string; whisper?: string[]; flags: FoundryFlags },
@@ -122,6 +122,7 @@ interface FoundryActor {
   system: DnD5eCharacter;
   testUserPermission(user: FoundryUser, level: 'OWNER'): boolean;
   update(changes: Record<string, unknown>): Promise<unknown>;
+  delete(): Promise<unknown>;
   createEmbeddedDocuments(type: 'Item', data: object[], options: { keepId: boolean }): Promise<unknown[]>;
   updateEmbeddedDocuments(type: 'Item', changes: ({ _id: string } & Record<string, unknown>)[]): Promise<unknown[]>;
   /** The data of a new token, as the prototype has it. */
@@ -148,7 +149,9 @@ interface DamagePart {
 
 interface DnD5eCharacter {
   abilities: Record<string, { value: number; mod: number; save: { value: number } }>;
-  skills: Record<string, { total: number; passive: number }>;
+  skills: Record<string, { ability?: string; total: number; passive: number }>;
+  /** Those the character is trained in. */
+  tools?: Record<string, { ability?: string }>;
   attributes: {
     movement?: { walk?: number | null };
     hp: { value: number; max: number; temp: number | null; effectiveMax: number };
@@ -187,6 +190,7 @@ interface FoundryItem {
     /** Of a weapon. */
     range?: { value: number | null; long: number | null; reach: number | null; units: string | null };
     attackModes?: { value?: string }[];
+    damage?: { base?: { denomination?: number | null; steppedDenomination?(): number | null }; versatile?: { denomination?: number | null } };
     ammunitionOptions?: { value: string; item?: FoundryItem }[];
   };
 }
@@ -251,6 +255,17 @@ interface FoundryToken {
   update(changes: object): Promise<unknown>;
 }
 
+interface FoundryWall {
+  id: string;
+  /** From and to, in pixels: x, y, x, y. */
+  c: number[];
+  /** `CONST.WALL_DOOR_TYPES`: 0 a wall, 1 a door, 2 a secret door. Only a Game Master sees and opens a secret one. */
+  door: number;
+  /** `CONST.WALL_DOOR_STATES`: 0 closed, 1 open, 2 locked. */
+  ds: number;
+  update(changes: { door: number }): Promise<unknown>;
+}
+
 interface FoundryScene {
   id: string;
   name: string;
@@ -258,6 +273,7 @@ interface FoundryScene {
   flags?: FoundryFlags;
   _stats?: { compendiumSource?: string | null };
   tokens: FoundryCollection<FoundryToken>;
+  walls: FoundryCollection<FoundryWall>;
   /** In pixels. The map lies inside the padding. */
   dimensions: { sceneX: number; sceneY: number; sceneWidth: number; sceneHeight: number };
   grid: {
@@ -269,7 +285,8 @@ interface FoundryScene {
     getTopLeftPoint(offset: { i: number; j: number }): FoundryPoint;
   };
   activate(): Promise<unknown>;
-  createEmbeddedDocuments(type: 'Token', data: object[]): Promise<FoundryToken[]>;
+  createEmbeddedDocuments(type: 'Token', data: object[], options: { keepId: true }): Promise<FoundryToken[]>;
+  deleteEmbeddedDocuments(type: 'Token', ids: string[]): Promise<unknown[]>;
 }
 
 interface FoundryCombatant {
@@ -299,7 +316,7 @@ interface FoundryCombat {
 }
 
 declare const Combat: { implementation: { create(data: object): Promise<FoundryCombat | undefined> } };
-declare const Actor: { implementation: { create(data: object[]): Promise<FoundryActor[]> } };
+declare const Actor: { implementation: { create(data: object[], options?: { keepId: true }): Promise<FoundryActor[]> } };
 declare const Scene: { implementation: { create(data: object): Promise<FoundryScene | undefined> } };
 declare const canvas: { ready: boolean; scene: { id: string } | null };
 
@@ -356,7 +373,7 @@ declare const CONFIG: {
   DND5E: {
     abilities: Record<string, { label: string }>;
     skills: Record<string, { label: string }>;
-    tools: Record<string, unknown>;
+    tools: Record<string, { ability?: string }>;
   };
 };
 
@@ -367,7 +384,11 @@ declare class FoundryApplication {
   _renderHTML(context: object, options: object): Promise<HTMLElement>;
   _replaceHTML(result: HTMLElement, content: HTMLElement, options: object): void;
 }
-declare const foundry: { applications: { api: { ApplicationV2: typeof FoundryApplication } }; utils: { randomID(): string } };
+/** Cleans and checks a number, and makes the input for it: a slider if it has a step. */
+declare class FoundryNumberField {
+  constructor(options: { required: boolean; nullable: boolean; min: number; max: number });
+}
+declare const foundry: { applications: { api: { ApplicationV2: typeof FoundryApplication } }; data: { fields: { NumberField: typeof FoundryNumberField } }; utils: { randomID(): string } };
 
 declare const game: {
   version: string;
@@ -387,7 +408,7 @@ declare const game: {
     register(
       namespace: string,
       key: string,
-      setting: { scope: 'client' | 'world'; config: boolean; type: ObjectConstructor | ArrayConstructor; default: object },
+      setting: { scope: 'client' | 'world'; config: boolean; type: ObjectConstructor | ArrayConstructor | FoundryNumberField; default: object | number; name?: string; hint?: string },
     ): void;
     /** `restricted` leaves it to those who may change settings. */
     registerMenu(

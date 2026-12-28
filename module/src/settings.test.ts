@@ -1,7 +1,7 @@
 // @vitest-environment happy-dom
 import { MODULE_ID } from '@dungeon/shared';
 import { beforeEach, describe, expect, it, vi } from 'vitest';
-import { companionForm, companionMenu, companionsAfter, compendiumForm, compendiumMenu, readUnticked, registerSettings, untickedAfter } from './settings';
+import { companionForm, companionMenu, companionsAfter, compendiumForm, compendiumMenu, readQuietSeconds, readUnticked, registerSettings, untickedAfter } from './settings';
 
 const pack = (collection: string, title: string, documentName = 'Item', packageType = 'module') => ({
   collection, title, documentName, metadata: { packageName: collection.split('.')[0] ?? '', packageType },
@@ -14,7 +14,10 @@ const settings = { register: vi.fn(), registerMenu: vi.fn(), get: vi.fn<() => un
 beforeEach(() => {
   vi.clearAllMocks();
   class ApplicationV2 {}
-  vi.stubGlobal('foundry', { applications: { api: { ApplicationV2 } } });
+  class NumberField {
+    constructor(public options: object) {}
+  }
+  vi.stubGlobal('foundry', { applications: { api: { ApplicationV2 } }, data: { fields: { NumberField } } });
   vi.stubGlobal('game', { settings, packs, user: { isGM: true } });
 });
 
@@ -48,6 +51,23 @@ it('keeps what was unticked and is not installed now', () => {
 it.each([[undefined], [null], [{}], ['x'], [[1, 'a.b']]])('reads a setting that holds %j', (value) => {
   settings.get.mockReturnValueOnce(value);
   expect(readUnticked()).toEqual(Array.isArray(value) ? ['a.b'] : []);
+});
+
+describe('the quiet time', () => {
+  it('is a setting of the world that a Game Master types in, with no reload', () => {
+    registerSettings();
+    const [, , setting] = settings.register.mock.calls.find(([, key]) => key === 'quietSeconds') as [string, string, { type: { options: object } }];
+    expect(setting).toMatchObject({ scope: 'world', config: true, default: 8, name: expect.any(String), hint: expect.stringMatching(/seconds/) });
+    expect(setting).not.toHaveProperty('requiresReload');
+    // With a step it would be a slider.
+    expect(setting.type.options).toEqual({ required: true, nullable: true, min: 1, max: 300 });
+  });
+
+  it.each([[8, 8], [1, 1], [300, 300], [2.5, 2.5], [0, 8], [301, 8], [null, 8], ['20', 8], [Number.NaN, 8], [undefined, 8], [{}, 8]])('that holds %j counts as %d s', (value, seconds) => {
+    settings.get.mockReturnValueOnce(value);
+    expect(readQuietSeconds()).toBe(seconds);
+    expect(settings.get).toHaveBeenCalledWith(MODULE_ID, 'quietSeconds');
+  });
 });
 
 describe('the menu', () => {

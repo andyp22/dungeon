@@ -20,6 +20,7 @@ export const squareSchema = z.strictObject({ col: z.int().min(0).max(10_000), ro
 export type Square = z.infer<typeof squareSchema>;
 /** Where a token is. It may stand outside the map. */
 export const placeSchema = z.strictObject({ col: z.int(), row: z.int() });
+export type Place = z.infer<typeof placeSchema>;
 
 const title = z.string().max(LIMITS.name);
 export const hpSchema = z.strictObject({ value: z.number(), temp: z.number() });

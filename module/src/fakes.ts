@@ -24,6 +24,7 @@ export function fakeFoundry() {
     closeRollRequest: vi.fn<Foundry['closeRollRequest']>(() => Promise.resolve({ found: true })),
     rollDice: vi.fn<Foundry['rollDice']>(() => Promise.resolve({ roll: { formula: '1d20', total: 7, dice: [{ faces: 20, results: [{ result: 7, active: true }] }] } })),
     fight: vi.fn<Foundry['fight']>(() => null),
+    quietSeconds: vi.fn(() => 8),
     waiting: [] as ActionEvent[],
     waitingActions: () => fake.waiting,
     actionReceived: vi.fn((id: string) => void (fake.waiting = fake.waiting.filter(({ messageId }) => messageId !== id))),

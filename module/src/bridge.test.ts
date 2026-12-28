@@ -308,6 +308,24 @@ describe('what a player did in Foundry', () => {
   });
 });
 
+describe('the quiet time', () => {
+  const told = () => latest().sent.filter((message) => message.type === 'settings').map((message) => message.quietSeconds);
+
+  it('is told on every connection, before the fight, and whenever it has changed', async () => {
+    await latest().welcome();
+    expect(told()).toEqual([8]);
+    expect(latest().sent.map(({ type }) => type)).toEqual(['hello', 'settings', 'fight']);
+    foundry.quietSeconds.mockReturnValue(30);
+    bridge.chatChanged();
+    bridge.chatChanged();
+    expect(told()).toEqual([8, 30]);
+    latest().close(1006);
+    await vi.advanceTimersByTimeAsync(1000);
+    await latest().welcome();
+    expect(told()).toEqual([30]);
+  });
+});
+
 describe('the fight', () => {
   const fight = (round: number): Fight => ({ id: 'fight00000000001', round, turn: null, order: [] });
   const told = () => latest().sent.filter((message) => message.type === 'fight').map((message) => message.fight?.round ?? null);

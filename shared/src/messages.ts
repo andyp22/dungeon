@@ -1,11 +1,11 @@
 import { z } from 'zod';
 import { foundryIdSchema, requestIdSchema } from './ids';
 import { describeIssues } from './issues';
-import { LIMITS } from './limits';
+import { LIMITS, QUIET_SECONDS } from './limits';
 import { creatureIdSchema, fightSchema, hpSchema, placeSchema } from './scene';
 
 /** Raise this when a change to these messages or to a command would break the other side. */
-export const PROTOCOL_VERSION = 5;
+export const PROTOCOL_VERSION = 6;
 
 /** The WebSocket close code when a newer DM client takes over. The older one must not come back. */
 export const CLOSE_REPLACED = 4001;
@@ -140,6 +140,23 @@ const title = z.string().max(LIMITS.name);
 const targetSchema = z.strictObject({ id: creatureIdSchema.nullable(), name: title, ac: z.number().nullable() });
 const targets = z.array(targetSchema).max(LIMITS.targets);
 
+/** The open requests that were put to this author and character before this, by their place in the chat, oldest first. */
+const cards = z.array(requestIdSchema).max(LIMITS.cards).optional();
+const key = z.string().max(64).optional();
+const sheetRollSchema = z.strictObject({
+  skill: key,
+  tool: key,
+  /** Of a check or save the one that was rolled, and of a skill or tool the usual one of the sheet. */
+  ability: key,
+  itemId: key,
+  activityId: key,
+  /** The way to attack. Of damage that of its attack, if that is known. */
+  mode: key,
+  /** Whether the dice of a versatile weapon are those for both hands. */
+  twoHanded: z.boolean().optional(),
+  critical: z.boolean().optional(),
+});
+
 /**
  * Something a person did in Foundry on their own, without being asked: used an item, rolled with a
  * sheet, moved a token or changed hit points. The first two are read from chat messages, which the
@@ -155,7 +172,16 @@ const actionSchema = z.strictObject({
   /** The other players have not seen it. */
   private: z.boolean(),
   action: z.discriminatedUnion('kind', [
-    z.strictObject({ kind: z.literal('use'), item: title, activity: title.nullable(), spellLevel: z.number().nullable(), targets }),
+    z.strictObject({
+      kind: z.literal('use'),
+      item: title,
+      activity: title.nullable(),
+      spellLevel: z.number().nullable(),
+      targets,
+      /** It took a spell slot, a use or the like. */
+      spent: z.literal(true).optional(),
+      cards,
+    }),
     z.strictObject({
       kind: z.literal('roll'),
       /** What `dnd5e` calls it: attack, damage, save, skill, ability. */
@@ -163,6 +189,9 @@ const actionSchema = z.strictObject({
       item: title.nullable(),
       rolls: z.array(rollSchema).min(1).max(LIMITS.rolls),
       targets,
+      /** What exactly was rolled, as `dnd5e` names it. */
+      sheet: sheetRollSchema.optional(),
+      cards,
     }),
     z.strictObject({ kind: z.literal('move'), from: placeSchema, to: placeSchema, feet: z.number() }),
     z.strictObject({ kind: z.literal('hp'), before: hpSchema, after: hpSchema }),
@@ -172,7 +201,11 @@ const actionSchema = z.strictObject({
 /** The fight as it stands. Sent on every connection and after every change; the last one counts. */
 const fightMessageSchema = z.strictObject({ type: z.literal('fight'), fight: fightSchema.nullable() });
 
+/** What the Game Master has set for the world. Sent on every connection and after every change. */
+const settingsSchema = z.strictObject({ type: z.literal('settings'), quietSeconds: z.number().min(QUIET_SECONDS.min).max(QUIET_SECONDS.max) });
+
 const moduleMessageSchema = z.discriminatedUnion('type', [
+  settingsSchema,
   actionSchema,
   fightMessageSchema,
   helloSchema,
@@ -225,6 +258,7 @@ export type ServiceMessage = z.infer<typeof serviceMessageSchema>;
 export type CommandEnvelope = z.infer<typeof commandSchema>;
 export type CommandResult = z.infer<typeof commandResultSchema>;
 export type ChatEvent = z.infer<typeof chatSchema>;
+export type WorldSettings = Omit<z.infer<typeof settingsSchema>, 'type'>;
 export type RollResultEvent = z.infer<typeof rollResultSchema>;
 export type ActionEvent = z.infer<typeof actionSchema>;
 export type PlayerAction = ActionEvent['action'];

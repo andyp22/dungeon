@@ -2,7 +2,7 @@ import { afterEach, describe, expect, it, vi } from 'vitest';
 import { findCreature } from './creatures';
 import { addToken, compendiumDocument, companionFlags, makeActor, makeScene, stubWorld } from './fake-world';
 import { Rejection } from './rejection';
-import { activateScene, createCompanion, moveToken, spawn } from './scenes';
+import { activateScene, createCompanion, moveToken, revealDoor, spawn } from './scenes';
 
 afterEach(() => vi.unstubAllGlobals());
 
@@ -86,9 +86,9 @@ it.each([true, false])('monsters bring no writing for the Game Master with them,
 });
 
 describe('moving', () => {
-  function onMap(walls?: Parameters<typeof makeScene>[0]) {
+  function onMap(options?: Parameters<typeof makeScene>[0]) {
     const goblin = makeActor();
-    const cave = makeScene(walls);
+    const cave = makeScene(options);
     stubWorld({ actors: [goblin], scenes: [cave] });
     const token = addToken(as(cave), { actorId: goblin.id, x: 500, y: 400 });
     return { cave, goblin, token, id: `${cave.id}.${token.id}` };
@@ -108,7 +108,7 @@ describe('moving', () => {
 
   it.each([
     ['off the map', {}, { col: 20, row: 0 }, /map/],
-    ['through a wall', { walls: () => true }, { col: 2, row: 0 }, /wall/],
+    ['through a wall', { blocks: () => true }, { col: 2, row: 0 }, /wall/],
   ])('does not go %s', async (_case, options, to, why) => {
     const { id, token } = onMap(options);
     await expect(moveToken({ creatureId: id, path: [to] })).rejects.toThrow(why);
@@ -148,11 +148,45 @@ describe('showing a scene', () => {
     const { id } = await activateScene({ entry: 'e' }, from(map));
     expect(create.scene.mock.calls[0]?.[0]).toMatchObject({
       tokens: [], notes: [], regions: [], drawings: [], tiles: [{ hidden: false }], sounds: [], lights: [{ x: 1 }], active: false,
-      // A secret door is copied as a wall like any other.
-      walls: [{ c: [1] }, { c: [2], door: 1, ds: 2 }, { c: [3], door: 0, ds: 0 }],
+      walls: [{ c: [1] }, { c: [2], door: 1, ds: 2 }, { c: [3], door: 2, ds: 2, doorSound: 'stone', flags: {} }],
     });
-    expect(JSON.stringify(create.scene.mock.calls)).not.toMatch(/TRAITOR|stone/);
+    expect(JSON.stringify(create.scene.mock.calls)).not.toContain('TRAITOR');
     expect((await activateScene({ entry: 'e' }, from(map))).id).toBe(id);
     expect(create.scene).toHaveBeenCalledOnce();
+  });
+});
+
+describe('a secret door that is found', () => {
+  const door = (changes: object = {}) => ({ c: [900, 400, 900, 500], door: 2, ds: 0, ...changes });
+  function cave(changes: object = {}) {
+    const scene = makeScene({ walls: [{ c: [500, 400, 600, 400] }, door(changes)] });
+    stubWorld({ scenes: [scene] });
+    const [wall, found] = [...as(scene).walls];
+    if (!wall || !found) throw new Error('no walls');
+    // eslint-disable-next-line @typescript-eslint/unbound-method -- mocks
+    return { wall, found, updates: [wall.update, found.update] as const, args: { sceneId: scene.id, doorId: found.id } };
+  }
+
+  it('becomes a door like any other, as shut as it was', async () => {
+    const { found, updates, args } = cave();
+    expect(await revealDoor(args)).toEqual({ at: { col: 4, row: 0 }, locked: false });
+    expect(updates[1]).toHaveBeenCalledExactlyOnceWith({ door: 1 });
+    expect(found.ds).toBe(0);
+    expect(updates[0]).not.toHaveBeenCalled();
+  });
+
+  it('is changed once, though the record of it was lost', async () => {
+    const { updates, args } = cave({ ds: 2 });
+    expect(await revealDoor(args)).toEqual({ at: { col: 4, row: 0 }, locked: true });
+    expect(await revealDoor(args)).toEqual({ at: { col: 4, row: 0 }, locked: true });
+    expect(updates[1]).toHaveBeenCalledOnce();
+  });
+
+  it('is not made of a wall, nor where there is none', async () => {
+    const { wall, updates, args } = cave();
+    await expect(revealDoor({ ...args, doorId: wall.id })).rejects.toThrow(Rejection);
+    await expect(revealDoor({ ...args, doorId: 'wall999999999999' })).rejects.toThrow(Rejection);
+    await expect(revealDoor({ ...args, sceneId: 'scene99999999999' })).rejects.toThrow(Rejection);
+    expect(updates[0]).not.toHaveBeenCalled();
   });
 });

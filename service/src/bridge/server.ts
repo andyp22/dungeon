@@ -11,6 +11,7 @@ import {
   MAX_PAYLOAD_BYTES,
   PROTOCOL_VERSION,
   type ServiceMessage,
+  type WorldSettings,
   parseModuleMessage,
 } from '@dungeon/shared';
 import { type WebSocket, WebSocketServer } from 'ws';
@@ -51,6 +52,8 @@ export interface BridgeOptions {
   onAction: (event: ActionEvent, client: ModuleClient) => Promise<void>;
   /** Called on every connection and after every change, with the fight under way. */
   onFight: (fight: Fight | null, client: ModuleClient) => void;
+  /** Called on every connection and after every change, with what is set for the world. */
+  onSettings: (settings: WorldSettings, client: ModuleClient) => void;
   /** Called each time a module has been let in. */
   onConnect: (client: ModuleClient) => void;
   log: (message: string) => void;
@@ -77,7 +80,7 @@ const digest = (text: string) => createHash('sha256').update(text).digest();
 const sameToken = (a: string, b: string) => timingSafeEqual(digest(a), digest(b));
 
 /** The WebSocket server the module connects to. Has one authenticated client at a time. */
-export async function startBridge({ host, port, token, onChat, onRoll, onAction, onFight, onConnect, log, timing = TIMING }: BridgeOptions): Promise<Bridge> {
+export async function startBridge({ host, port, token, onChat, onRoll, onAction, onFight, onSettings, onConnect, log, timing = TIMING }: BridgeOptions): Promise<Bridge> {
   let active: { socket: WebSocket; client: ModuleClient } | null = null;
   let healthyAt = 0;
   let blocked: string | null = null;
@@ -169,6 +172,8 @@ export async function startBridge({ host, port, token, onChat, onRoll, onAction,
           return take(message.messageId, () => onAction(message, client));
         case 'fight':
           return onFight(message.fight, client);
+        case 'settings':
+          return onSettings({ quietSeconds: message.quietSeconds }, client);
         default:
           log(`Ignored an unexpected ${message.type} from the module`);
       }

@@ -1,10 +1,10 @@
-import type { Fight, PlayerAction, RollData } from '@dungeon/shared';
+import type { Fight, PlayerAction, RollData, RollLacks } from '@dungeon/shared';
 import { type SQL, and, asc, desc, eq, gt, inArray, isNotNull, isNull, ne, or, sql } from 'drizzle-orm';
 import type { PgColumn } from 'drizzle-orm/pg-core';
 import type { ModuleClient } from '../bridge/server';
 import { current, fightKey, roundBefore, roundOf, waitsForPlayer } from '../dm/fight';
 import type { TokenCounts } from '../dm/providers/types';
-import type { AskedRoll } from '../dm/rolls';
+import type { AskedRoll, Verdict } from '../dm/rolls';
 import type { Database } from './client';
 import { type TurnKind, events, gmNotes, npcs, playerActions, playerMessages, rollRequests, summaries, tokenUsage, toolCalls, turns } from './schema';
 
@@ -149,6 +149,10 @@ const actionColumns = {
 };
 /** What the DM has to react to in a fight. A move alone can wait. */
 const significant = sql`${playerActions.action} ->> 'kind' in ('use', 'roll')`;
+/** What was done when this card stood in the chat already. Never told by the time: the clock of the database can jump. */
+const afterCard = (requestId: string) => sql`${playerActions.action} -> 'cards' @> ${JSON.stringify([requestId])}::jsonb`;
+/** What no turn has been told of, and should be. */
+const waiting = and(isNull(playerActions.turnId), isNull(playerActions.forCard));
 
 /**
  * Everything the service keeps of one game. This is the only way to the tables, and every query goes
@@ -209,7 +213,7 @@ export function gameStore(db: Database, { worldId, userId }: ModuleClient) {
     const [last] = await from
       .select({ ms: sql<string | null>`extract(epoch from clock_timestamp() - max(${playerActions.createdAt})) * 1000` })
       .from(playerActions)
-      .where(mine(playerActions, isNull(playerActions.turnId), significant));
+      .where(mine(playerActions, waiting, significant));
     return last?.ms == null ? null : Number(last.ms);
   }
 
@@ -235,7 +239,7 @@ export function gameStore(db: Database, { worldId, userId }: ModuleClient) {
     tx
       .update(playerActions)
       .set({ turnId: turn.id })
-      .where(mine(playerActions, isNull(playerActions.turnId), claimable(turn.privateTo), ids && inArray(playerActions.actionId, ids)));
+      .where(mine(playerActions, waiting, claimable(turn.privateTo), ids && inArray(playerActions.actionId, ids)));
 
   /** Finished turns that no summary covers. A recap is no part of the story. */
   const story = async (order: SQL, limit: number) => {
@@ -322,8 +326,8 @@ export function gameStore(db: Database, { worldId, userId }: ModuleClient) {
       const { privateTo } = found(turn);
       const list = (condition: SQL | undefined) => db.select(actionColumns).from(playerActions).where(mine(playerActions, condition)).orderBy(asc(playerActions.seq));
       return {
-        own: await list(or(eq(playerActions.turnId, turnId), and(isNull(playerActions.turnId), claimable(privateTo)))),
-        elsewhere: privateTo === null ? [] : await list(and(isNull(playerActions.turnId), eq(playerActions.private, false))),
+        own: await list(or(eq(playerActions.turnId, turnId), and(waiting, claimable(privateTo)))),
+        elsewhere: privateTo === null ? [] : await list(and(waiting, eq(playerActions.private, false))),
       };
     },
 
@@ -516,7 +520,7 @@ export function gameStore(db: Database, { worldId, userId }: ModuleClient) {
     rollPosted: async (requestId: string, asked: string[]): Promise<void> => {
       await db
         .update(rollRequests)
-        .set({ asked, postedAt: sql`now()` })
+        .set({ asked, postedAt: sql`now()`, postedAfter: sql`(select coalesce(max(${playerMessages.seq}), 0) from ${playerMessages} where ${mine(playerMessages)})` })
         .where(and(thisRoll(requestId), isNull(rollRequests.postedAt)));
     },
 
@@ -539,21 +543,75 @@ export function gameStore(db: Database, { worldId, userId }: ModuleClient) {
         return 'accepted';
       }),
 
-    /** Where a posted request stands, by the clock of the database. */
-    async rollStatus(requestId: string): Promise<{ result: RollData[] | null; closed: boolean; waitedMs: number; typedMs: number | null }> {
+    /**
+     * Takes a roll that a player made on the sheet as the answer to the first of these requests that
+     * it fits, once: the same message again is known. If it fits none and one refuses it, it is
+     * `held`: kept with that request, so that it is not taken for something the player did on their
+     * own. The use of the item goes with it, as the sheet posts that before its roll. Rejects while it
+     * is not known who was asked.
+     */
+    answerFromSheet: (
+      done: DoneAction & { action: Extract<PlayerAction, { kind: 'roll' }> },
+      requestIds: string[],
+      judge: (open: { actorId: string; asked: string[]; request: AskedRoll }) => Verdict,
+    ): Promise<{ answered: boolean; held: boolean; refusals: string[] }> =>
+      db.transaction(async (tx) => {
+        const { actionId, action: { rolls, item } } = done;
+        const refusals: string[] = [];
+        const [before] = await tx.select({ id: rollRequests.requestId }).from(rollRequests).where(mine(rollRequests, eq(rollRequests.answeredBy, actionId)));
+        if (before) return { answered: true, held: false, refusals };
+        const keepUse = async (requestId: string, { actorId, asked }: { actorId: string; asked: string[] }) => {
+          if (item === null) return;
+          await tx.update(playerActions).set({ forCard: requestId }).where(mine(
+            playerActions, waiting, eq(playerActions.creatureId, actorId), inArray(playerActions.authorId, asked), afterCard(requestId),
+            sql`${playerActions.action} ->> 'kind' = 'use'`, sql`${playerActions.action} ->> 'item' = ${item}`,
+          ));
+        };
+        let refusedBy: { requestId: string; actorId: string; asked: string[] } | undefined;
+        for (const requestId of requestIds) {
+          const [open] = await tx.select().from(rollRequests).where(thisRoll(requestId)).for('update');
+          if (!open || open.closedAt) continue;
+          const { actorId, asked, request } = open;
+          if (!asked) throw new Error('The roll request is not confirmed yet');
+          const judged = judge({ actorId, asked, request });
+          if (judged.verdict === 'accepted') {
+            await tx.update(rollRequests).set({ result: rolls, closedAt: sql`now()`, answeredBy: actionId }).where(thisRoll(requestId));
+            await keepUse(requestId, { actorId, asked });
+            return { answered: true, held: false, refusals };
+          }
+          if (judged.verdict === 'refused') {
+            refusals.push(judged.why);
+            refusedBy ??= { requestId, actorId, asked };
+            if (judged.because) await tx.update(rollRequests).set({ refused: judged.because }).where(thisRoll(requestId));
+          }
+        }
+        if (!refusedBy) return { answered: false, held: false, refusals };
+        await tx.insert(playerActions).values({ ...done, ...game, forCard: refusedBy.requestId }).onConflictDoNothing({ target: [playerActions.worldId, playerActions.userId, playerActions.actionId] });
+        await keepUse(refusedBy.requestId, refusedBy);
+        return { answered: false, held: true, refusals };
+      }),
+
+    /** What players used up on the sheet to roll for a request. */
+    async spentFor(requestId: string): Promise<{ item: string; spellLevel: number | null }[]> {
+      const rows = await db.select({ action: playerActions.action }).from(playerActions).where(mine(playerActions, eq(playerActions.forCard, requestId))).orderBy(asc(playerActions.seq));
+      return rows.flatMap(({ action }) => (action.kind === 'use' && action.spent ? [{ item: action.item, spellLevel: action.spellLevel }] : []));
+    },
+
+    /** Where a posted request stands. The clock of the database only says how long ago, and not what came first. `because` is why a roll on the sheet did not count. */
+    async rollStatus(requestId: string): Promise<{ result: RollData[] | null; closed: boolean; waitedMs: number; typedMs: number | null; because: RollLacks | null }> {
       const since = (time: SQL) => sql<string | null>`extract(epoch from clock_timestamp() - ${time}) * 1000`;
       const [request] = await db
-        .select({ actorId: rollRequests.actorId, result: rollRequests.result, closedAt: rollRequests.closedAt, asked: rollRequests.asked, postedAt: rollRequests.postedAt, waited: since(sql`${rollRequests.postedAt}`) })
+        .select({ actorId: rollRequests.actorId, result: rollRequests.result, closedAt: rollRequests.closedAt, asked: rollRequests.asked, refused: rollRequests.refused, postedAt: rollRequests.postedAt, postedAfter: rollRequests.postedAfter, waited: since(sql`${rollRequests.postedAt}`) })
         .from(rollRequests)
         .where(thisRoll(requestId));
       if (!request) throw new Error('There is no such roll request in this game');
-      const { asked, postedAt } = request;
+      const { asked, postedAt, postedAfter } = request;
       const [typed] =
         asked?.length && postedAt
           ? await db
               .select({ ms: since(sql`min(${playerMessages.createdAt})`) })
               .from(playerMessages)
-              .where(mine(playerMessages, isNull(playerMessages.turnId), inArray(playerMessages.authorId, asked), sql`${playerMessages.createdAt} > (select ${rollRequests.postedAt} from ${rollRequests} where ${thisRoll(requestId)})`))
+              .where(mine(playerMessages, isNull(playerMessages.turnId), inArray(playerMessages.authorId, asked), gt(playerMessages.seq, postedAfter ?? 0)))
           : [];
       // Using the sheet and not the card is as good a sign that they have missed it.
       const [rolled] =
@@ -561,7 +619,7 @@ export function gameStore(db: Database, { worldId, userId }: ModuleClient) {
           ? await db
               .select({ ms: since(sql`min(${playerActions.createdAt})`) })
               .from(playerActions)
-              .where(mine(playerActions, significant, eq(playerActions.creatureId, request.actorId), inArray(playerActions.authorId, asked), sql`${playerActions.createdAt} > (select ${rollRequests.postedAt} from ${rollRequests} where ${thisRoll(requestId)})`))
+              .where(mine(playerActions, significant, eq(playerActions.creatureId, request.actorId), inArray(playerActions.authorId, asked), afterCard(requestId)))
           : [];
       const instead = [typed?.ms, rolled?.ms].flatMap((ms) => (ms == null ? [] : [Number(ms)]));
       return {
@@ -569,6 +627,7 @@ export function gameStore(db: Database, { worldId, userId }: ModuleClient) {
         closed: request.closedAt !== null,
         waitedMs: Number(request.waited ?? 0),
         typedMs: instead.length ? Math.max(...instead) : null,
+        because: request.refused,
       };
     },
 

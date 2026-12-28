@@ -7,7 +7,7 @@ const accepts = (name: string, args: unknown) => parseCommand({ type: 'command',
 const reads = (message: object) => parseModuleMessage(JSON.stringify(message)).ok;
 
 it('has a protocol of its own', () => {
-  expect(PROTOCOL_VERSION).toBe(5);
+  expect(PROTOCOL_VERSION).toBe(6);
 });
 
 it.each([[ACTOR, true], [TOKEN, true], ['Goblin', false], [`${TOKEN}.${ACTOR}`, false], [`${ACTOR}.`, false]])('whether %s names a creature: %s', (id, valid) => {
@@ -26,9 +26,11 @@ describe('the commands of a scene and a fight', () => {
     ['spawn', { creatureId: ACTOR, count: 1, disposition: 'friendly', onMap: true }],
     ['create_companion', { entry: 'Compendium.a.b.Actor.abcdefghij123456', name: 'Mira' }],
     ['move_token', { creatureId: TOKEN, path: [{ col: 1, row: 0 }] }],
+    ['reveal_door', { sceneId: 'scene00000000001', doorId: 'wall000000000001' }],
     ['start_combat', { fighters: [{ creatureId: ACTOR, initiative: 14 }, { creatureId: TOKEN }], surprised: [TOKEN] }],
     ['next_turn', { fightId: 'fight00000000001', round: 1, combatant: 'combatant0000001' }],
     ['end_combat', { fightId: 'fight00000000001' }],
+    ['remove_monsters', { keep: ['Goblin 2', TOKEN] }],
     ['use_item', { creatureId: TOKEN, item: 'Scimitar', targets: [ACTOR], advantage: 'normal', roll: true }],
     ['use_item', { creatureId: ACTOR, item: 'Fire Bolt', activity: 'attack', targets: [], slotLevel: 2, mode: 'thrown', advantage: 'normal', bonus: '1d4', roll: false }],
     ['roll_for', { creatureId: TOKEN, roll: { kind: 'save', ability: 'dex' }, advantage: 'normal' }],
@@ -72,12 +74,18 @@ describe('what the module tells of a fight', () => {
   it.each([
     ['a fight', { type: 'fight', fight }],
     ['no fight', { type: 'fight', fight: null }],
+    ['an item used that took a slot', { ...action, action: { kind: 'use', item: 'Fire Bolt', activity: 'attack', spellLevel: 1, targets: [], spent: true, cards: ['turn-1-1'] } }],
     ['an item used', { ...action, action: { kind: 'use', item: 'Longsword', activity: 'attack', spellLevel: null, targets: [{ id: TOKEN, name: 'Goblin', ac: 15 }] } }],
     ['a roll', { ...action, action: { kind: 'roll', roll: 'damage', item: 'Longsword', rolls: [roll], targets: [] } }],
+    ['a roll with what the sheet was asked for', { ...action, action: { kind: 'roll', roll: 'attack', item: 'Longsword', rolls: [roll], targets: [], sheet: { itemId: 'item000000000001', activityId: 'dnd5eactivity000', mode: 'twoHanded', twoHanded: true, critical: true }, cards: ['turn-1-1'] } }],
     ['a move', { ...action, action: { kind: 'move', from: { col: 1, row: 1 }, to: { col: 3, row: 1 }, feet: 10 } }],
     ['hit points', { ...action, action: { kind: 'hp', before: { value: 9, temp: 0 }, after: { value: 4, temp: 0 } } }],
   ])('%s is read', (_case, message) => {
     expect(reads(message)).toBe(true);
+  });
+
+  it.each([[{}, true], [{ because: 'advantage' }, true], [{ because: 'the king is a traitor' }, false]])('a reminder with %o is taken: %s', (args, valid) => {
+    expect(accepts('remind_roll', { requestId: 'r', ...args })).toBe(valid);
   });
 
   it('refuses a roll no honest dice give', () => {

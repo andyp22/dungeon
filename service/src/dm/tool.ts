@@ -27,9 +27,13 @@ export interface Acting {
   ask: (actorId: string, request: AskedRoll & { reason?: string | undefined }, part?: string) => Promise<Asked>;
 }
 
-export type Asked =
+export type Asked = {
+  /** What the player used up on the sheet to make the roll there. */
+  spent?: { item: string; spellLevel: number | null }[];
+} & (
   | { rolled: true; roll: RollData; /** Damage can be several. */ rolls: RollData[] }
-  | { rolled: false; why: 'nobody rolled' | 'the player wrote or did something else but did not roll' | 'the card may not have been shown' };
+  | { rolled: false; why: string }
+);
 
 /** Asks Foundry for something and changes nothing. Throws `Refused` when it cannot be had. */
 export type Look = <Name extends CommandName>(name: Name, args: CommandArgs<Name>) => Promise<CommandData<Name>>;

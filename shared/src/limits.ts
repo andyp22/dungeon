@@ -18,6 +18,8 @@ export const LIMITS = {
   dice: 100,
   /** Foundry rolls at most 999 dice in a term; explosions and rerolls add more. */
   results: 2_000,
+  /** Roll cards that one roll could answer. */
+  cards: 20,
   /** The words on a roll card. */
   label: 300,
   /** Compendium entries in one answer. */
@@ -35,6 +37,9 @@ export const LIMITS = {
   /** Creatures put on the map at once. */
   spawn: 20,
 } as const;
+
+/** How long a player must have done nothing in Foundry before the DM reacts to what they did in a fight. */
+export const QUIET_SECONDS = { min: 1, max: 300, default: 8 } as const;
 
 /**
  * The largest WebSocket message to accept. The service must pass this to its WebSocket server,

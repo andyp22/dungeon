@@ -1,5 +1,5 @@
 import { type CommandArgs, type CommandData, MODULE_ID } from '@dungeon/shared';
-import { activeScene, findCreature, flagOf, readFight, startedCombat } from './creatures';
+import { activeScene, findCreature, flagOf, isOwnToken, readFight, startedCombat } from './creatures';
 import { Rejection } from './rejection';
 
 export { readFight };
@@ -21,8 +21,13 @@ export async function startCombat(id: string, { fighters, surprised }: CommandAr
     combat = await Combat.implementation.create({ scene: scene?.id ?? null, active: true, combatants, flags: { [MODULE_ID]: { fight: id, surprised } } });
     if (!combat) throw new Error('Foundry did not make the fight');
   }
-  // Whoever ends the fight, those without a token are not here any more after it.
-  for (const { token, actor } of combat.turns) if (!token && actor && flagOf(actor, 'spawn') !== undefined) await actor.update({ [`flags.${MODULE_ID}.fought`]: true });
+  // So that the DM can remove them after it, whoever ends the fight.
+  const fought = { [`flags.${MODULE_ID}.fought`]: true };
+  for (const { token, actor } of combat.turns) {
+    if (token) {
+      if (isOwnToken(token) && flagOf(token, 'fought') !== true) await token.update(fought);
+    } else if (actor && flagOf(actor, 'spawn') !== undefined) await actor.update(fought);
+  }
   if (!combat.started) await combat.startCombat();
   const fight = readFight();
   if (!fight) throw new Error('The fight did not start');

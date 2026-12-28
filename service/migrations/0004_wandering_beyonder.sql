@@ -1,0 +1,1 @@
+ALTER TABLE "player_actions" ADD COLUMN "for_card" text;

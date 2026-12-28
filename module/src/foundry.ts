@@ -1,8 +1,9 @@
-import { type ActionEvent, type Command, type CommandArgs, type CommandData, type Fight, LIMITS, MODULE_ID, type RollData, type RollSpec } from '@dungeon/shared';
+import { type ActionEvent, type Command, type CommandArgs, type CommandData, type Fight, LIMITS, MODULE_ID, type RollData, type RollLacks, type RollSpec } from '@dungeon/shared';
 import { claimedAction, watchActions } from './actions';
 import { applyDamage, giveReward, heal, playerCharacter, readCharacters, setCondition, setExhaustion } from './actors';
 import { type RollRequest, answerOf, cardContent, renderRollCard, requestOf, rollFor } from './cards';
 import { type ChatLogEntry, isTyped, toChatHtml } from './chat';
+import { removeMonsters } from './cleanup';
 import { endCombat, nextTurn, passDefeated, startCombat } from './combat';
 import { describe, paginate } from './compendium-text';
 import { findCreature, named, readFight, readScene } from './creatures';
@@ -10,8 +11,8 @@ import { rollForCreature, useItem } from './items';
 import { type Library, createLibrary } from './library';
 import { Rejection } from './rejection';
 import { rollData } from './rolls';
-import { activateScene, createCompanion, moveToken, spawn } from './scenes';
-import { readUnticked } from './settings';
+import { activateScene, createCompanion, moveToken, revealDoor, spawn } from './scenes';
+import { readQuietSeconds, readUnticked } from './settings';
 
 /** The commands that change the sheet of a creature. */
 export type CharacterCommand = Extract<Command, { name: 'apply_damage' | 'heal' | 'set_condition' | 'set_exhaustion' | 'give_reward' }>;
@@ -20,7 +21,7 @@ type ReadCommand = Extract<Command, { name: 'read_scene' | 'read_creature' }>;
 /** The commands of scenes, fights and those the DM plays. */
 type TableCommand = Extract<
   Command,
-  { name: 'activate_scene' | 'spawn' | 'create_companion' | 'move_token' | 'start_combat' | 'next_turn' | 'end_combat' | 'use_item' | 'roll_for' }
+  { name: 'activate_scene' | 'reveal_door' | 'spawn' | 'create_companion' | 'move_token' | 'start_combat' | 'next_turn' | 'end_combat' | 'remove_monsters' | 'use_item' | 'roll_for' }
 >;
 
 /** Everything the bridge needs from Foundry, so that unit tests can replace it. */
@@ -48,6 +49,8 @@ export interface Foundry {
     read(command: ReadCommand): CommandData<ReadCommand['name']>;
     run(command: TableCommand): Promise<CommandData<TableCommand['name']>>;
   };
+  /** How long the DM is to wait for a player who acts in Foundry. */
+  quietSeconds(): number;
   /** The fight that is under way. */
   fight(): Fight | null;
   /** What people did on the map and the service does not have yet. What they did in the chat is in the chat log. */
@@ -146,21 +149,33 @@ async function postRollRequest({ requestId, actorId, roll, advantage, bonus, rea
   return { name: actor.name, asked };
 }
 
-async function remindRoll({ requestId }: CommandArgs<'remind_roll'>) {
+/** Why a roll on the sheet did not count, for the player. */
+const NOT_COUNTED: Record<RollLacks, string> = {
+  advantage: 'it was made without the advantage that the card gives',
+  disadvantage: 'it was made without the disadvantage that the card gives',
+  bonus: 'the bonus that the card gives cannot be found in it',
+  critical: 'the hit was critical, and it was not rolled as critical damage',
+  'not-critical': 'it was rolled as critical damage, and the hit was not critical',
+  ability: 'the card asks for another ability than the sheet uses',
+  mode: 'the card asks for another way to use the weapon',
+  slot: 'the card counts the higher spell slot, which the sheet may not',
+};
+
+async function remindRoll({ requestId, because }: CommandArgs<'remind_roll'>) {
   const own = ownMessages();
   const card = own.find((message) => requestOf(message)?.id === requestId);
   const request = card && requestOf(card);
-  if (!request || request.closed || own.some((message) => dmMessage(message, 'rollReminder') === requestId)) return { posted: false };
+  if (!request || request.closed || own.some((message) => dmMessage(message, 'rollReminder') === requestId && (!because || dmMessage(message, 'because') === because))) return { posted: false };
   // The roll may be on its way to the service.
   const rolled = [...game.messages].some((message) => !!message.author && request.asked.includes(message.author.id) && answerOf(message) === requestId);
   if (rolled) return { posted: false };
   const actor = game.actors.get(request.actorId);
   const name = actor?.name ?? 'Your character';
   const message = await ChatMessage.implementation.create({
-    content: toChatHtml(`${name}: a roll is still waiting for you (${rollName(request.roll, actor)}). Press the Roll button on the card to go on.`),
+    content: toChatHtml(`${name}: a roll is still waiting for you (${rollName(request.roll, actor)}). ${because ? `The roll on the sheet does not count: ${NOT_COUNTED[because]}. ` : ''}Press the Roll button on the card to go on.`),
     speaker: { alias: game.user.name },
     whisper: card.whisper,
-    flags: { [MODULE_ID]: { rollReminder: requestId } },
+    flags: { [MODULE_ID]: { rollReminder: requestId, ...(because && { because }) } },
   });
   if (!message) throw new Error('Foundry did not create the reminder');
   return { posted: true };
@@ -204,7 +219,7 @@ export function currentFoundry(changed: () => void = () => {}): Foundry {
   const library = createLibrary({ packs: () => game.packs, unticked: readUnticked });
   Hooks.on('updateCompendium', ({ collection }) => library.changed(collection));
   const actions = watchActions(game.user.id, changed);
-  for (const name of ['createCombat', 'deleteCombat', 'createCombatant', 'updateCombatant', 'deleteCombatant', 'createActiveEffect', 'deleteActiveEffect'] as const) Hooks.on(name, changed);
+  for (const name of ['createCombat', 'deleteCombat', 'createCombatant', 'updateCombatant', 'deleteCombatant', 'createActiveEffect', 'deleteActiveEffect', 'createSetting', 'updateSetting'] as const) Hooks.on(name, changed);
   Hooks.on('updateActor', changed);
   Hooks.on('updateCombat', () => {
     changed();
@@ -276,6 +291,8 @@ export function currentFoundry(changed: () => void = () => {}): Foundry {
         switch (name) {
           case 'activate_scene':
             return activateScene(args, library);
+          case 'reveal_door':
+            return revealDoor(args);
           case 'spawn':
             return spawn(id, args, library);
           case 'create_companion':
@@ -288,6 +305,8 @@ export function currentFoundry(changed: () => void = () => {}): Foundry {
             return nextTurn(args);
           case 'end_combat':
             return endCombat(args);
+          case 'remove_monsters':
+            return removeMonsters(args);
           case 'use_item':
             return useItem(args);
           case 'roll_for':
@@ -295,6 +314,7 @@ export function currentFoundry(changed: () => void = () => {}): Foundry {
         }
       },
     },
+    quietSeconds: readQuietSeconds,
     fight() {
       try {
         return readFight();

@@ -10,6 +10,16 @@ const newId = (kind: string) => `${kind}${String(++count).padStart(16 - kind.len
 /** Foundry's answers take a while, and only then are documents changed. */
 const later = <Value>(value: () => Value) => new Promise<Value>((resolve) => setTimeout(() => resolve(value()), 1));
 
+/** Changes a document as `update` does, where a key can be a path. */
+function setPaths(document: object, changes: Record<string, unknown>) {
+  for (const [path, value] of Object.entries(changes)) {
+    const keys = path.split('.');
+    const last = keys.pop() ?? '';
+    const at = keys.reduce<Record<string, unknown>>((inner, key) => (inner[key] ??= {}) as Record<string, unknown>, document as Record<string, unknown>);
+    at[last] = value;
+  }
+}
+
 type Collection<Item> = FoundryCollection<Item> & { set(id: string, item: Item): unknown };
 /** Goes through its documents, and not through pairs as a map does. */
 export function collection<Item extends { id: string }>(items: Item[] = []): Collection<Item> {
@@ -49,15 +59,9 @@ export function makeActor(changes: Partial<Record<keyof FoundryActor, unknown>> 
     },
     testUserPermission: (user: { id: string; isGM: boolean }) => user.isGM || (user.id === PLAYER && !!actor.hasPlayerOwner),
     update: vi.fn((data: Record<string, unknown>) =>
-      later(() => {
-        for (const [path, value] of Object.entries(data)) {
-          const keys = path.split('.');
-          const last = keys.pop() ?? '';
-          const at = keys.reduce<Record<string, unknown>>((inner, key) => (inner[key] ??= {}) as Record<string, unknown>, actor as unknown as Record<string, unknown>);
-          at[last] = value;
-        }
-      }),
+      later(() => setPaths(actor, data)),
     ),
+    delete: vi.fn(() => later(() => void (game.actors as unknown as Map<string, unknown>).delete(actor.id))),
     calculateDamage: vi.fn((parts: { value: number; type: string }[]) => ({
       amount: parts.reduce((sum, { value, type }) => sum + (type === 'healing' ? -value : value), 0), temp: 0,
     })),
@@ -107,14 +111,20 @@ export function fakeRoll(formula: string, total: number, type?: string) {
   return roll as unknown as FoundryRoll;
 }
 
+function makeWall(data: { c: number[]; door?: number; ds?: number }) {
+  const wall = { id: newId('wall'), door: 0, ds: 0, ...data, update: vi.fn((changed: object) => later(() => void Object.assign(wall, changed))) };
+  return wall;
+}
+
 /** A square map of 20 by 15 with padding around it, as every new scene has. */
-export function makeScene(changes: { name?: string; active?: boolean; walls?: (from: FoundryPoint, to: FoundryPoint) => boolean; flags?: FoundryFlags } = {}) {
-  const { walls = () => false, ...rest } = changes;
+export function makeScene(changes: { name?: string; active?: boolean; blocks?: (from: FoundryPoint, to: FoundryPoint) => boolean; walls?: { c: number[]; door?: number; ds?: number }[]; flags?: FoundryFlags } = {}) {
+  const { blocks = () => false, walls = [], ...rest } = changes;
   const scene = {
     id: newId('scene'), name: 'Cave', active: true, flags: {} as FoundryFlags, tokens: collection<FoundryToken>(),
     dimensions: { sceneX: 500, sceneY: 400, sceneWidth: 2_000, sceneHeight: 1_500 },
     grid: { size: 100, distance: 5, isHexagonal: false },
-    walls,
+    blocks,
+    walls: collection(walls.map((data) => makeWall(data) as unknown as FoundryWall)),
     activate: vi.fn(() =>
       later(() => {
         for (const other of game.scenes) other.active = false;
@@ -122,7 +132,9 @@ export function makeScene(changes: { name?: string; active?: boolean; walls?: (f
         Object.assign(canvas, { ready: true, scene });
       }),
     ),
-    createEmbeddedDocuments: vi.fn((_type: string, data: Record<string, unknown>[]) => later(() => data.map((token) => addToken(scene as unknown as FoundryScene, token)))),
+    createEmbeddedDocuments: vi.fn((_type: string, data: Record<string, unknown>[], { keepId = false }: { keepId?: boolean } = {}) =>
+      later(() => data.map(({ _id, ...token }) => addToken(scene as unknown as FoundryScene, { ...token, ...(keepId && _id ? { id: _id } : {}) })))),
+    deleteEmbeddedDocuments: vi.fn((_type: string, ids: string[]) => later(() => ids.map((id) => (scene.tokens as unknown as Map<string, unknown>).delete(id)))),
     ...rest,
   };
   return scene;
@@ -139,7 +151,7 @@ export function addToken(scene: FoundryScene, data: Record<string, unknown>): Fo
       if (last) token._source = { x: last.x, y: last.y };
       return true;
     })),
-    update: vi.fn((changed: object) => later(() => void Object.assign(token, changed))),
+    update: vi.fn((changed: object) => later(() => setPaths(token, changed as Record<string, unknown>))),
     ...rest,
   } as unknown as FoundryToken & { actor: unknown };
   token.actor = token.actorLink
@@ -198,9 +210,10 @@ export function stubWorld({ actors = [], scenes = [] }: { actors?: FakeActor[]; 
     scenes: Object.defineProperty(Object.assign(sceneMap, { fromCompendium }), 'active', { get: () => [...sceneMap].find(({ active }) => active) ?? null }),
     combats,
     settings: { get: (namespace: string, key: string) => settings.get(`${namespace}.${key}`) },
+    messages: [],
   });
   vi.stubGlobal('CONFIG', {
-    Canvas: { polygonBackends: { move: { testCollision: (from: FoundryPoint, to: FoundryPoint) => (canvas.scene as unknown as ReturnType<typeof makeScene>).walls(from, to) } } },
+    Canvas: { polygonBackends: { move: { testCollision: (from: FoundryPoint, to: FoundryPoint) => (canvas.scene as unknown as ReturnType<typeof makeScene>).blocks(from, to) } } },
     sounds: { notification: 'n' },
     DND5E: { abilities: {}, skills: {}, tools: {} },
   });
@@ -208,9 +221,9 @@ export function stubWorld({ actors = [], scenes = [] }: { actors?: FakeActor[]; 
   vi.stubGlobal('foundry', { utils: { randomID: () => newId('random') } });
   const create = {
     combat: vi.fn((data: Parameters<typeof makeCombat>[0]) => later(() => makeCombat(data))),
-    actors: vi.fn((data: Record<string, unknown>[]) => later(() => data.map((one) => {
-      const { hp, ...rest } = one as { hp?: number };
-      const actor = makeActor({ ...rest, ...(hp && { hp }), system: undefined });
+    actors: vi.fn((data: Record<string, unknown>[], { keepId = false }: { keepId?: boolean } = {}) => later(() => data.map((one) => {
+      const { hp, _id, ...rest } = one as { hp?: number; _id?: string };
+      const actor = makeActor({ ...rest, ...(keepId && _id && { id: _id }), ...(hp && { hp }), system: undefined });
       (actor as { system: unknown }).system = makeActor({ hp: hp ?? 7 }).system;
       (actorMap as unknown as Map<string, unknown>).set(actor.id, actor);
       return actor;
