@@ -1,4 +1,4 @@
-import { type Command, type CommandData, type CommandEnvelope, type CommandResult, LIMITS, MODULE_ID, clip, parseCommand } from '@dungeon/shared';
+import { type Command, type CommandEnvelope, type CommandResult, LIMITS, MODULE_ID, clip, parseCommand } from '@dungeon/shared';
 import type { Foundry } from './foundry';
 import { Rejection } from './rejection';
 import type { Store } from './store';
@@ -15,7 +15,7 @@ const failure = (id: string, code: 'unavailable' | 'rejected' | 'failed', messag
   error: { code, message: clip(message, LIMITS.error) },
 });
 
-async function execute(foundry: Foundry, command: Command): Promise<CommandData<Command['name']>> {
+async function execute(foundry: Foundry, command: Command): Promise<unknown> {
   switch (command.name) {
     case 'post_chat':
       return { messageId: await foundry.postChat(command.args.text, command.args.to ?? []) };
@@ -31,6 +31,7 @@ async function execute(foundry: Foundry, command: Command): Promise<CommandData<
     case 'heal':
     case 'set_condition':
     case 'set_exhaustion':
+    case 'rest':
     case 'give_reward':
       return foundry.changeCharacter(command);
     case 'read_characters':
@@ -41,17 +42,33 @@ async function execute(foundry: Foundry, command: Command): Promise<CommandData<
       return foundry.library.search(command.args);
     case 'read_compendium':
       return foundry.library.read(command.args);
+    case 'read_scene':
+    case 'read_creature':
+      return foundry.table.read(command);
+    case 'activate_scene':
+    case 'reveal_door':
+    case 'spawn':
+    case 'create_companion':
+    case 'move_token':
+    case 'start_combat':
+    case 'next_turn':
+    case 'end_combat':
+    case 'remove_monsters':
+    case 'use_item':
+    case 'roll_for':
+      return foundry.table.run(command);
   }
 }
 
 /** Change nothing, so they are not recorded, and a repeat reads what is there now. */
-const READS = new Set<string>(['read_characters', 'list_compendiums', 'search_compendium', 'read_compendium']);
+const READS = new Set<string>(['read_characters', 'list_compendiums', 'search_compendium', 'read_compendium', 'read_scene', 'read_creature']);
 
 /**
  * May be run again when they were interrupted: they find the message they have posted in the chat
- * log, and a hidden roll that was interrupted was seen by nobody.
+ * log and the creatures, scenes and fights they have made in the world, a turn is ended only if it
+ * is still under way, a door that was revealed stays one, monsters that were removed are gone, and a hidden roll that was interrupted was seen by nobody.
  */
-const RESUMABLE = new Set<string>(['post_roll_request', 'remind_roll', 'close_roll_request', 'roll_dice']);
+const RESUMABLE = new Set<string>(['post_roll_request', 'remind_roll', 'close_roll_request', 'roll_dice', 'activate_scene', 'reveal_door', 'spawn', 'create_companion', 'start_combat', 'next_turn', 'end_combat', 'remove_monsters']);
 
 async function withTimeout<Result>(work: Promise<Result>): Promise<Result> {
   let timer: ReturnType<typeof setTimeout> | undefined;

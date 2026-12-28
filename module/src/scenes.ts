@@ -1,0 +1,241 @@
+import { type CommandArgs, type CommandData, MODULE_ID, type Square } from '@dungeon/shared';
+import { DOOR, SECRET_DOOR, activeScene, besideWall, findCreature, flagOf, inParty, named, placeOf, squares, startedCombat, tokenCreatureId } from './creatures';
+import type { Library } from './library';
+import { Rejection } from './rejection';
+import { withoutSecrets } from './sheets';
+
+const DRAW_MS = 20_000;
+const DISPOSITIONS = { friendly: 1, neutral: 0, hostile: -1 };
+/** `CONST.DOCUMENT_OWNERSHIP_LEVELS`: nobody sees the sheet, or everyone reads it. */
+const NONE = 0;
+const OBSERVER = 2;
+
+/** Walls are known only for the scene that this client has drawn. */
+export async function drawn(scene: FoundryScene) {
+  const until = Date.now() + DRAW_MS;
+  while (!canvas.ready || canvas.scene?.id !== scene.id) {
+    if (Date.now() > until) throw new Error('The scene was not drawn in time');
+    await new Promise((resolve) => setTimeout(resolve, 50));
+  }
+}
+
+function shownScene(): FoundryScene {
+  const scene = activeScene();
+  if (!scene) throw new Rejection('There is no scene. Show one first, or go on without a map');
+  return scene;
+}
+
+/** Flags can hold notes of whoever made the scene, and code of other modules reads them. */
+const visible = (value: unknown) => (Array.isArray(value) ? (value as { hidden?: boolean }[]).filter(({ hidden }) => !hidden).map((part) => ({ ...part, flags: {} })) : []);
+
+/** The scene to show, copied from a compendium the first time. */
+async function sceneFor(args: CommandArgs<'activate_scene'>, library: Pick<Library, 'entry'>): Promise<FoundryScene> {
+  if ('sceneId' in args) {
+    const scene = game.scenes.get(args.sceneId);
+    if (!scene) throw new Rejection('There is no such scene');
+    return scene;
+  }
+  const { document, entry } = await library.entry(args.entry, 'Scene');
+  const copied = [...game.scenes].find((scene) => flagOf(scene, 'copyOf') === entry);
+  if (copied) return copied;
+  const data = game.scenes.fromCompendium(document);
+  // Every player's client is sent all of a scene, hidden or not, so what could tell of the adventure stays behind.
+  // Secret doors come along: Foundry draws them as walls for players.
+  const made = await Scene.implementation.create({
+    ...data,
+    active: false, tokens: [], notes: [], regions: [], drawings: [], templates: [], journal: null, journalEntryPage: null, playlist: null, playlistSound: null,
+    walls: visible(data.walls), tiles: visible(data.tiles), lights: visible(data.lights), sounds: visible(data.sounds), flags: { [MODULE_ID]: { copyOf: entry } },
+  });
+  if (!made) throw new Error('Foundry did not make the scene');
+  return made;
+}
+
+export async function activateScene(args: CommandArgs<'activate_scene'>, library: Pick<Library, 'entry'>): Promise<CommandData<'activate_scene'>> {
+  const scene = await sceneFor(args, library);
+  if (!scene.active) await scene.activate();
+  await drawn(scene);
+  return { id: scene.id, name: named(scene.name) };
+}
+
+/** `CONST.WALL_DOOR_STATES.LOCKED` */
+const LOCKED = 2;
+
+export async function revealDoor({ sceneId, doorId }: CommandArgs<'reveal_door'>): Promise<CommandData<'reveal_door'>> {
+  const scene = game.scenes.get(sceneId);
+  const wall = scene?.walls.get(doorId);
+  if (!scene || !wall || (wall.door !== SECRET_DOOR && wall.door !== DOOR)) throw new Rejection('There is no secret door with that id');
+  if (wall.door === SECRET_DOOR) await wall.update({ door: DOOR });
+  return { at: besideWall(scene, wall), locked: wall.ds === LOCKED };
+}
+
+const middle = (scene: FoundryScene, square: Square, size = 1): FoundryPoint => {
+  const { x, y } = squares(scene).point(square);
+  return { x: x + (size * scene.grid.size) / 2, y: y + (size * scene.grid.size) / 2 };
+};
+const blocked = (from: FoundryPoint, to: FoundryPoint) => CONFIG.Canvas.polygonBackends.move.testCollision(from, to, { type: 'move', mode: 'any' });
+const inside = (scene: FoundryScene, { col, row }: Square, size: number) => {
+  const { columns, rows } = squares(scene);
+  return col >= 0 && row >= 0 && col + size <= columns && row + size <= rows;
+};
+const spaceOf = (token: FoundryToken) => Math.max(1, Math.ceil(Math.max(token.width, token.height)));
+
+/** Who stands on any of these squares. The dead leave room. */
+const standing = (scene: FoundryScene, { col, row }: Square, size: number, except?: FoundryToken) =>
+  [...scene.tokens].find((token) => {
+    if (token === except || token.hidden || token.actor?.statuses.has('dead')) return false;
+    const at = placeOf(token);
+    const wide = spaceOf(token);
+    return col < at.col + wide && at.col < col + size && row < at.row + wide && at.row < row + size;
+  });
+
+/** Free squares, the nearest first, on the same side of the walls as `at`. */
+function freeSquares(scene: FoundryScene, at: Square, count: number, size: number): Square[] {
+  const { columns, rows } = squares(scene);
+  const all = Array.from({ length: columns * rows }, (_, i) => ({ col: i % columns, row: Math.floor(i / columns) }))
+    .map((square) => ({ square, distance: Math.hypot(square.col - at.col, square.row - at.row) }))
+    .sort((a, b) => a.distance - b.distance);
+  const taken: Square[] = [];
+  for (const { square, distance } of all) {
+    if (taken.length === count) break;
+    if (!inside(scene, square, size) || standing(scene, square, size)) continue;
+    if (taken.some(({ col, row }) => Math.abs(col - square.col) < size && Math.abs(row - square.row) < size)) continue;
+    if (distance > 0 && blocked(middle(scene, at, size), middle(scene, square, size))) continue;
+    taken.push(square);
+  }
+  if (taken.length < count) throw new Rejection('There is not enough room there');
+  return taken;
+}
+
+/** `Goblin`, or `Goblin 1` and so on where there are several, never a name that is here already. */
+function namesFor(base: string, count: number, used: string[]): string[] {
+  const numbers = used.flatMap((name) => (name === base ? [0] : name.startsWith(`${base} `) && /^\d+$/.test(name.slice(base.length + 1)) ? [Number(name.slice(base.length + 1))] : []));
+  if (count === 1 && !numbers.length) return [base];
+  const first = Math.max(0, ...numbers) + 1;
+  return Array.from({ length: count }, (_, i) => `${base} ${first + i}`);
+}
+
+/**
+ * Brings creatures in, in the open. The kind of monster is copied from the compendium once, when the
+ * first of it appears. What an interrupted run of the same command made is found again by its id.
+ */
+export async function spawn(
+  id: string,
+  { entry, creatureId, count, name, at, disposition, onMap }: CommandArgs<'spawn'>,
+  library: Pick<Library, 'entry'>,
+): Promise<CommandData<'spawn'>> {
+  const made = (document: { flags?: FoundryFlags }) => flagOf(document, 'spawn') === id;
+  const tokensMade = [...game.scenes].flatMap((scene) => [...scene.tokens]).filter(made);
+  if (tokensMade.length) return { creatures: tokensMade.map((token) => ({ id: tokenCreatureId(token), name: named(token.name), at: placeOf(token) })) };
+  const actorsMade = [...game.actors].filter(made);
+  const listed = (actors: FoundryActor[]) => ({ creatures: actors.map((actor) => ({ id: actor.id, name: named(actor.name), at: null })) });
+  if (actorsMade.length && !onMap) return listed(actorsMade);
+
+  const scene = onMap ? shownScene() : null;
+  if (scene) await drawn(scene);
+
+  let actor: FoundryActor;
+  if (creatureId !== undefined) {
+    const found = findCreature(creatureId);
+    if (inParty(found.actor)) {
+      if (found.token) throw new Rejection(`${found.name} is on the map already`);
+      if (!scene) throw new Rejection(`${found.name} needs no map to take part`);
+      if (count !== 1) throw new Rejection(`There is only one ${found.name}`);
+    }
+    // Of an unlinked token, the actor it is a copy of.
+    actor = game.actors.get(found.token?.actorId ?? found.actor.id) ?? found.actor;
+  } else {
+    const { document, entry: source } = await library.entry(entry ?? '', 'Actor');
+    const base = [...game.actors].find((candidate) => flagOf(candidate, 'kindOf') === source);
+    if (scene && base) actor = base;
+    else {
+      const names = scene ? [document.name ?? ''] : namesFor(name ?? document.name ?? '', count, [...game.actors].map((other) => other.name));
+      const data = names.map((called) => {
+        const _id = foundry.utils.randomID();
+        return {
+          ...withoutSecrets({ ...game.actors.fromCompendium(document), name: called }),
+          _id,
+          ownership: { default: NONE },
+          folder: null,
+          flags: { [MODULE_ID]: { own: _id, ...(scene ? { kindOf: source } : { spawn: id }) } },
+        };
+      });
+      const actors = await Actor.implementation.create(data, { keepId: true });
+      if (actors.length !== names.length) throw new Error('Foundry did not make the creatures');
+      if (!scene) return listed(actors);
+      const [first] = actors;
+      if (!first) throw new Error('Foundry did not make the creatures');
+      actor = first;
+    }
+  }
+  if (!scene) throw new Rejection('That creature is here already');
+
+  const party = inParty(actor);
+  const prototype = (await actor.getTokenDocument()).toObject();
+  const size = Math.max(1, Math.ceil(Number(prototype.width ?? 1)));
+  const { columns, rows } = squares(scene);
+  const places = freeSquares(scene, at ?? { col: Math.floor(columns / 2), row: Math.floor(rows / 2) }, count, size);
+  const names = party ? [actor.name] : namesFor(name ?? actor.name, count, [...scene.tokens].map((token) => token.name));
+  // Whoever comes in during a fight belongs to it.
+  const fought = !party && startedCombat() !== undefined;
+  const tokens = await scene.createEmbeddedDocuments('Token', places.map((square, i) => {
+    const _id = foundry.utils.randomID();
+    return {
+      ...prototype,
+      _id,
+      name: names[i] ?? actor.name,
+      ...squares(scene).point(square),
+      hidden: false,
+      actorLink: party,
+      disposition: DISPOSITIONS[disposition],
+      flags: { ...(prototype.flags as object | undefined), [MODULE_ID]: { spawn: id, own: `${scene.id}.${_id}`, ...(fought && { fought }) } },
+    };
+  }), { keepId: true });
+  if (tokens.length !== count) throw new Error('Foundry did not put them on the map');
+  return { creatures: tokens.map((token) => ({ id: tokenCreatureId(token), name: named(token.name), at: placeOf(token) })) };
+}
+
+/** A party member from a compendium, whose sheet everyone may read. */
+export async function createCompanion(id: string, { entry, name }: CommandArgs<'create_companion'>, library: Pick<Library, 'entry'>): Promise<CommandData<'create_companion'>> {
+  const known = [...game.actors].find((actor) => flagOf(actor, 'spawn') === id);
+  if (known) return { id: known.id, name: named(known.name) };
+  const { document } = await library.entry(entry, 'Actor');
+  const own = name ?? document.name ?? '';
+  const data = withoutSecrets({ ...game.actors.fromCompendium(document), name: own });
+  const [actor] = await Actor.implementation.create([{
+    ...data,
+    folder: null,
+    ownership: { default: OBSERVER },
+    prototypeToken: { ...(data.prototypeToken as object), actorLink: true, disposition: DISPOSITIONS.friendly },
+    flags: { [MODULE_ID]: { companion: true, spawn: id } },
+  }]);
+  if (!actor) throw new Error('Foundry did not make the companion');
+  return { id: actor.id, name: named(actor.name) };
+}
+
+export async function moveToken({ creatureId, path }: CommandArgs<'move_token'>): Promise<CommandData<'move_token'>> {
+  const { token, actor, name } = findCreature(creatureId);
+  if (!token) throw new Rejection(`${name} has no token on the map`);
+  const scene = token.parent;
+  const size = spaceOf(token);
+  const from = placeOf(token);
+  const to = path.at(-1) ?? from;
+  const speed = actor.system.attributes.movement?.walk ?? null;
+  if (to.col === from.col && to.row === from.row && path.length === 1) return { name, from, to, feet: 0, speed };
+  await drawn(scene);
+
+  let last = from;
+  let steps = 0;
+  for (const square of path) {
+    if (!inside(scene, square, size)) throw new Rejection('That is off the map');
+    if (blocked(middle(scene, last, size), middle(scene, square, size))) throw new Rejection(`A wall is in the way between ${last.col},${last.row} and ${square.col},${square.row}. Go around it`);
+    // Every step costs the same, diagonal or not, as in the 2014 rules without the variant.
+    steps += Math.max(Math.abs(square.col - last.col), Math.abs(square.row - last.row));
+    last = square;
+  }
+  const other = standing(scene, to, size, token);
+  if (other) throw new Rejection(`${named(other.name)} stands there`);
+  await token.move(path.map((square) => squares(scene).point(square)), { showRuler: false });
+  const there = placeOf(token);
+  if (there.col !== to.col || there.row !== to.row) throw new Error(`${name} was stopped on the way, at ${there.col},${there.row}`);
+  return { name, from, to, feet: steps * scene.grid.distance, speed };
+}

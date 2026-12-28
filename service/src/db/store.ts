@@ -1,14 +1,18 @@
-import type { RollData } from '@dungeon/shared';
-import { type SQL, and, asc, desc, eq, gt, inArray, isNotNull, isNull, sql } from 'drizzle-orm';
+import type { Fight, PlayerAction, RollData, RollLacks } from '@dungeon/shared';
+import { type SQL, and, asc, desc, eq, gt, inArray, isNotNull, isNull, ne, or, sql } from 'drizzle-orm';
 import type { PgColumn } from 'drizzle-orm/pg-core';
 import type { ModuleClient } from '../bridge/server';
+import { current, fightKey, roundBefore, roundOf, waitsForPlayer } from '../dm/fight';
 import type { TokenCounts } from '../dm/providers/types';
-import type { AskedRoll } from '../dm/rolls';
+import type { AskedRoll, Verdict } from '../dm/rolls';
 import type { Database } from './client';
-import { type TurnKind, events, gmNotes, npcs, playerMessages, rollRequests, summaries, tokenUsage, toolCalls, turns } from './schema';
+import { type TurnKind, events, gmNotes, npcs, playerActions, playerMessages, rollRequests, summaries, tokenUsage, toolCalls, turns } from './schema';
 
 /** What waits beyond this is left to the next turn. */
 export const MESSAGES_PER_TURN = 20;
+/** How many turns in a row the DM may play without a word from a player, and how many of them on one fighter's turn. */
+const MAX_ALONE = 40;
+const MAX_ALONE_ON_ONE = 2;
 
 export interface NewMessage {
   /** Foundry's id of the chat message. */
@@ -23,6 +27,22 @@ export interface NewMessage {
   /** Asks for a recap and nothing else. */
   recap: boolean;
   text: string;
+}
+
+/** Something a person did in Foundry on their own. Their client says so. */
+export interface DoneAction {
+  /** Foundry's id of the chat message, or one the module made up. */
+  actionId: string;
+  authorId: string;
+  authorName: string;
+  fromGm: boolean;
+  creatureId: string;
+  creatureName: string;
+  /** The other players have not seen it. */
+  private: boolean;
+  action: PlayerAction;
+  /** Whose turn of a fight it was then. */
+  fight: string | null;
 }
 
 /** Something that happened by the rules. */
@@ -46,7 +66,12 @@ export interface Turn {
   attempts: number;
   narration: string | null;
   gaveUp: boolean;
+  /** Whose turn of a fight it was when this turn began. */
+  fight: string | null;
+  /** The DM goes on with a fight by itself. */
+  continues: boolean;
   messages: NewMessage[];
+  actions: DoneAction[];
   events: GameEvent[];
 }
 
@@ -55,6 +80,15 @@ export interface Step {
   name: string;
   input: unknown;
   result: unknown;
+}
+
+/** What an earlier turn did. */
+export type SettledStep = Step & { private: boolean };
+
+/** One turn: what players did in Foundry that it was told of, and what the DM did. */
+export interface Exchange {
+  actions: DoneAction[];
+  steps: Step[];
 }
 
 /** A step that was started and has no result yet. */
@@ -78,6 +112,8 @@ export interface GameChanges {
   addNote: (text: string) => Promise<void>;
   /** Makes a person known, or changes what is given of one. */
   saveNpc: (npc: Npc) => Promise<void>;
+  /** Has the fight wait for a player after this turn. */
+  pauseFight: () => Promise<void>;
 }
 
 /** What Postgres cannot store in a text. */
@@ -99,6 +135,24 @@ const messageColumns = {
   recap: playerMessages.recap,
   text: playerMessages.text,
 };
+
+const actionColumns = {
+  actionId: playerActions.actionId,
+  authorId: playerActions.authorId,
+  authorName: playerActions.authorName,
+  fromGm: playerActions.fromGm,
+  creatureId: playerActions.creatureId,
+  creatureName: playerActions.creatureName,
+  private: playerActions.private,
+  action: playerActions.action,
+  fight: playerActions.fight,
+};
+/** What the DM has to react to in a fight. A move alone can wait. */
+const significant = sql`${playerActions.action} ->> 'kind' in ('use', 'roll')`;
+/** What was done when this card stood in the chat already. Never told by the time: the clock of the database can jump. */
+const afterCard = (requestId: string) => sql`${playerActions.action} -> 'cards' @> ${JSON.stringify([requestId])}::jsonb`;
+/** What no turn has been told of, and should be. */
+const waiting = and(isNull(playerActions.turnId), isNull(playerActions.forCard));
 
 /**
  * Everything the service keeps of one game. This is the only way to the tables, and every query goes
@@ -129,8 +183,14 @@ export function gameStore(db: Database, { worldId, userId }: ModuleClient) {
       .from(playerMessages)
       .where(mine(playerMessages, inArray(playerMessages.turnId, ids)))
       .orderBy(asc(playerMessages.seq));
+    const done = await from
+      .select({ turnId: playerActions.turnId, action: actionColumns })
+      .from(playerActions)
+      .where(mine(playerActions, inArray(playerActions.turnId, ids)))
+      .orderBy(asc(playerActions.seq));
     return rows.map((row) => ({
       ...row,
+      actions: done.filter(({ turnId }) => turnId === row.id).map(({ action }) => action),
       messages: messages.filter(({ turnId }) => turnId === row.id).map(({ message }) => message),
       events: happened.filter(({ turnId }) => turnId === row.id).map(({ event }) => event),
     }));
@@ -144,7 +204,42 @@ export function gameStore(db: Database, { worldId, userId }: ModuleClient) {
     attempts: turns.attempts,
     narration: turns.narration,
     gaveUp: turns.gaveUp,
+    fight: turns.fight,
+    continues: turns.continues,
   };
+
+  /** Milliseconds since the last thing a player did that waits for an answer, or null. */
+  async function quietFor(from: Pick<Database, 'select'>): Promise<number | null> {
+    const [last] = await from
+      .select({ ms: sql<string | null>`extract(epoch from clock_timestamp() - max(${playerActions.createdAt})) * 1000` })
+      .from(playerActions)
+      .where(mine(playerActions, waiting, significant));
+    return last?.ms == null ? null : Number(last.ms);
+  }
+
+  /** Whether the DM plays on without having heard from a player. */
+  async function mayGoOn(from: Pick<Database, 'select'>, fight: Fight): Promise<boolean> {
+    const fighter = current(fight);
+    if (!fighter || waitsForPlayer(fighter)) return false;
+    const before = await from
+      .select({ fight: turns.fight, continues: turns.continues, paused: turns.paused, gaveUp: turns.gaveUp })
+      .from(turns)
+      .where(mine(turns, eq(turns.kind, 'play')))
+      .orderBy(desc(turns.seq))
+      .limit(MAX_ALONE);
+    if (before[0]?.paused || before[0]?.gaveUp) return false;
+    const heard = before.findIndex(({ continues }) => !continues);
+    const alone = heard < 0 ? before : before.slice(0, heard);
+    return alone.length < MAX_ALONE && alone.filter((turn) => turn.fight === fightKey(fight)).length < MAX_ALONE_ON_ONE;
+  }
+
+  /** Gives a turn what players did and nobody has been told of. In private, only what that player did in private. */
+  const claimable = (privateTo: string | null) => (privateTo === null ? undefined : and(eq(playerActions.private, true), eq(playerActions.authorId, privateTo)));
+  const take = (tx: Pick<Database, 'update'>, turn: { id: string; privateTo: string | null }, ids?: string[]) =>
+    tx
+      .update(playerActions)
+      .set({ turnId: turn.id })
+      .where(mine(playerActions, waiting, claimable(turn.privateTo), ids && inArray(playerActions.actionId, ids)));
 
   /** Finished turns that no summary covers. A recap is no part of the story. */
   const story = async (order: SQL, limit: number) => {
@@ -176,18 +271,27 @@ export function gameStore(db: Database, { worldId, userId }: ModuleClient) {
     /**
      * The turn under way, or a new one for the messages that waited longest: all the public ones, or
      * all the private notes of one player. A request for a recap is answered alone, from what the
-     * player may know. Null when nothing waits.
+     * player may know. With nobody waiting, a fight goes on by itself while it is the turn of one the
+     * DM plays, and what a player did in Foundry is answered after `settleMs` without more of it.
+     * Null when there is nothing to do.
      */
-    openTurn: (): Promise<Turn | null> =>
+    openTurn: ({ fight = null, settleMs = 0 }: { fight?: Fight | null; settleMs?: number } = {}): Promise<Turn | null> =>
       db.transaction(async (tx) => {
         const [underWay] = await tx.select(turnColumns).from(turns).where(mine(turns, isNull(turns.finishedAt)));
         if (underWay) return (await whole(tx, [underWay]))[0] ?? null;
 
         const waiting = mine(playerMessages, isNull(playerMessages.turnId));
         const [first] = await tx.select({ ...messageColumns, seq: playerMessages.seq }).from(playerMessages).where(waiting).orderBy(asc(playerMessages.seq)).limit(1);
-        if (!first) return null;
+        if (!first) {
+          if (!fight) return null;
+          const continues = await mayGoOn(tx, fight);
+          if (!continues && ((await quietFor(tx)) ?? -1) < settleMs) return null;
+          const [turn] = await tx.insert(turns).values({ ...game, fight: fightKey(fight), continues }).returning(turnColumns);
+          await take(tx, found(turn));
+          return (await whole(tx, [found(turn)]))[0] ?? null;
+        }
         const privateTo = first.private ? first.authorId : null;
-        const [turn] = await tx.insert(turns).values({ ...game, privateTo, kind: first.recap ? 'recap' : 'play' }).returning(turnColumns);
+        const [turn] = await tx.insert(turns).values({ ...game, privateTo, kind: first.recap ? 'recap' : 'play', fight: fightKey(fight) }).returning(turnColumns);
         const taken = tx
           .select({ seq: playerMessages.seq })
           .from(playerMessages)
@@ -202,8 +306,88 @@ export function gameStore(db: Database, { worldId, userId }: ModuleClient) {
           .orderBy(asc(playerMessages.seq))
           .limit(MESSAGES_PER_TURN);
         await tx.update(playerMessages).set({ turnId: found(turn).id }).where(mine(playerMessages, inArray(playerMessages.seq, taken)));
+        if (!first.recap) await take(tx, found(turn));
         return (await whole(tx, [found(turn)]))[0] ?? null;
       }),
+
+    /** Keeps what a player did in Foundry. One that is known already changes nothing. */
+    async addAction(action: DoneAction): Promise<void> {
+      await db.insert(playerActions).values({ ...action, ...game }).onConflictDoNothing({
+        target: [playerActions.worldId, playerActions.userId, playerActions.actionId],
+      });
+    },
+
+    /**
+     * What players did in Foundry that belongs to this turn or could be claimed by it. `elsewhere` is
+     * what everyone has seen and a public turn has still to settle, for a private turn to know of.
+     */
+    async actionsFor(turnId: string): Promise<{ own: DoneAction[]; elsewhere: DoneAction[] }> {
+      const [turn] = await db.select({ privateTo: turns.privateTo }).from(turns).where(thisTurn(turnId));
+      const { privateTo } = found(turn);
+      const list = (condition: SQL | undefined) => db.select(actionColumns).from(playerActions).where(mine(playerActions, condition)).orderBy(asc(playerActions.seq));
+      return {
+        own: await list(or(eq(playerActions.turnId, turnId), and(waiting, claimable(privateTo)))),
+        elsewhere: privateTo === null ? [] : await list(and(waiting, eq(playerActions.private, false))),
+      };
+    },
+
+    /** What finished turns did in these rounds, each named by a turn in it, and what players did then that those turns were told of. */
+    async settledInRound(turnId: string, keys: (string | null)[]): Promise<{ steps: SettledStep[]; actions: DoneAction[] }> {
+      const rounds = [...new Set(keys.filter((key) => key !== null).map(roundOf))];
+      if (!rounds.length) return { steps: [], actions: [] };
+      const within = (column: PgColumn) => or(...rounds.map((round) => sql`starts_with(${column}, ${`${round}:`})`));
+      const steps = await db
+        .select({ key: toolCalls.key, name: toolCalls.name, input: toolCalls.input, result: toolCalls.result, privateTo: turns.privateTo })
+        .from(toolCalls)
+        .innerJoin(turns, and(eq(turns.id, toolCalls.turnId), mine(turns, isNotNull(turns.finishedAt), ne(turns.id, turnId), within(turns.fight))))
+        .where(mine(toolCalls, isNotNull(toolCalls.result)))
+        .orderBy(asc(toolCalls.seq));
+      const actions = await db
+        .select(actionColumns)
+        .from(playerActions)
+        .where(mine(playerActions, isNotNull(playerActions.turnId), ne(playerActions.turnId, turnId), within(playerActions.fight)))
+        .orderBy(asc(playerActions.seq));
+      return { steps: steps.map(({ result, privateTo, ...step }) => ({ ...step, result: result?.value, private: privateTo !== null })), actions };
+    },
+
+    /**
+     * The finished turns of these rounds and the rounds just before them, in order, and then this
+     * turn as it stands. The round before counts too, as a player may be slower than the fight.
+     */
+    async exchanges(turnId: string, keys: (string | null)[]): Promise<Exchange[]> {
+      const rounds = [...new Set(keys.filter((key) => key !== null).flatMap((key) => [roundOf(key), roundBefore(key)]))];
+      const past = rounds.length
+        ? await db
+            .select({ id: turns.id })
+            .from(turns)
+            .where(mine(turns, isNotNull(turns.finishedAt), ne(turns.id, turnId), or(...rounds.map((round) => sql`starts_with(${turns.fight}, ${`${round}:`})`))))
+            .orderBy(asc(turns.seq))
+        : [];
+      const ids = [...past.map(({ id }) => id), turnId];
+      const steps = await db
+        .select({ turnId: toolCalls.turnId, step: { key: toolCalls.key, name: toolCalls.name, input: toolCalls.input }, result: toolCalls.result })
+        .from(toolCalls)
+        .where(mine(toolCalls, inArray(toolCalls.turnId, ids), isNotNull(toolCalls.result)))
+        .orderBy(asc(toolCalls.seq));
+      const actions = await db.select({ turnId: playerActions.turnId, action: actionColumns }).from(playerActions).where(mine(playerActions, inArray(playerActions.turnId, ids))).orderBy(asc(playerActions.seq));
+      return ids.map((id) => ({
+        actions: actions.filter(({ turnId: of }) => of === id).map(({ action }) => action),
+        steps: steps.filter(({ turnId: of }) => of === id).map(({ step, result }) => ({ ...step, result: result?.value })),
+      }));
+    },
+
+    /** Claims what players did in Foundry for this turn, all of it or some, and gives all that it has. Claim only what the model is told of. */
+    async takeActions(turnId: string, ids?: string[]): Promise<DoneAction[]> {
+      const [turn] = await db.select({ id: turns.id, privateTo: turns.privateTo }).from(turns).where(thisTurn(turnId));
+      await take(db, found(turn), ids);
+      return db.select(actionColumns).from(playerActions).where(mine(playerActions, eq(playerActions.turnId, turnId))).orderBy(asc(playerActions.seq));
+    },
+
+    /** How long until what players did has settled, or null if nothing waits for an answer. */
+    async settlesIn(settleMs: number): Promise<number | null> {
+      const quiet = await quietFor(db);
+      return quiet === null ? null : Math.max(0, settleMs - quiet);
+    },
 
     /** Counts an attempt before it is made, so that one that takes the service down counts too. */
     async startAttempt(turnId: string): Promise<number> {
@@ -252,6 +436,9 @@ export function gameStore(db: Database, { worldId, userId }: ModuleClient) {
         const value = await change({
           addNote: async (text) => {
             await tx.insert(gmNotes).values({ ...game, turnId, text });
+          },
+          pauseFight: async () => {
+            await tx.update(turns).set({ paused: true }).where(thisTurn(turnId));
           },
           saveNpc: async ({ name, notes, agenda }) => {
             const known = { ...(notes != null && { notes }), ...(agenda != null && { agenda }) };
@@ -333,7 +520,7 @@ export function gameStore(db: Database, { worldId, userId }: ModuleClient) {
     rollPosted: async (requestId: string, asked: string[]): Promise<void> => {
       await db
         .update(rollRequests)
-        .set({ asked, postedAt: sql`now()` })
+        .set({ asked, postedAt: sql`now()`, postedAfter: sql`(select coalesce(max(${playerMessages.seq}), 0) from ${playerMessages} where ${mine(playerMessages)})` })
         .where(and(thisRoll(requestId), isNull(rollRequests.postedAt)));
     },
 
@@ -343,7 +530,7 @@ export function gameStore(db: Database, { worldId, userId }: ModuleClient) {
      */
     answerRoll: (
       requestId: string,
-      result: RollData,
+      result: RollData[],
       whyNot: (open: { actorId: string; asked: string[]; request: AskedRoll }) => string | null,
     ): Promise<string> =>
       db.transaction(async (tx) => {
@@ -356,32 +543,102 @@ export function gameStore(db: Database, { worldId, userId }: ModuleClient) {
         return 'accepted';
       }),
 
-    /** Where a posted request stands, by the clock of the database. */
-    async rollStatus(requestId: string): Promise<{ result: RollData | null; closed: boolean; waitedMs: number; typedMs: number | null }> {
+    /**
+     * Takes a roll that a player made on the sheet as the answer to the first of these requests that
+     * it fits, once: the same message again is known. If it fits none and one refuses it, it is
+     * `held`: kept with that request, so that it is not taken for something the player did on their
+     * own. The use of the item goes with it, as the sheet posts that before its roll. Rejects while it
+     * is not known who was asked.
+     */
+    answerFromSheet: (
+      done: DoneAction & { action: Extract<PlayerAction, { kind: 'roll' }> },
+      requestIds: string[],
+      judge: (open: { actorId: string; asked: string[]; request: AskedRoll }) => Verdict,
+    ): Promise<{ answered: boolean; held: boolean; refusals: string[] }> =>
+      db.transaction(async (tx) => {
+        const { actionId, action: { rolls, item } } = done;
+        const refusals: string[] = [];
+        const [before] = await tx.select({ id: rollRequests.requestId }).from(rollRequests).where(mine(rollRequests, eq(rollRequests.answeredBy, actionId)));
+        if (before) return { answered: true, held: false, refusals };
+        const keepUse = async (requestId: string, { actorId, asked }: { actorId: string; asked: string[] }) => {
+          if (item === null) return;
+          await tx.update(playerActions).set({ forCard: requestId }).where(mine(
+            playerActions, waiting, eq(playerActions.creatureId, actorId), inArray(playerActions.authorId, asked), afterCard(requestId),
+            sql`${playerActions.action} ->> 'kind' = 'use'`, sql`${playerActions.action} ->> 'item' = ${item}`,
+          ));
+        };
+        let refusedBy: { requestId: string; actorId: string; asked: string[] } | undefined;
+        for (const requestId of requestIds) {
+          const [open] = await tx.select().from(rollRequests).where(thisRoll(requestId)).for('update');
+          if (!open || open.closedAt) continue;
+          const { actorId, asked, request } = open;
+          if (!asked) throw new Error('The roll request is not confirmed yet');
+          const judged = judge({ actorId, asked, request });
+          if (judged.verdict === 'accepted') {
+            await tx.update(rollRequests).set({ result: rolls, closedAt: sql`now()`, answeredBy: actionId }).where(thisRoll(requestId));
+            await keepUse(requestId, { actorId, asked });
+            return { answered: true, held: false, refusals };
+          }
+          if (judged.verdict === 'refused') {
+            refusals.push(judged.why);
+            refusedBy ??= { requestId, actorId, asked };
+            if (judged.because) await tx.update(rollRequests).set({ refused: judged.because }).where(thisRoll(requestId));
+          }
+        }
+        if (!refusedBy) return { answered: false, held: false, refusals };
+        await tx.insert(playerActions).values({ ...done, ...game, forCard: refusedBy.requestId }).onConflictDoNothing({ target: [playerActions.worldId, playerActions.userId, playerActions.actionId] });
+        await keepUse(refusedBy.requestId, refusedBy);
+        return { answered: false, held: true, refusals };
+      }),
+
+    /** What players used up on the sheet to roll for a request. */
+    async spentFor(requestId: string): Promise<{ item: string; spellLevel: number | null }[]> {
+      const rows = await db.select({ action: playerActions.action }).from(playerActions).where(mine(playerActions, eq(playerActions.forCard, requestId))).orderBy(asc(playerActions.seq));
+      return rows.flatMap(({ action }) => (action.kind === 'use' && action.spent ? [{ item: action.item, spellLevel: action.spellLevel }] : []));
+    },
+
+    /** Where a posted request stands. The clock of the database only says how long ago, and not what came first. `because` is why a roll on the sheet did not count. */
+    async rollStatus(requestId: string): Promise<{ result: RollData[] | null; closed: boolean; waitedMs: number; typedMs: number | null; because: RollLacks | null; misses: number }> {
       const since = (time: SQL) => sql<string | null>`extract(epoch from clock_timestamp() - ${time}) * 1000`;
       const [request] = await db
-        .select({ result: rollRequests.result, closedAt: rollRequests.closedAt, asked: rollRequests.asked, postedAt: rollRequests.postedAt, waited: since(sql`${rollRequests.postedAt}`) })
+        .select({ actorId: rollRequests.actorId, result: rollRequests.result, closedAt: rollRequests.closedAt, asked: rollRequests.asked, refused: rollRequests.refused, postedAt: rollRequests.postedAt, postedAfter: rollRequests.postedAfter, waited: since(sql`${rollRequests.postedAt}`) })
         .from(rollRequests)
         .where(thisRoll(requestId));
       if (!request) throw new Error('There is no such roll request in this game');
-      const { asked, postedAt } = request;
+      const { asked, postedAt, postedAfter } = request;
       const [typed] =
         asked?.length && postedAt
           ? await db
               .select({ ms: since(sql`min(${playerMessages.createdAt})`) })
               .from(playerMessages)
-              .where(mine(playerMessages, isNull(playerMessages.turnId), inArray(playerMessages.authorId, asked), sql`${playerMessages.createdAt} > (select ${rollRequests.postedAt} from ${rollRequests} where ${thisRoll(requestId)})`))
+              .where(mine(playerMessages, isNull(playerMessages.turnId), inArray(playerMessages.authorId, asked), gt(playerMessages.seq, postedAfter ?? 0)))
           : [];
+      // Using the sheet and not the card is as good a sign that they have missed it.
+      const [rolled] =
+        asked?.length && postedAt
+          ? await db
+              .select({ ms: since(sql`min(${playerActions.createdAt})`) })
+              .from(playerActions)
+              .where(mine(playerActions, significant, eq(playerActions.creatureId, request.actorId), inArray(playerActions.authorId, asked), afterCard(requestId)))
+          : [];
+      /** How many rolls on the sheet were held back from this card. */
+      const [missed] = await db
+        .select({ count: sql<string>`count(*)` })
+        .from(playerActions)
+        .where(mine(playerActions, eq(playerActions.forCard, requestId), sql`${playerActions.action} ->> 'kind' = 'roll'`));
+      const instead = [typed?.ms, rolled?.ms].flatMap((ms) => (ms == null ? [] : [Number(ms)]));
       return {
         result: request.result,
         closed: request.closedAt !== null,
         waitedMs: Number(request.waited ?? 0),
-        typedMs: typed?.ms == null ? null : Number(typed.ms),
+        typedMs: instead.length ? Math.max(...instead) : null,
+        because: request.refused,
+        misses: Number(missed?.count ?? 0),
       };
     },
 
     /** Gives a request up, unless it was answered at the last moment: that answer is given then. */
-    async closeRoll(requestId: string): Promise<RollData | null> {
+    async closeRoll(requestId: string): Promise<RollData[] | null> {
       await db.update(rollRequests).set({ closedAt: sql`now()` }).where(and(thisRoll(requestId), isNull(rollRequests.closedAt)));
       const [row] = await db.select({ result: rollRequests.result }).from(rollRequests).where(thisRoll(requestId));
       return row?.result ?? null;

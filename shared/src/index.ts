@@ -8,4 +8,5 @@ export * from './limits';
 export * from './messages';
 export * from './module-id';
 export * from './rules';
+export * from './scene';
 export * from './text';

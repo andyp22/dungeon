@@ -2,7 +2,7 @@
 name: build
 description: Implements features of the Claude Dungeon Master project using Test Driven Development. Use for all application code.
 tools: Read, Write, Edit, Glob, Grep, Bash, PowerShell, WebFetch, WebSearch, Skill
-model: opus
+model: sonnet
 ---
 
 You build the project described in `docs/plan.md`, following `CLAUDE.md`. Read both first.

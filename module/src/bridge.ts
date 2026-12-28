@@ -18,18 +18,21 @@ export interface BridgeOptions {
   log: { info: (message: string) => void; error: (message: string) => void };
 }
 
-/** Keeps the DM's client connected to the service. Call `chatChanged` after a chat message is created. */
+/** Keeps the DM's client connected to the service. Call `chatChanged` after a chat message is created, or anything else happened in Foundry. */
 export async function startBridge({ url, token, foundry, store, openSocket, log }: BridgeOptions) {
   const run = createCommandRunner(foundry, store);
-  const handled = await store.handledMessages(foundry.chatLog().map(({ id }) => id));
+  const existing = foundry.chatLog();
+  const handled = await store.handledMessages(existing.map(({ id }) => id), existing.filter(({ action }) => action).map(({ id }) => id));
 
   let retryMs = FIRST_RETRY_MS;
-  /** Forwards new player chat and the rolls the DM asked for. Does nothing without a welcomed connection. */
+  /** Tells what is set and how the fight stands, and forwards new player chat, the rolls the DM asked for and what players did. Does nothing without a welcomed connection. */
   let forwardChat = () => {};
 
   function connect() {
     const socket = openSocket(url);
     const sent = new Set<string>();
+    let toldFight: string | undefined;
+    let toldSettings: string | undefined;
     let open = true;
     let stopped = false;
 
@@ -67,11 +70,28 @@ export async function startBridge({ url, token, foundry, store, openSocket, log 
           log.info('Connected to the service');
           retryMs = FIRST_RETRY_MS;
           forwardChat = () => {
+            const settings = { quietSeconds: foundry.quietSeconds(), companions: foundry.companions() };
+            if (JSON.stringify(settings) !== toldSettings) {
+              toldSettings = JSON.stringify(settings);
+              send({ type: 'settings', ...settings });
+            }
+            // Before the rest, so that the service knows whose turn it is when it hears of the rest.
+            const fight = foundry.fight();
+            const told = JSON.stringify(fight);
+            if (told !== toldFight) {
+              toldFight = told;
+              send({ type: 'fight', fight });
+            }
             for (const entry of foundry.chatLog()) {
               if (handled.has(entry.id) || sent.has(entry.id)) continue;
-              const event = toChatEvent(entry, foundry.userId) ?? toRollResult(entry, foundry.userId);
+              const event = toChatEvent(entry, foundry.userId) ?? toRollResult(entry, foundry.userId) ?? entry.action;
               if (!event) continue;
               sent.add(entry.id);
+              send(event);
+            }
+            for (const event of foundry.waitingActions()) {
+              if (sent.has(event.messageId)) continue;
+              sent.add(event.messageId);
               send(event);
             }
           };
@@ -85,6 +105,7 @@ export async function startBridge({ url, token, foundry, store, openSocket, log 
           send({ type: 'pong', seq: message.seq, foundryConnected: foundry.connected() });
           return;
         case 'chat-received':
+          foundry.actionReceived(message.messageId);
           handled.add(message.messageId);
           await store.addHandledMessage(message.messageId);
           return;

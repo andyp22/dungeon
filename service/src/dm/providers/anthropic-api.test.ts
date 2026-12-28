@@ -99,6 +99,15 @@ describe('the Messages API provider', () => {
     ]);
   });
 
+  // Several turns of a fight, with a few calls each.
+  it('has room for a long answer, but not for one without an end', async () => {
+    const calls = (n: number) => Array.from({ length: n }, (_, i) => reply('tool_use', [call(`${i}`, 'one')]));
+    expect(await createAnthropicProvider(stub(...calls(59), reply('end_turn', [said('Done.')])).client).run(request())).toBe('Done.');
+    const endless = stub(...calls(80));
+    await expect(createAnthropicProvider(endless.client).run(request())).rejects.toThrow(/too long/);
+    expect(endless.sent).toHaveLength(60);
+  });
+
   it('goes on with the reply after a pause', async () => {
     const { client } = stub(reply('pause_turn', [said('One.')]), reply('end_turn', [said('Two.')]));
     expect(await createAnthropicProvider(client).run(request())).toBe('One.\n\nTwo.');

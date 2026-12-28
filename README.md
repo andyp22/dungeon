@@ -1,6 +1,6 @@
 # Claude Dungeon Master for FoundryVTT
 
-Claude runs a D&D 5e (2014 rules) game inside FoundryVTT. You talk to the DM in Foundry chat, in public and in private. It asks you for rolls, rolls for its monsters, reads the characters' sheets and changes them, looks things up in your compendiums and remembers the story. It cannot use maps, tokens or combat yet: that is the next phase.
+Claude runs a D&D 5e (2014 rules) game inside FoundryVTT. You talk to the DM in Foundry chat, in public and in private. It asks you for rolls, reads the characters' sheets and changes them, looks things up in your compendiums and remembers the story. It plays companions who travel with you, shows your scenes, puts monsters on them and runs fights. It cannot make maps yet: that is a later phase.
 
 - [You need](#you-need)
 - [Set up](#set-up)
@@ -62,17 +62,34 @@ The token lasts a year. Then make a new one.
 
 3. Restart Foundry so that it finds the module, and launch the world.
 4. As a Game Master, enable "Claude Dungeon Master" under Game Settings, Manage Modules, and let the world reload.
-5. Create a character for yourself (type Player Character) and give your Player user the ownership level Owner. The DM only sees and changes characters that a player owns.
+5. Create a character for yourself (type Player Character) and give your Player user the ownership level Owner. The DM sees and changes characters that a player owns, companions, and whoever stands on the scene that is shown.
 
 ### 4. Choose the compendiums (optional)
 
-The DM can search and read every compendium in the world, also those hidden from players, and can give items from them. To keep it out of some:
+The DM can search and read every compendium in the world, also those hidden from players, and can take items, monsters, companions and scenes from them. To keep it out of some:
 
 1. Sign in with your own Game Master user, never as the DM. Give yourself one if you do not have it.
 2. Open Game Settings, Configure Settings, Claude Dungeon Master, Choose compendiums.
 3. Untick what the DM may not use, then Save. It takes effect at once.
 
 Every compendium starts ticked, and so does one you add later. For the DM an unticked compendium does not exist. Only Game Masters see the screen, but a player with developer tools could read the ids of the unticked compendiums. What the DM reads is used to answer you, so it is sent to Claude. It is not stored, logged or shown.
+
+### 5. Companions (optional)
+
+Companions are members of the party that the DM plays, with a will of their own. There are two ways to get one:
+
+- **Your own character.** Make an actor (Player Character or NPC) with your own Game Master user, never as the DM. Then open Game Settings, Configure Settings, Claude Dungeon Master, Choose companions, tick it and Save. Leave your own character unticked. Ticking an actor lets every player read its sheet, and it stays readable if you untick it. Untick a companion to take it out of the party, and tick it again to bring it back. The DM is told who its companions are and stops playing one you have let go, from its next reply. It still sees the token if one is on the scene.
+- **Ask the DM in chat**, for example "I would like a dwarf healer to join us". It makes one from the compendiums you have ticked. It then appears in the Actors tab with a sheet that everyone can read, and in the same settings screen. The sheet has the rules but not the biography, the personality or anything else the compendium has for the Game Master. An unidentified item stays unidentified.
+
+What companions want and hide is kept in the database, not on their sheets.
+
+### 6. Scenes (optional)
+
+The DM shows scenes that are already in the world, or from compendiums you have ticked. It finds them by name, so give yours names that say what they are, such as "Forest road". Draw the walls: tokens the DM moves are stopped by them. Use a square grid. Hexes have not been tried.
+
+- The DM puts the party and the monsters on the scene itself. Do not prepare hidden tokens: a player's browser is sent those too.
+- Of a scene from a compendium the DM copies the map, walls, lights and sounds. Tokens, notes, drawings, regions and everything hidden stay behind, as they could give the adventure away. Secret doors stay secret doors. Foundry draws them as walls for players and only a Game Master can open them, but a player with the browser's developer tools could find them. When your characters discover one, the DM turns it into an ordinary door that you can open. If it is locked, only a Game Master can unlock it. In scenes that an earlier version copied, secret doors are plain walls: change them with your Game Master user, or delete the scene and let the DM copy it again.
+- Without a fitting scene the DM describes who is where, and fights work without a map.
 
 ## Play
 
@@ -83,6 +100,8 @@ Every compendium starts ticked, and so does one you add later. For the DM an unt
 3. Run `npm start` and leave it running.
 4. Join the world as your Player user and type in chat.
 
+Foundry starts a world paused. When the DM comes in it lifts the pause, so you need no Game Master to move your token. It does the same when the service is restarted, also if you had paused the game yourself.
+
 The service signs in as the DM in a hidden browser and says what is wrong if it cannot: Foundry closed, no world launched, wrong password, module not enabled. It keeps trying, at least once a minute, so the order in which you start Foundry and the service does not matter. Without the database it stops and says so.
 
 ### Talk to the DM
@@ -92,7 +111,7 @@ The service signs in as the DM in a hidden browser and says what is wrong if it 
 | An ordinary message | The DM answers in chat, for everyone. |
 | `/w [Dungeon Master] text` | A private note. The DM whispers back to you alone, even if you whispered to others as well. Use the DM user's name if yours is different. |
 | `recap` or `!recap`, and nothing else | The DM tells what has happened so far. In a whisper it includes what only you know. Foundry does not accept `/recap`. |
-| A dice roll or an item card | No answer. Only a roll the DM asked for counts. |
+| A dice roll or an item card | No answer at once. In a fight the DM takes up what you do with your sheet, see [Fight](#fight). At other times it hears of it with your next message, and the same goes for hit points you change. Dice you only type, such as `/roll 1d20`, are not passed on. |
 
 - What you type while the DM is thinking is answered together in its next reply.
 - After a reply, the DM may take a moment to sum up older turns. What you type then waits a little longer.
@@ -105,14 +124,45 @@ The service signs in as the DM in a hidden browser and says what is wrong if it 
 The DM posts a card with the check, the reason and a **Roll** button. Only the owner of the character can press it. Foundry rolls at once with the bonuses on your sheet, and the DM goes on with the result. You are never told the difficulty.
 
 - The DM waits up to 10 minutes. After that it goes on without a roll.
-- If you type instead of rolling, the card stays open. A minute later you are reminded once to roll. The DM answers what you typed after the roll, or after the 10 minutes.
+- You can also make the same roll on your sheet, after the card was posted: the same check, skill, tool, saving throw or death save, or the same attack or damage of the same item. It counts as the answer, and the card closes.
+- A roll on the sheet does not count if the card asks for something that cannot be seen in it. You are then told why at once, each time, and the card stays open. A card for a weapon says how it is to be used, such as Two-Handed: choose that as the attack mode in the window that opens when you roll on the sheet. The reasons are:
+  - advantage or disadvantage that your roll did not have. If your sheet cancels it out, for example through exhaustion, use the card too;
+  - bonus dice you left out, or any fixed bonus such as +2;
+  - another ability than your sheet uses, another way to use the weapon (if it can be seen), critical damage or not, or the damage of a higher spell slot.
+- A roll on the sheet that does not count is not applied later either. The DM is told of it if no other roll comes. Damage for an attack that still waits for its card does not count.
+- For a spell, or a feature with limited uses, use the card. The DM takes the spell slot or the use before it asks you to roll. If you use the item on your sheet to make the roll, the sheet takes another one. The DM is told and should tell you, but nothing is given back by itself: correct it on your sheet.
+- Advantage, disadvantage or a bonus that you pick yourself in the roll dialog of the sheet still counts for a card that asks for neither. The DM cannot see whether it came from you or from your sheet, so only add what you are entitled to.
+- Initiative and plain dice are only rolled with the card.
+- If you type instead of rolling, the card stays open. A minute later you are reminded to roll. The DM answers what you typed after the roll, or after the 10 minutes.
 - In a private conversation the card and your roll are whispers.
-- A roll you make in another way, or a number you type, does not answer the card.
+- Any other roll, or a number you type, does not answer the card.
 - If you or the service go away meanwhile, the card stays and a roll made on it still counts when the service is back.
 
-The DM rolls for its monsters in secret unless it chooses to show the dice. It changes only your character: damage, healing, conditions, exhaustion, experience, coins and items. If the DM has to start its answer again, damage, healing and rewards it had already given are not given again, even if it then decides on another amount or splits it up: the first ones stand. The DM can still add a further one, but has to say that it comes on top of them. If it forgets to, that one is missing; if it says so wrongly, something is given twice. The same goes for each character on its own: if the DM picks another character the second time, both are affected.
+The DM rolls for its monsters in secret unless it chooses to show the dice. It changes damage, healing, conditions and exhaustion of everyone in play, and gives experience, coins and items to the party. If the DM has to start its answer again, what it had already done is not done again, even if it then decides on another amount or splits it up: damage, healing, rewards, attacks, spells, moves, new monsters and new companions. The DM can still add a further one, but has to say that it comes on top of them. If it forgets to, that one is missing; if it says so wrongly, something is given twice. The same goes for each character on its own: if the DM picks another character the second time, both are affected.
 
-The DM cannot take coins or items away or mark a failed death save that comes from damage, so it asks you to.
+The DM cannot take coins or items away, so it asks you to.
+
+When the party rests, the DM rests the companions. Rest your own character with the buttons on your sheet. On a short rest a companion spends hit dice by itself.
+
+### Fight
+
+The DM starts the fight, puts the enemies on the map and asks you to roll initiative on a card. It rolls for everyone else. Then the turns go around:
+
+- **Companions and monsters** act one after the other without you. The DM tells you what happened every few turns and stops when it is your turn. You can suggest something to a companion in chat; it may or may not listen.
+- **On your turn** you have two ways, and can mix them:
+  - *In Foundry.* Move your token, target an enemy, and use your sheet as usual. Roll the damage too if you think you hit. The DM sees your attack, your damage and your moves, and applies what follows. It waits until you have done nothing for 8 seconds, so you need not hurry. To change that, log in as your Game Master user, open Game Settings, Configure Settings, Claude Dungeon Master, and set **Seconds to wait for a player** to a number from 1 to 300. It counts as soon as you save, without a restart. End your turn with the button in the combat tracker.
+  - *In chat.* Type what you do: "I run to the door and shoot the archer". The DM moves your token, uses the item, and gives you cards to roll. Say when you are done.
+- Do one thing in one way. If you attack on your sheet and the DM also asks for the damage on a card, use one of the two. If the same thing comes in both ways, this is what happens:
+  - *An attack you type and also make on your sheet, in one round:* the service stops the second one.
+  - *A sheet attack whose damage you roll on a card and on your sheet:* the one that the DM applies first counts, and the service stops the other, also if it comes in the next round.
+  - The service cannot always tell a repeat from a real second attack. It then asks the DM, who can still apply it as a further one. If you have a second attack, say so. If the DM judges wrongly, a hit is missing or counts twice: tell it, and correct the hit points.
+- **Walls.** When the DM attacks or casts for anyone, a target behind a wall or a closed door cannot be chosen, unless part of it is in sight. Spells that cover an area are not checked. Darkness, fog and partial cover are left to the DM's judgement. What you roll on your own sheet is not checked.
+- **Damage to monsters** is applied by the DM. Do not apply it yourself, unless the DM has missed it.
+- **Your hit points** are changed by the DM too. If you change them yourself, it is told.
+- **At 0 hit points** monsters die. You and the companions fall unconscious and make death saving throws, you on a card.
+- If you can react in the turn of another, the DM can stop and ask. The fight waits until you answer.
+
+After the fight the DM gives you experience and loot, and then removes the monsters it brought in that took part, from the scene and from the Actors tab. One it brought in that died without a fight is removed the same way. Ask it in chat to take away one that it kept, such as a body you have searched. It keeps those that still matter, such as a prisoner or an enemy who got away. It never removes your own actors, companions, or tokens you placed or copied. Monsters from before this version are not marked as the DM's, so delete those with your Game Master user. If the fight ever stands still, type something, and the DM goes on. It also stops by itself after 40 replies in a row without a word from you.
 
 ### Stop
 
@@ -128,11 +178,11 @@ After pulling a new version:
     npm run browser:install
     npm run module:install
 
-Restart Foundry, then `npm start`, which also brings the database up to date. If the module and the service do not match, the service says so and stops.
+Restart Foundry, then `npm start`, which also brings the database up to date. Do all of it for this version: an older module or service does not work with the new ones. If the module and the service do not match, the service says so and stops.
 
 ### What is kept where
 
-- **Postgres** (127.0.0.1:5434, a Docker volume): the conversation, rolls and changes to characters, the DM's secret notes, what it knows of its characters, summaries of older turns and the tokens used, kept apart per world and DM user. The notes never reach Foundry. A reply is stored before it is posted, so a restart neither loses it nor posts it twice.
+- **Postgres** (127.0.0.1:5434, a Docker volume): the conversation, rolls and changes to characters, what you did in Foundry during fights, the DM's secret notes, what it knows of its characters and companions, summaries of older turns and the tokens used, kept apart per world and DM user. The notes never reach Foundry. A reply is stored before it is posted, so a restart neither loses it nor posts it twice.
 - **`data/keeper`**: the hidden browser's profile. It records which commands were applied and which messages were passed on, so do not delete it during a campaign. The record belongs to the address in `FOUNDRY_URL`: changing that starts a new one.
 - **`data/claude-config`**: the DM's own Claude Code settings folder, if you set `CLAUDE_CONFIG_DIR` to it.
 - **`%ProgramData%`** (`/tmp` on Linux): with `agent-sdk`, an empty working folder for each reply, removed afterwards. This keeps your user name out of requests.

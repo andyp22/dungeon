@@ -1,5 +1,5 @@
 import { describe, expect, it } from 'vitest';
-import { LIMITS, MAX_PAYLOAD_BYTES, PROTOCOL_VERSION, parseModuleMessage, parseServiceMessage } from './index';
+import { LIMITS, MAX_PAYLOAD_BYTES, PROTOCOL_VERSION, QUIET_SECONDS, parseModuleMessage, parseServiceMessage } from './index';
 
 const TOKEN = 'not-a-real-token-0123456789abcdef';
 
@@ -80,6 +80,7 @@ describe('messages from the module', () => {
     ['chat', chat],
     ['chat whispered by a user with no character', { ...chat, speaker: { alias: 'Ann', actor: null }, whisperTo: ['dmUser0000000001'] }],
     ['roll result', rollResult],
+    ['settings message', { type: 'settings', quietSeconds: 2.5 }],
   ])('accepts a %s', (_name, message) => {
     expect(parseModuleMessage(JSON.stringify(message))).toEqual(accepted(message));
   });
@@ -111,6 +112,14 @@ describe('messages from the module', () => {
     ['a total that is not a number', [{ ...rollResult.rolls[0], total: '20' }]],
   ])('rejects a roll result with %s', (_name, rolls) => {
     expect(parseModuleMessage(JSON.stringify({ ...rollResult, rolls })).ok).toBe(false);
+  });
+
+  it.each([QUIET_SECONDS.min, QUIET_SECONDS.default, QUIET_SECONDS.max])('accepts a quiet time of %d s', (quietSeconds) => {
+    expect(parseModuleMessage(JSON.stringify({ type: 'settings', quietSeconds })).ok).toBe(true);
+  });
+
+  it.each([undefined, null, '8', 0, 0.9, -8, 300.1, 1e9])('rejects a quiet time of %j', (quietSeconds) => {
+    expect(parseModuleMessage(JSON.stringify({ type: 'settings', quietSeconds })).ok).toBe(false);
   });
 
   it('rejects an actor whose ownership is not stated', () => {

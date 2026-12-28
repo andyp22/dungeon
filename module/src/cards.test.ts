@@ -1,6 +1,6 @@
 // @vitest-environment happy-dom
 import { MODULE_ID } from '@dungeon/shared';
-import { beforeEach, expect, it, vi } from 'vitest';
+import { beforeEach, describe, expect, it, vi } from 'vitest';
 import { type RollRequest, cardContent, renderRollCard, rollFor } from './cards';
 
 const ANN = 'player0000000001';
@@ -105,4 +105,42 @@ it('rolls plain dice with the bonus, and says when dnd5e rolled nothing', async 
   expect(dice).toHaveBeenCalledWith('2d6 + 1d4', expect.objectContaining({ rollMode: 'publicroll' }));
   hero.rollSkill.mockResolvedValueOnce(null);
   expect(await rollFor(hero as never, request, DM, dice)).toBe(false);
+});
+
+describe('a roll in a fight', () => {
+  const [SWORD, HIT] = ['item000000000001', 'activity00000001'];
+  const arrow = { id: 'arrow00000000001' };
+  function armed() {
+    const activity = { id: HIT, rollAttack: vi.fn(() => Promise.resolve([{}])), rollDamage: vi.fn(() => Promise.resolve([{}])) };
+    const item = { id: SWORD, name: 'Longbow', flags: { dnd5e: { last: { [HIT]: { ammunition: arrow.id } } } }, system: { activities: new Map([[HIT, activity]]) } };
+    return { hero: { ...actor(), items: new Map<string, object>([[SWORD, item], [arrow.id, arrow]]) }, activity };
+  }
+  const message = { rollMode: 'publicroll', data: { flags: { [MODULE_ID]: { rollResult: 'turn-1-2' } } } };
+
+  it('attacks with the item, as the sheet does', async () => {
+    const { hero, activity } = armed();
+    expect(await rollFor(hero as never, { ...request, roll: { kind: 'attack', item: SWORD, activity: HIT, mode: 'thrown' } }, DM, vi.fn())).toBe(true);
+    expect(activity.rollAttack).toHaveBeenCalledExactlyOnceWith({ attackMode: 'thrown', advantage: true, rolls: [{ parts: ['1d4'] }] }, { configure: false }, message);
+  });
+
+  it('rolls its damage, with the arrow that was shot', async () => {
+    const { hero, activity } = armed();
+    await rollFor(hero as never, { ...request, advantage: 'normal', bonus: undefined, roll: { kind: 'damage', item: SWORD, activity: HIT, critical: true, scaling: 2 } }, DM, vi.fn());
+    expect(activity.rollDamage).toHaveBeenCalledExactlyOnceWith({ isCritical: true, scaling: 2, ammunition: arrow }, { configure: false }, message);
+  });
+
+  it('says so when the item is gone', async () => {
+    const { hero } = armed();
+    expect(await rollFor(hero as never, { ...request, roll: { kind: 'attack', item: 'item000000000009', activity: HIT } }, DM, vi.fn())).toBe(false);
+  });
+
+  it('rolls initiative without touching the fight', async () => {
+    const rolled = { evaluate: vi.fn(() => Promise.resolve()), toMessage: vi.fn(() => Promise.resolve({ id: 'x' })) };
+    const hero = { ...actor(), getInitiativeRoll: vi.fn(() => rolled) };
+    vi.stubGlobal('ChatMessage', { implementation: { getSpeaker: () => ({ actor: 'a' }) } });
+    expect(await rollFor(hero as never, { ...request, bonus: undefined, roll: { kind: 'initiative' } }, DM, vi.fn())).toBe(true);
+    vi.unstubAllGlobals();
+    expect(hero.getInitiativeRoll).toHaveBeenCalledWith({ advantage: true });
+    expect(rolled.toMessage).toHaveBeenCalledExactlyOnceWith({ ...message.data, speaker: { actor: 'a' }, flavor: 'Initiative' }, { rollMode: 'publicroll' });
+  });
 });

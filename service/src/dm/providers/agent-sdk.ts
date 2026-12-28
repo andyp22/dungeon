@@ -11,7 +11,7 @@ export type QueryFn = (params: { prompt: string; options: Options }) => AsyncIte
 
 const SERVER = 'game';
 const PREFIX = `mcp__${SERVER}__`;
-const MAX_TURNS = 30;
+const MAX_TURNS = 60;
 /** A tool may wait for a player. Given here, as the SDK's own limit can be lowered from outside. */
 const TOOL_TIMEOUT_MS = 24 * 60 * 60_000;
 

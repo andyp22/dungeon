@@ -15,6 +15,7 @@ const entry = (changes: Partial<ChatLogEntry> = {}): ChatLogEntry => ({
   typed: true,
   answers: null,
   rolls: [],
+  action: null,
   ...changes,
 });
 

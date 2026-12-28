@@ -9,6 +9,7 @@ type Hook = (...args: unknown[]) => unknown;
 /** Foundry's globals, as far as the module uses them, with the shapes of 13.351. */
 function stubFoundry({ isGM = true, bridge = { url: 'ws://127.0.0.1:3100', token: TOKEN } }: { isGM?: boolean; bridge?: object } = {}) {
   const hooks = new Map<string, Hook>();
+  const world: Record<string, unknown> = {};
   const sockets: { url: string; sent: string[]; emit: (type: string, data?: object) => void }[] = [];
   const reconnect: Hook[] = [];
   const register = vi.fn();
@@ -30,16 +31,18 @@ function stubFoundry({ isGM = true, bridge = { url: 'ws://127.0.0.1:3100', token
   const roll = { formula: '1d20 + 3', total: 10, dice: [{ faces: 20, results: [{ result: 7 }] }], toMessage: vi.fn<(...args: unknown[]) => Promise<object>>(() => Promise.resolve({ id: 'x' })) };
   const actor = {
     id: 'actor00000000001', name: 'Tordek', type: 'character', hasPlayerOwner: true, testUserPermission: (user: { id: string }, level: string) => user.id === 'player0000000001' && level === 'OWNER',
+    items: new Map(),
     system: { attributes: { hp: { value: 5 }, death: { success: 0, failure: 0 } } },
   };
+  const togglePause = vi.fn();
   for (const [name, value] of Object.entries({
     Hooks: { on, once: on },
     WebSocket: FakeWebSocket,
     indexedDB: new IDBFactory(),
     location: { reload },
-    CONFIG: { sounds: { notification: 'sounds/notify.wav' }, DND5E: { abilities: {}, skills: { prc: { label: 'Perception' } }, tools: { thief: {} } } },
+    CONFIG: { sounds: { notification: 'sounds/notify.wav' }, DND5E: { abilities: {}, skills: { prc: { label: 'Perception' } }, tools: { thief: {} }, attackModes: { twoHanded: { label: 'Two-Handed' } } } },
     Roll: class { evaluate = () => Promise.resolve(roll); },
-    foundry: { applications: { api: { ApplicationV2: class {} } } },
+    foundry: { applications: { api: { ApplicationV2: class {} } }, data: { fields: { NumberField: class {} } } },
     ChatMessage: { implementation: { create } },
     game: {
       version: '13.351',
@@ -49,15 +52,18 @@ function stubFoundry({ isGM = true, bridge = { url: 'ws://127.0.0.1:3100', token
       user: { id: DM, name: 'Dungeon Master', isGM },
       users: [{ id: DM, name: 'Dungeon Master', isGM: true }, { id: 'player0000000001', name: 'Ann', isGM: false }],
       packs: [],
-      settings: { register, registerMenu: vi.fn(), get: () => bridge },
+      settings: { register, registerMenu: vi.fn(), get: (_module: string, key: string) => (key === 'bridge' ? bridge : world[key]) },
+      paused: true,
+      togglePause,
       socket: { connected: true, io: { on: (name: string, run: Hook) => name === 'reconnect' && reconnect.push(run) } },
       messages,
       actors: new Map([['actor00000000001', actor]]),
+      combats: [],
     },
   })) {
     vi.stubGlobal(name, value);
   }
-  return { hooks, sockets, reconnect, register, create, messages, reload, roll };
+  return { world, hooks, sockets, reconnect, register, create, messages, reload, roll, togglePause };
 }
 
 const parsed = (sent: string[]) => sent.map((raw) => JSON.parse(raw) as Record<string, unknown>);
@@ -125,7 +131,9 @@ it('connects the DM, relays chat and posts as the DM', async () => {
     flags: {},
   });
   hooks.get('createChatMessage')?.();
-  expect(parsed(socket.sent)[1]).toEqual({
+  expect(parsed(socket.sent)[1]).toEqual({ type: 'settings', quietSeconds: 8, companions: [] });
+  expect(parsed(socket.sent)[2]).toEqual({ type: 'fight', fight: null });
+  expect(parsed(socket.sent)[3]).toEqual({
     type: 'chat',
     messageId: 'message000000001',
     author: { userId: 'player0000000001', name: 'Ann', isGm: false },
@@ -137,19 +145,30 @@ it('connects the DM, relays chat and posts as the DM', async () => {
   const post = (id: string) =>
     socket.emit('message', { data: JSON.stringify({ type: 'command', id, name: 'post_chat', args: { text: '<Hi>' } }) });
   post('c1');
-  await vi.waitFor(() => expect(parsed(socket.sent)[2]).toMatchObject({ ok: true, data: { messageId: 'posted0000000001' } }));
+  await vi.waitFor(() => expect(parsed(socket.sent)[4]).toMatchObject({ ok: true, data: { messageId: 'posted0000000001' } }));
   expect(create).toHaveBeenCalledWith({ content: '&lt;Hi&gt;', speaker: { alias: 'Dungeon Master' }, whisper: [] });
 
   socket.emit('message', {
     data: JSON.stringify({ type: 'command', id: 'private', name: 'post_chat', args: { text: 'Psst', to: ['player0000000001'] } }),
   });
   await vi.waitFor(() => expect(create).toHaveBeenLastCalledWith(expect.objectContaining({ whisper: ['player0000000001'] })));
-  await vi.waitFor(() => expect(parsed(socket.sent)).toHaveLength(4));
+  await vi.waitFor(() => expect(parsed(socket.sent)).toHaveLength(6));
 
   // Another module may cancel the creation; Foundry then gives nothing.
   create.mockResolvedValueOnce(undefined);
   post('c2');
-  await vi.waitFor(() => expect(parsed(socket.sent)[4]).toMatchObject({ ok: false, error: { code: 'failed' } }));
+  await vi.waitFor(() => expect(parsed(socket.sent)[6]).toMatchObject({ ok: false, error: { code: 'failed' } }));
+});
+
+it.each(['createSetting', 'updateSetting'])('passes on a quiet time that is saved, as %s, without a reload', async (hook) => {
+  const { hooks, sockets, world, reload } = await start();
+  const [socket] = sockets;
+  socket?.emit('open');
+  socket?.emit('message', { data: JSON.stringify({ type: 'welcome', protocol: PROTOCOL_VERSION }) });
+  world.quietSeconds = 45;
+  hooks.get(hook)?.();
+  expect(parsed(socket?.sent ?? []).at(-1)).toEqual({ type: 'settings', quietSeconds: 45, companions: [] });
+  expect(reload).not.toHaveBeenCalled();
 });
 
 it('loads the page again when Foundry reconnects, even while the game is still loading', async () => {
@@ -218,6 +237,17 @@ describe('through Foundry', () => {
   });
 
   describe('a reminder to roll', () => {
+    it('says which way to use the weapon, and is posted for each roll that missed it', async () => {
+      const { command, card, reminders } = await asked();
+      Object.assign(card.flags[MODULE]?.rollRequest ?? {}, { roll: { kind: 'attack', item: 'item000000000001', activity: 'activity00000001', mode: 'twoHanded' } });
+      const wrong = { requestId: 'turn-1-1', because: 'mode' as const };
+      expect(await command('remind_roll', { ...wrong, miss: 1 })).toMatchObject({ data: { posted: true } });
+      expect(await command('remind_roll', { ...wrong, miss: 1 })).toMatchObject({ data: { posted: false } });
+      expect(await command('remind_roll', { ...wrong, miss: 2 })).toMatchObject({ data: { posted: true } });
+      expect(reminders()).toHaveLength(2);
+      expect(reminders()[0]?.content).toMatch(/Two-Handed.*attack mode/i);
+    });
+
     const remind = { requestId: 'turn-1-1' };
     /** With the card in the chat log, and whatever is posted from then on. */
     async function asked(to?: string) {
@@ -241,6 +271,17 @@ describe('through Foundry', () => {
       expect(reminders()).toHaveLength(1);
       expect(reminders()[0]?.content).toMatch(/Tordek.*Perception check.*Roll/);
       expect(reminders()[0]?.whisper).toEqual([]);
+    });
+
+    it('says once why a roll on the sheet did not count, also after one that did not', async () => {
+      const { command, reminders } = await asked();
+      await command('remind_roll', remind);
+      expect(await command('remind_roll', { ...remind, because: 'advantage' })).toMatchObject({ data: { posted: true } });
+      expect(await command('remind_roll', { ...remind, because: 'advantage' })).toMatchObject({ data: { posted: false } });
+      expect(await command('remind_roll', remind, 'late')).toMatchObject({ data: { posted: false } });
+      expect(reminders()).toHaveLength(2);
+      expect(reminders()[0]?.content).not.toMatch(/advantage/);
+      expect(reminders()[1]?.content).toMatch(/Tordek.*Perception check.*sheet.*advantage.*Roll/);
     });
 
     it('is whispered if the card was', async () => {
@@ -298,4 +339,14 @@ describe('through Foundry', () => {
     await command('roll_dice', { formula: '1d20+3', show: { label: 'Guard', to: PLAYER } });
     expect(roll.toMessage).toHaveBeenLastCalledWith(expect.objectContaining({ whisper: [PLAYER] }), { rollMode: 'gmroll' });
   });
+});
+
+it('unpauses the game when the DM comes in, so that the players can move', async () => {
+  const { togglePause } = await start();
+  expect(togglePause).toHaveBeenCalledExactlyOnceWith(false, { broadcast: true });
+});
+
+it('leaves the pause alone in the browser of anyone else', async () => {
+  const { togglePause } = await start({ isGM: false });
+  expect(togglePause).not.toHaveBeenCalled();
 });

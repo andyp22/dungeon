@@ -10,10 +10,12 @@ const name = z.string().max(L.name);
 const each = <Key extends string, Value extends z.ZodType>(keys: readonly Key[], value: Value) =>
   z.strictObject(Object.fromEntries(keys.map((key) => [key, value])) as Record<Key, Value>);
 
-/** A player's character, as `dnd5e` has worked it out. */
+/** A character of a player or a companion, as `dnd5e` has worked it out. */
 export const characterSchema = z.strictObject({
   id: foundryIdSchema,
   name,
+  /** A party member that the DM plays. */
+  companion: z.boolean(),
   /** The players who own it. */
   players: z.array(name).max(L.characters),
   race: name.nullable(),

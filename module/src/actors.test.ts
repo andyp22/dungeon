@@ -1,6 +1,7 @@
 import { ABILITIES, CHARACTER_LIMITS, SKILLS, characterSchema } from '@dungeon/shared';
 import { describe, expect, it, vi } from 'vitest';
-import { applyDamage, giveReward, heal, playerCharacter, readCharacters, setCondition, setExhaustion } from './actors';
+import { applyDamage, giveReward, heal, playerCharacter, readCharacters, rest, setCondition, setExhaustion } from './actors';
+import { companionFlags, makeActor } from './fake-world';
 import { Rejection } from './rejection';
 
 const ID = 'actor00000000001';
@@ -57,6 +58,7 @@ function hero(changes: Record<string, unknown> = {}) {
   return actor;
 }
 const as = (actor: unknown) => actor as FoundryActor;
+const found = (actor: unknown, kind: 'player' | 'companion' | 'other' = 'player') => ({ id: ID, name: 'Tordek', actor: as(actor), token: null, kind });
 
 describe('reading', () => {
   it('gives the characters players own, as the protocol wants them', () => {
@@ -107,9 +109,9 @@ describe('hit points', () => {
   it('are lost through dnd5e, by type', async () => {
     const actor = hero();
     actor.calculateDamage.mockReturnValue({ amount: 5, temp: 0 });
-    const change = await applyDamage(as(actor), [{ amount: 10, type: 'slashing' }], true);
+    const change = await applyDamage(found(actor), [{ amount: 10, type: 'slashing' }], true);
     expect(actor.applyDamage).toHaveBeenCalledExactlyOnceWith([{ value: 10, type: 'slashing', properties: new Set(['mgc']) }]);
-    expect(change).toEqual({ name: 'Tordek', amount: 5, before: { value: 20, temp: 0 }, after: { value: 10, temp: 0 }, max: 28 });
+    expect(change).toEqual({ name: 'Tordek', kind: 'player', amount: 5, before: { value: 20, temp: 0 }, after: { value: 10, temp: 0 }, max: 28 });
   });
 
   it.each([
@@ -117,9 +119,46 @@ describe('hit points', () => {
     [true, 'temphp'],
   ])('come back through dnd5e, temporary: %s', async (temporary, type) => {
     const actor = hero();
-    await heal(as(actor), 5, temporary);
+    await heal(found(actor), 5, temporary);
     expect(actor.applyDamage).toHaveBeenCalledExactlyOnceWith([{ value: 5, type }]);
   });
+});
+
+describe('at 0 hit points', () => {
+  it('a monster is dead until it is healed, and a hero is not', async () => {
+    const goblin = makeActor({ hp: 7 });
+    await applyDamage(found(goblin, 'other'), [{ amount: 9, type: 'fire' }], false);
+    expect([...goblin.statuses]).toEqual(['dead']);
+    await heal(found(goblin, 'other'), 3, false);
+    expect([...goblin.statuses]).toEqual([]);
+    const mira = makeActor({ hp: 7 });
+    await applyDamage(found(mira, 'companion'), [{ amount: 9, type: 'fire' }], false);
+    expect([...mira.statuses]).toEqual([]);
+  });
+
+  it('more damage fails death saving throws, two for a critical hit', async () => {
+    const mira = makeActor({ hp: 7 });
+    const hit = (critical?: boolean) => applyDamage(found(mira, 'companion'), [{ amount: 9, type: 'fire' }], false, critical);
+    expect(await hit()).not.toHaveProperty('failures');
+    expect(await hit()).toMatchObject({ failures: 1 });
+    expect(await hit(true)).toMatchObject({ failures: 3 });
+    expect(mira.system.attributes.death.failure).toBe(3);
+  });
+});
+
+it('reads a companion that is one of the people of a rulebook', () => {
+  const mira = makeActor({ name: 'Mira', flags: companionFlags });
+  Object.assign(mira.system.details, { level: undefined });
+  const { characters } = readCharacters([as(mira), as(hero())], USERS);
+  expect(characters).toMatchObject([{ name: 'Mira', companion: true, level: 0, xp: null }, { name: 'Tordek', companion: false }]);
+});
+
+it('ends the spell that is held, and starts none', async () => {
+  const mira = makeActor();
+  mira.statuses.add('concentrating');
+  expect(await setCondition(as(mira), 'concentrating', false)).toMatchObject({ active: false });
+  expect(mira.endConcentration).toHaveBeenCalledOnce();
+  await expect(setCondition(as(mira), 'concentrating', true)).rejects.toThrow(Rejection);
 });
 
 describe('conditions', () => {
@@ -179,5 +218,29 @@ describe('a reward', () => {
     const failure = await giveReward(as(actor), { xp: 1, items: [{ entry: 'e', quantity: 1 }] }, items()).catch((error: unknown) => error);
     expect(failure).not.toBeInstanceOf(Rejection);
     expect(String(failure)).toMatch(/experience and coins were given.*items may be missing/i);
+  });
+});
+
+describe('a rest', () => {
+  const companion = (hp: number) => {
+    const actor = makeActor({ name: 'Mira', flags: companionFlags });
+    actor.system.attributes.hp.value = hp;
+    const rested = () => Promise.resolve(void (actor.system.attributes.hp.value = actor.system.attributes.hp.max));
+    return Object.assign(actor, { longRest: vi.fn(rested), shortRest: vi.fn(rested) });
+  };
+  const found = (actor: ReturnType<typeof companion>, kind: 'companion' | 'player' = 'companion') => ({ id: actor.id, name: actor.name, kind, token: null, actor: actor as unknown as FoundryActor });
+
+  it('of a companion is taken as dnd5e takes it, without asking anything', async () => {
+    const mira = companion(2);
+    expect(await rest(found(mira), 'long')).toEqual({ name: 'Mira', before: 2, after: 7, max: 7 });
+    expect(mira.longRest).toHaveBeenCalledExactlyOnceWith({ dialog: false, chat: false, newDay: true });
+    await rest(found(mira), 'short');
+    expect(mira.shortRest).toHaveBeenCalledExactlyOnceWith({ dialog: false, chat: false, autoHD: true });
+  });
+
+  it('is left to the player for their own character', async () => {
+    const mira = companion(2);
+    await expect(rest(found(mira, 'player'), 'long')).rejects.toThrow(/player/);
+    expect(mira.longRest).not.toHaveBeenCalled();
   });
 });

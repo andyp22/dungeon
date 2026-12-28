@@ -1,14 +1,17 @@
-import { type ChatEvent, LIMITS, type RollResultEvent, clip, htmlToText } from '@dungeon/shared';
+import { type ActionEvent, type ChatEvent, type Fight, LIMITS, QUIET_SECONDS, type RollResultEvent, type WorldSettings, clip, htmlToText } from '@dungeon/shared';
+import { randomUUID } from 'node:crypto';
 import { TimeUp, backoff, createClock, sleep, untilAborted } from '../abort';
 import type { Bridge, ModuleClient } from '../bridge/server';
 import { describeError } from '../db/errors';
 import { type GameStore, type Turn, storable, storableJson } from '../db/store';
 import { type Table, createToolExecutor, settleSteps } from './executor';
+import { fightKey } from './fight';
 import { type RunCommand, createCommander } from './foundry';
+import { rolledTwice } from './hits';
 import { MEMORY, type MemoryLimits, sumUp } from './memory';
 import { CONTEXT_LIMITS, HISTORY_TURNS, NOTES, NPCS, RECAP_PROMPT, SYSTEM_PROMPT, buildContext, buildRetelling, playerStory } from './prompt';
 import type { DmProvider, DmRequest } from './providers/types';
-import { whyNotAnswer } from './rolls';
+import { judgeSheetRoll, whyNotAnswer } from './rolls';
 import { TOOLS } from './tools';
 
 /** How often a turn is tried before the players are told that there is no answer. */
@@ -17,12 +20,15 @@ export const GAVE_UP = 'The Dungeon Master cannot answer just now. Say something
 export const LOST = 'My last reply may not have reached you. If you cannot see it, ask me to repeat it.';
 export const NOTHING_YET = 'There is nothing to recap yet. Our story is still to begin.';
 
+/** The model is given text as JSON, and now and then writes its quotation marks as it reads them there. */
+const unescapeQuotes = (text: string) => text.replace(/\\+(["'])/g, '$1');
+
 /** A message that asks for a recap and says nothing else. */
 const RECAP = /^!?\s*recap\s*[.?!]*$/i;
 
 export const TIMING = {
   /** How long the model may take over one attempt, not counting what it waits for. */
-  turnMs: 300_000,
+  turnMs: 480_000,
   /** The first wait before something that failed is tried again. It doubles each time. */
   retryMs: 2_000,
   maxRetryMs: 30_000,
@@ -33,6 +39,8 @@ export const TIMING = {
   rollMs: 600_000,
   remindMs: 60_000,
   resendMs: 15_000,
+  /** How long a player must have been quiet before the DM reacts to what they did in Foundry, unless the world has set it. */
+  settleMs: QUIET_SECONDS.default * 1000,
 };
 
 export interface DungeonMasterOptions {
@@ -56,6 +64,13 @@ export function createDungeonMaster({ storeFor, provider, model, execute, log, t
   const stop = stopping.signal;
   /** The games with a loop under way, and whether there may be more to do than it has seen. */
   const games = new Map<string, { again: boolean; done: Promise<void> }>();
+  /** The fight of each game, as far as its module has said. */
+  const fights = new Map<string, Fight | null>();
+  /** The quiet time of each game, as far as its module has said. */
+  const quiet = new Map<string, number>();
+  /** Who the companions of each game are, as far as its module has said. */
+  const parties = new Map<string, string[]>();
+  const timers = new Map<string, NodeJS.Timeout>();
   let receiving: Promise<unknown> = Promise.resolve();
 
   /** Does something in the database, however long that is away. What it must not lose is not lost. */
@@ -105,7 +120,7 @@ export function createDungeonMaster({ storeFor, provider, model, execute, log, t
         },
       });
       try {
-        const reply = clip(storable(await untilAborted(run, signal)).trim(), LIMITS.content);
+        const reply = clip(unescapeQuotes(storable(await untilAborted(run, signal))).trim(), LIMITS.content);
         // The model may have ended without waiting for its last call.
         await idle();
         signal.throwIfAborted();
@@ -129,13 +144,19 @@ export function createDungeonMaster({ storeFor, provider, model, execute, log, t
   }
 
   /** Has the model play the turn once. */
-  const attempt = (store: GameStore, turn: Turn, command: RunCommand) =>
+  const attempt = (store: GameStore, turn: Turn, command: RunCommand, fight: Fight | null, companions: string[] | undefined) =>
     write(store, turn, 'play', async ({ signal, hold, fail }) => {
-      const [history, notes, npcs, summaries, steps] = await Promise.all([
-        store.history(HISTORY_TURNS), store.notes(NOTES), store.npcs(NPCS), store.summaries(), store.steps(turn.id),
+      const [history, notes, npcs, summaries, steps, { elsewhere }] = await Promise.all([
+        store.history(HISTORY_TURNS), store.notes(NOTES), store.npcs(NPCS), store.summaries(), store.steps(turn.id), store.actionsFor(turn.id),
       ]);
+      const keys = [turn.fight, ...[...turn.actions, ...elsewhere].map(({ fight: when }) => when)];
+      const [{ steps: settled }, turns] = await Promise.all([store.settledInRound(turn.id, keys), store.exchanges(turn.id, keys)]);
+      const twice = (['apply_damage', 'heal'] as const).flatMap((tool) => {
+        const found = rolledTwice(turns, tool);
+        return found.actions.length ? found.steps : [];
+      });
       const executor = createToolExecutor({ turn, store, command, signal, timing, earlier: steps, hold, onFatal: fail });
-      const context = buildContext({ turn, history, notes, npcs, summaries, steps });
+      const context = buildContext({ turn, fight, companions, elsewhere, settled, twice, history, notes, npcs, summaries, steps });
       return { system: SYSTEM_PROMPT, context, tools: TOOLS, callTool: executor.call, idle: executor.idle };
     });
 
@@ -150,7 +171,7 @@ export function createDungeonMaster({ storeFor, provider, model, execute, log, t
   }
 
   /** The reply to post, stored. */
-  async function compose(store: GameStore, turn: Turn, command: RunCommand): Promise<string> {
+  async function compose(store: GameStore, turn: Turn, command: RunCommand, fightNow: () => Promise<Fight | null>, companions: () => string[] | undefined): Promise<string> {
     const table: Table = { turn, store, command, signal: stop, timing };
     /** Finishes what an attempt left in the middle, so that the next one can be told of it. */
     const settle = () => insist(() => settleSteps(table));
@@ -161,7 +182,7 @@ export function createDungeonMaster({ storeFor, provider, model, execute, log, t
       attempts = await insist(() => store.startAttempt(turn.id));
       let reply: string;
       try {
-        reply = await (turn.kind === 'recap' ? recap(store, turn) : attempt(store, turn, command));
+        reply = await (turn.kind === 'recap' ? recap(store, turn) : attempt(store, { ...turn, actions: await store.takeActions(turn.id) }, command, await fightNow(), companions()));
       } catch (error) {
         if (stop.aborted) {
           // Best effort: it only counts towards giving up.
@@ -178,11 +199,32 @@ export function createDungeonMaster({ storeFor, provider, model, execute, log, t
     return insist(() => store.saveNarration(turn.id, GAVE_UP, { gaveUp: true }));
   }
 
+  const keyOf = (game: ModuleClient) => JSON.stringify([game.worldId, game.userId]);
+  const commanderOf = (game: ModuleClient) => createCommander({ execute, game, signal: stop, timing, log });
+
+  /** The fight as it stands. What the module last said of it can be behind what the DM has done. */
+  async function readFight(game: ModuleClient): Promise<Fight | null> {
+    const known = fights.get(keyOf(game)) ?? null;
+    if (!known) return null;
+    const answer = await commanderOf(game)(`look-${randomUUID()}`, 'read_scene', {});
+    return answer.ok ? answer.data.fight : known;
+  }
+
+  const settleMsOf = (key: string) => quiet.get(key) ?? timing.settleMs;
+
+  /** Looks again once a player who acts in Foundry has been quiet for long enough. */
+  async function comeBack(key: string, store: GameStore, game: ModuleClient) {
+    const ms = await insist(() => store.settlesIn(settleMsOf(key)));
+    clearTimeout(timers.get(key));
+    timers.delete(key);
+    if (ms !== null && !stop.aborted) timers.set(key, setTimeout(() => wake(game), ms + 10));
+  }
+
   async function play(store: GameStore, turn: Turn, game: ModuleClient) {
-    const command = createCommander({ execute, game, signal: stop, timing, log });
+    const command = commanderOf(game);
     /** The id must always go with the same text. */
     const post = (id: string, text: string) => command(id, 'post_chat', turn.privateTo === null ? { text } : { text, to: [turn.privateTo] });
-    const reply = turn.narration ?? (await compose(store, turn, command));
+    const reply = turn.narration ?? (await compose(store, turn, command, () => readFight(game), () => parties.get(keyOf(game))));
     const result = await post(`turn-${turn.id}`, reply);
     if (!result.ok && result.code === 'failed') {
       // It may be there or not, and posting it again could show it twice.
@@ -204,9 +246,14 @@ export function createDungeonMaster({ storeFor, provider, model, execute, log, t
     for (;;) {
       stop.throwIfAborted();
       state.again = false;
-      const turn = await insist(store.openTurn);
-      if (turn) await play(store, turn, game);
-      else if (!state.again) {
+      const fight = fights.get(key) ? await readFight(game) : null;
+      const turn = await insist(() => store.openTurn({ fight, settleMs: settleMsOf(key) }));
+      if (turn) {
+        await play(store, turn, game);
+        continue;
+      }
+      if (fight) await comeBack(key, store, game);
+      if (!state.again) {
         // At once, so that nobody wakes a loop that has ended.
         games.delete(key);
         return;
@@ -217,7 +264,7 @@ export function createDungeonMaster({ storeFor, provider, model, execute, log, t
   /** Answers whatever waits in a game. Call it when the game connects: work may be left from before. */
   function wake(game: ModuleClient) {
     if (stop.aborted) return;
-    const key = JSON.stringify([game.worldId, game.userId]);
+    const key = keyOf(game);
     const underWay = games.get(key);
     if (underWay) {
       underWay.again = true;
@@ -255,31 +302,81 @@ export function createDungeonMaster({ storeFor, provider, model, execute, log, t
     wake(game);
   }
 
+  async function storeAction(event: ActionEvent, game: ModuleClient) {
+    const { messageId, author, creature, private: isPrivate } = event;
+    try {
+      const store = storeFor(game);
+      const action = storableJson(event.action) as ActionEvent['action'];
+      const done = {
+        actionId: messageId,
+        authorId: author.userId,
+        authorName: storable(author.name),
+        fromGm: author.isGm,
+        creatureId: creature.id,
+        creatureName: storable(creature.name),
+        private: isPrivate,
+        // The module tells of the fight before it tells of what is done in it.
+        fight: fightKey(fights.get(keyOf(game)) ?? null),
+      };
+      if (action.kind === 'roll') {
+        const { cards = [], kind, roll: made, item, rolls, targets } = action;
+        // What the sheet was asked for is only needed here.
+        const roll = { kind, roll: made, item, rolls, targets, cards };
+        // The module tells only of creatures that the author owns.
+        const by = { author, actor: { id: creature.id, ownedByAuthor: true } };
+        const { answered, held, refusals } = await store.answerFromSheet({ ...done, action: roll }, cards, (open) => judgeSheetRoll(open, by, action));
+        for (const why of refusals) log(`A roll on the sheet answers no card: ${why}`);
+        if (answered || held) return;
+        await store.addAction({ ...done, action: roll });
+      } else await store.addAction({ ...done, action });
+    } catch (error) {
+      // As above.
+      // eslint-disable-next-line preserve-caught-error
+      throw new Error(describeError(error));
+    }
+    wake(game);
+  }
+
+  /** One after the other, as several at once could be stored in another order. */
+  function inOrder(work: () => Promise<void>): Promise<void> {
+    const stored = receiving.then(work);
+    receiving = stored.catch(() => {});
+    return stored;
+  }
+
   return {
     /** Takes charge of a chat message: resolves once it is stored. The answer comes later. */
-    receive: (event: ChatEvent, game: ModuleClient): Promise<void> => {
-      // One after the other, as several at once could be stored in another order.
-      const stored = receiving.then(() => store(event, game));
-      receiving = stored.catch(() => {});
-      return stored;
+    receive: (event: ChatEvent, game: ModuleClient): Promise<void> => inOrder(() => store(event, game)),
+    /** Takes charge of what a player did in Foundry: resolves once it is stored. */
+    receiveAction: (event: ActionEvent, game: ModuleClient): Promise<void> => inOrder(() => storeAction(event, game)),
+    /** Hears how the fight of a game stands, and goes on with it if it is the DM's turn. */
+    receiveFight: (fight: Fight | null, game: ModuleClient): void => {
+      fights.set(keyOf(game), fight);
+      wake(game);
+    },
+    /** Hears how long to wait for a player, and goes by it at once. */
+    receiveSettings: ({ quietSeconds, companions }: WorldSettings, game: ModuleClient): void => {
+      quiet.set(keyOf(game), quietSeconds * 1000);
+      if (companions) parties.set(keyOf(game), companions);
+      wake(game);
     },
     /** Takes charge of a roll: resolves once it is stored as the answer to its request, or ignored for good. */
-    receiveRoll: async (event: RollResultEvent, game: ModuleClient): Promise<void> => {
+    receiveRoll: (event: RollResultEvent, game: ModuleClient): Promise<void> => inOrder(async () => {
       let verdict: string;
       try {
-        // whyNotAnswer refuses any but a single roll.
-        const [roll] = storableJson(event.rolls) as RollResultEvent['rolls'];
-        verdict = roll ? await storeFor(game).answerRoll(event.requestId, roll, (request) => whyNotAnswer(request, event)) : 'it is no roll';
+        const rolls = storableJson(event.rolls) as RollResultEvent['rolls'];
+        verdict = await storeFor(game).answerRoll(event.requestId, rolls, (request) => whyNotAnswer(request, event));
       } catch (error) {
         // eslint-disable-next-line preserve-caught-error
         throw new Error(describeError(error));
       }
       if (verdict !== 'accepted') log(`Ignored a roll: ${verdict}`);
-    },
+    }),
     wake,
     /** Calls off what is under way. What is unfinished goes on after the next start. */
     async stop(): Promise<void> {
       stopping.abort(new Error('The service is stopping'));
+      for (const timer of timers.values()) clearTimeout(timer);
       await Promise.all([receiving, ...[...games.values()].map(({ done }) => done)]);
     },
   };

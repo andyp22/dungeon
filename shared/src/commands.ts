@@ -6,20 +6,52 @@ import { type CommandEnvelope, type CommandResult, rollSchema } from './messages
 import { describeIssues, shorten } from './issues';
 import { LIMITS } from './limits';
 import { abilitySchema, coinsSchema, conditionSchema, damageTypeSchema, skillSchema } from './rules';
+import { creatureIdSchema, creatureKindSchema, creatureSchema, dispositionSchema, fightSchema, placeSchema, squareSchema } from './scene';
 
-/** What a player is asked to roll. */
+const check = z.strictObject({ kind: z.literal('check'), ability: abilitySchema });
+const save = z.strictObject({ kind: z.literal('save'), ability: abilitySchema });
+const skill = z.strictObject({ kind: z.literal('skill'), skill: skillSchema, ability: abilitySchema.optional() });
+const death = z.strictObject({ kind: z.literal('death') });
+
+/** What a player can be asked to roll. */
 export const rollSpecSchema = z.discriminatedUnion('kind', [
-  z.strictObject({ kind: z.literal('check'), ability: abilitySchema }),
-  z.strictObject({ kind: z.literal('save'), ability: abilitySchema }),
-  z.strictObject({ kind: z.literal('skill'), skill: skillSchema, ability: abilitySchema.optional() }),
+  check,
+  save,
+  skill,
   /** `tool` is a dnd5e tool id, such as thief. */
   z.strictObject({ kind: z.literal('tool'), tool: z.string().regex(/^[a-z]{1,20}$/i), ability: abilitySchema }),
-  z.strictObject({ kind: z.literal('death') }),
+  death,
   z.strictObject({ kind: z.literal('dice'), formula: diceFormulaSchema }),
 ]);
-export type RollSpec = z.infer<typeof rollSpecSchema>;
+
+/** How `dnd5e` 5.2.5 names the ways to attack with a weapon. */
+export const attackModeSchema = z.enum(['oneHanded', 'twoHanded', 'offhand', 'thrown', 'thrown-offhand', 'ranged']);
+
+/** What a roll card can ask for. The last three come from a fight, never from the model's own words. */
+const cardRollSchema = z.discriminatedUnion('kind', [
+  ...rollSpecSchema.options,
+  z.strictObject({ kind: z.literal('initiative') }),
+  z.strictObject({ kind: z.literal('attack'), item: foundryIdSchema, activity: foundryIdSchema, mode: attackModeSchema.optional() }),
+  z.strictObject({
+    kind: z.literal('damage'),
+    item: foundryIdSchema,
+    activity: foundryIdSchema,
+    mode: attackModeSchema.optional(),
+    critical: z.boolean(),
+    /** Slot levels above the spell's own. */
+    scaling: z.int().min(0).max(20).optional(),
+  }),
+]);
+export type RollSpec = z.infer<typeof cardRollSchema>;
+
+/** What the DM's client can roll for a creature with the numbers of its sheet. */
+export const creatureRollSchema = z.discriminatedUnion('kind', [check, save, skill, death]);
 
 export const advantageSchema = z.enum(['normal', 'advantage', 'disadvantage']);
+
+/** What a card asks for and a roll on the sheet did not have, or had and should not. */
+export const rollLacksSchema = z.enum(['advantage', 'disadvantage', 'bonus', 'critical', 'not-critical', 'ability', 'mode', 'slot']);
+export type RollLacks = z.infer<typeof rollLacksSchema>;
 
 const label = z.string().min(1).max(LIMITS.label);
 const page = z.int().min(1).max(10_000);
@@ -28,10 +60,16 @@ const title = z.string().max(LIMITS.name);
 /** How an actor's hit points changed. `amount` is after resistances, and negative for healing. */
 const hpChangeSchema = z.strictObject({
   name: title,
+  /** What a player may know of its hit points depends on this. */
+  kind: creatureKindSchema,
   amount: z.number(),
   before: z.strictObject({ value: z.number(), temp: z.number() }),
   after: z.strictObject({ value: z.number(), temp: z.number() }),
   max: z.number(),
+  /** Failed death saving throws there are now, if this damage added any. */
+  failures: z.number().optional(),
+  /** It holds a spell, and has to make a saving throw to keep it. */
+  concentrating: z.literal(true).optional(),
 });
 export type HpChange = z.infer<typeof hpChangeSchema>;
 
@@ -70,7 +108,7 @@ export const commands = {
     args: z.strictObject({
       requestId: requestIdSchema,
       actorId: foundryIdSchema,
-      roll: rollSpecSchema,
+      roll: cardRollSchema,
       advantage: advantageSchema,
       bonus: diceFormulaSchema.optional(),
       reason: label.optional(),
@@ -80,10 +118,11 @@ export const commands = {
   },
   /**
    * Reminds whoever was asked, as openly or privately as the card was. Not posted if they have
-   * rolled, if the card is closed or gone, or a second time.
+   * rolled, if the card is closed or gone, or a second time. `because` says why a roll on the sheet
+   * did not count, and is posted once for each roll that did not, numbered by `miss`, even if they were reminded before.
    */
   remind_roll: {
-    args: z.strictObject({ requestId: requestIdSchema }),
+    args: z.strictObject({ requestId: requestIdSchema, because: rollLacksSchema.optional(), miss: z.int().min(1).optional() }),
     data: z.strictObject({ posted: z.boolean() }),
   },
   /** Takes the button off the card, once the roll was made or is no longer waited for. */
@@ -99,34 +138,42 @@ export const commands = {
     }),
     data: z.strictObject({ roll: rollSchema }),
   },
-  /** The characters that players own. */
+  /** The characters that players own, and the companions. */
   read_characters: {
     args: z.strictObject({}),
     data: z.strictObject({ characters: z.array(characterSchema).max(CHARACTER_LIMITS.characters), leftOut: z.number() }),
   },
-  /** The rest change a player's character. Anything else is refused. */
+  /** The next change any creature of the scene, the fight or the party. */
   apply_damage: {
     args: z.strictObject({
-      actorId: foundryIdSchema,
+      actorId: creatureIdSchema,
       parts: z.array(z.strictObject({ amount: z.int().min(0).max(10_000), type: damageTypeSchema })).min(1).max(10),
       /** Gets past a resistance to nonmagical attacks. */
       magical: z.boolean(),
+      /** Fails two death saving throws of one who is down already, not one. */
+      critical: z.boolean().optional(),
     }),
     data: hpChangeSchema,
   },
   heal: {
-    args: z.strictObject({ actorId: foundryIdSchema, amount: z.int().min(1).max(10_000), temporary: z.boolean() }),
+    args: z.strictObject({ actorId: creatureIdSchema, amount: z.int().min(1).max(10_000), temporary: z.boolean() }),
     data: hpChangeSchema,
   },
   /** `active` in the answer is how it stands: another effect can keep a condition up. */
   set_condition: {
-    args: z.strictObject({ actorId: foundryIdSchema, condition: conditionSchema, active: z.boolean() }),
+    args: z.strictObject({ actorId: creatureIdSchema, condition: conditionSchema, active: z.boolean() }),
     data: z.strictObject({ name: title, active: z.boolean() }),
   },
   set_exhaustion: {
-    args: z.strictObject({ actorId: foundryIdSchema, level: z.int().min(0).max(6) }),
+    args: z.strictObject({ actorId: creatureIdSchema, level: z.int().min(0).max(6) }),
     data: z.strictObject({ name: title, level: z.number() }),
   },
+  /** For a companion, who has nobody to rest them. */
+  rest: {
+    args: z.strictObject({ actorId: foundryIdSchema, length: z.enum(['short', 'long']) }),
+    data: z.strictObject({ name: title, before: z.number(), after: z.number(), max: z.number() }),
+  },
+  /** For a player's character or a companion. */
   give_reward: {
     args: z
       .strictObject({
@@ -169,6 +216,151 @@ export const commands = {
       /** What a long entry holds, and the page each part starts on. On the first page only. */
       contents: z.array(z.strictObject({ name: title, page: z.number() })).max(LIMITS.sections).optional(),
     }),
+  },
+  /** The scene that is shown, everyone who can be named in a command, and the fight. */
+  read_scene: {
+    args: z.strictObject({}),
+    data: z.strictObject({
+      scene: z.strictObject({
+        id: foundryIdSchema, name: title, columns: z.number(), rows: z.number(), feetPerSquare: z.number(),
+        /** Those nobody has found, each at a square that touches it. For the DM alone. */
+        secretDoors: z.array(z.strictObject({ id: foundryIdSchema, at: placeSchema })).max(LIMITS.creatures),
+      }).nullable(),
+      /** All scenes of the world. */
+      scenes: z.array(z.strictObject({ id: foundryIdSchema, name: title })).max(LIMITS.creatures),
+      creatures: z.array(creatureSchema).max(LIMITS.creatures),
+      leftOut: z.number(),
+      fight: fightSchema.nullable(),
+    }),
+  },
+  /** The sheet of one creature, as text. */
+  read_creature: {
+    args: z.strictObject({ creatureId: creatureIdSchema, page }),
+    data: z.strictObject({ name: title, kind: creatureKindSchema, text: z.string().max(LIMITS.pageText), page: z.number(), pages: z.number() }),
+  },
+  /** Shows a scene to everyone. One from a compendium is copied first, without what would give it away. */
+  activate_scene: {
+    args: z.union([z.strictObject({ sceneId: foundryIdSchema }), z.strictObject({ entry: z.string().max(LIMITS.name) })]),
+    data: z.strictObject({ id: foundryIdSchema, name: title }),
+  },
+  /** Makes a secret door an ordinary one, which players see and can open. One that is ordinary already stays so. */
+  reveal_door: {
+    args: z.strictObject({ sceneId: foundryIdSchema, doorId: foundryIdSchema }),
+    data: z.strictObject({ at: placeSchema, locked: z.boolean() }),
+  },
+  /**
+   * Puts creatures on the scene that is shown, in the open: every player's client learns of a hidden
+   * one too. Without `onMap` they are only made, for a fight without a map.
+   */
+  spawn: {
+    args: z.strictObject({
+      entry: z.string().max(LIMITS.name).optional(),
+      /** One of the party, or a creature whose kind is here already. */
+      creatureId: creatureIdSchema.optional(),
+      count: z.int().min(1).max(LIMITS.spawn),
+      name: z.string().min(1).max(100).optional(),
+      at: squareSchema.optional(),
+      disposition: dispositionSchema,
+      onMap: z.boolean(),
+    }).refine(({ entry, creatureId }) => (entry === undefined) !== (creatureId === undefined), 'needs an entry or a creature, and not both'),
+    data: z.strictObject({ creatures: z.array(z.strictObject({ id: creatureIdSchema, name: title, at: placeSchema.nullable() })).min(1).max(LIMITS.spawn) }),
+  },
+  /** Makes a party member that the DM plays. */
+  create_companion: {
+    args: z.strictObject({ entry: z.string().max(LIMITS.name), name: z.string().min(1).max(100).optional() }),
+    data: z.strictObject({ id: foundryIdSchema, name: title }),
+  },
+  /** Walks a token along straight lines from square to square. Refused where a wall or someone else is in the way. */
+  move_token: {
+    args: z.strictObject({ creatureId: creatureIdSchema, path: z.array(squareSchema).min(1).max(LIMITS.path) }),
+    data: z.strictObject({ name: title, from: placeSchema, to: placeSchema, feet: z.number(), speed: z.number().nullable() }),
+  },
+  /** Starts a fight. Rolls initiative, unseen, for those it is not given for. */
+  start_combat: {
+    args: z.strictObject({
+      fighters: z.array(z.strictObject({ creatureId: creatureIdSchema, initiative: z.number().optional() })).min(1).max(LIMITS.fighters),
+      /** Those who cannot act in the first round. */
+      surprised: z.array(creatureIdSchema).max(LIMITS.fighters),
+    }),
+    data: z.strictObject({ fight: fightSchema }),
+  },
+  /** Ends the turn of this combatant in this round, if it is still under way. `moved` says whether it was. */
+  next_turn: {
+    args: z.strictObject({ fightId: foundryIdSchema, round: z.int().min(0), combatant: foundryIdSchema }),
+    data: z.strictObject({ moved: z.boolean(), fight: fightSchema.nullable() }),
+  },
+  end_combat: {
+    args: z.strictObject({ fightId: foundryIdSchema }),
+    data: z.strictObject({ found: z.boolean() }),
+  },
+  /**
+   * Takes the monsters that the DM made and that have fought off the maps and out of the actors,
+   * except those to keep, by name or id. Refused while there is a fight.
+   */
+  remove_monsters: {
+    args: z.strictObject({
+      keep: z.array(z.string().min(1).max(LIMITS.name)).max(LIMITS.creatures),
+      /** Monsters of the DM to take away though they were kept or never fought. */
+      remove: z.array(z.string().min(1).max(LIMITS.name)).max(LIMITS.creatures).optional(),
+    }),
+    data: z.strictObject({ removed: z.array(title).max(LIMITS.creatures), kept: z.array(title).max(LIMITS.creatures) }),
+  },
+  /**
+   * Uses an item or a spell: takes the slot, uses and ammunition, and with `roll` makes its rolls,
+   * unseen. Nothing happens to the targets. A target can be given more than once, for several rays.
+   */
+  use_item: {
+    args: z.strictObject({
+      creatureId: creatureIdSchema,
+      /** The name or id of the item. */
+      item: z.string().min(1).max(LIMITS.name),
+      /** The name, id or type of one of its activities. */
+      activity: z.string().min(1).max(LIMITS.name).optional(),
+      targets: z.array(creatureIdSchema).max(LIMITS.targets),
+      slotLevel: z.int().min(1).max(9).optional(),
+      mode: attackModeSchema.optional(),
+      advantage: advantageSchema,
+      bonus: diceFormulaSchema.optional(),
+      roll: z.boolean(),
+    }),
+    data: z.strictObject({
+      name: title,
+      item: z.strictObject({ id: foundryIdSchema, name: title }),
+      activity: z.strictObject({ id: foundryIdSchema, name: title, type: title }),
+      /** What else the item can do. */
+      others: z.array(title).max(20),
+      /** Slot levels above the spell's own. */
+      scaling: z.number(),
+      magical: z.boolean(),
+      healing: z.boolean(),
+      /** Null if it is no attack. */
+      criticalAt: z.number().nullable(),
+      save: z.strictObject({ abilities: z.array(abilitySchema).min(1).max(6), dc: z.number(), onSave: z.enum(['half', 'none', 'full']) }).nullable(),
+      targets: z.array(z.strictObject({
+        id: creatureIdSchema,
+        name: title,
+        kind: creatureKindSchema,
+        ac: z.number().nullable(),
+        feet: z.number().nullable(),
+        advantage: advantageSchema,
+        /** Any hit on it is a critical one. */
+        hitIsCritical: z.boolean(),
+        /** It fails every Strength and Dexterity saving throw. */
+        helpless: z.boolean(),
+        /** Of an attack. */
+        attack: z.strictObject({ roll: rollSchema, hit: z.boolean(), critical: z.boolean() }).nullable(),
+        damage: z.array(rollSchema).max(LIMITS.rolls).nullable(),
+      })).max(LIMITS.targets),
+      /** For all targets alike, if it is no attack. */
+      damage: z.array(rollSchema).max(LIMITS.rolls).nullable(),
+      /** Whether it does damage or heals at all. */
+      hasDamage: z.boolean(),
+    }),
+  },
+  /** Rolls with the numbers of a creature's sheet, unseen. A death saving throw is marked on the sheet. */
+  roll_for: {
+    args: z.strictObject({ creatureId: creatureIdSchema, roll: creatureRollSchema, advantage: advantageSchema, bonus: diceFormulaSchema.optional() }),
+    data: z.strictObject({ name: title, roll: rollSchema }),
   },
 } satisfies Record<string, { args: z.ZodType; data: z.ZodType }>;
 

@@ -114,7 +114,11 @@ export async function rollFor(
     ...(bonus && { rolls: [{ parts: [bonus] }] }),
   };
   const dialog = { configure: false };
-  const rolled = async (rolls: Promise<unknown[] | null>) => !!(await rolls)?.length;
+  const rolled = async (rolls: Promise<unknown[] | null | undefined> | undefined) => !!(await rolls)?.length;
+  const using = (itemId: string, activityId: string) => {
+    const item = actor.items.get(itemId);
+    return { item, activity: item?.system.activities?.get(activityId) };
+  };
   switch (roll.kind) {
     case 'skill':
       return rolled(actor.rollSkill({ skill: roll.skill, ...(roll.ability && { ability: roll.ability }), ...config }, dialog, message));
@@ -126,6 +130,26 @@ export async function rollFor(
       return rolled(actor.rollToolCheck({ tool: roll.tool, ability: roll.ability, ...config }, dialog, message));
     case 'death':
       return rolled(actor.rollDeathSave(config, dialog, message));
+    case 'initiative': {
+      // Not the roll of the combat tracker: the fight is made once everyone has rolled.
+      const initiative = actor.getInitiativeRoll(advantage === 'normal' ? {} : { [advantage]: true });
+      await initiative?.evaluate({ allowInteractive: false });
+      const speaker = ChatMessage.implementation.getSpeaker({ actor });
+      return !!(await initiative?.toMessage({ ...message.data, speaker, flavor: 'Initiative' }, { rollMode: message.rollMode }));
+    }
+    case 'attack': {
+      const { activity } = using(roll.item, roll.activity);
+      return rolled(activity?.rollAttack?.({ ...(roll.mode && { attackMode: roll.mode }), ...config }, dialog, message));
+    }
+    case 'damage': {
+      const { item, activity } = using(roll.item, roll.activity);
+      // The attack has noted there what was shot.
+      const last = item?.flags?.dnd5e?.last as Record<string, { ammunition?: string }> | undefined;
+      const ammunition = actor.items.get(last?.[roll.activity]?.ammunition ?? '');
+      return rolled(activity?.rollDamage?.({
+        isCritical: roll.critical, ...(roll.mode && { attackMode: roll.mode }), ...(roll.scaling && { scaling: roll.scaling }), ...(ammunition && { ammunition }), ...config,
+      }, dialog, message));
+    }
     case 'dice':
       await rollDice(bonus ? `${roll.formula} + ${bonus}` : roll.formula, message);
       return true;

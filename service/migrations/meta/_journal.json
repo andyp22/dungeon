@@ -15,6 +15,34 @@
       "when": 1798386966153,
       "tag": "0001_rolls_events_memory",
       "breakpoints": true
+    },
+    {
+      "idx": 2,
+      "version": "7",
+      "when": 1798407452290,
+      "tag": "0002_scenes_combat",
+      "breakpoints": true
+    },
+    {
+      "idx": 3,
+      "version": "7",
+      "when": 1798425869687,
+      "tag": "0003_thin_maddog",
+      "breakpoints": true
+    },
+    {
+      "idx": 4,
+      "version": "7",
+      "when": 1798427548012,
+      "tag": "0004_wandering_beyonder",
+      "breakpoints": true
+    },
+    {
+      "idx": 5,
+      "version": "7",
+      "when": 1798429142298,
+      "tag": "0005_simple_spyke",
+      "breakpoints": true
     }
   ]
 }

@@ -42,7 +42,7 @@ async function connect() {
       const found = received.find(({ type }) => type === 'command');
       if (!found) throw new Error('no command yet');
       return found;
-    });
+    }, { timeout: 5_000 });
   return { send, received, command };
 }
 

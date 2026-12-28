@@ -75,8 +75,7 @@ const says = (texts: string[], note?: string): Answer => (response) => {
   });
   if (note) {
     const index = texts.length;
-    const name = (JSON.parse(bodies.at(-1) ?? '') as { tools: { name: string }[] }).tools[0]?.name;
-    part(response, index, { type: 'tool_use', id: `toolu_${++count}`, name, input: {} }, { type: 'input_json_delta', partial_json: JSON.stringify({ text: note }) });
+    part(response, index, { type: 'tool_use', id: `toolu_${++count}`, name: noteTool(), input: {} }, { type: 'input_json_delta', partial_json: JSON.stringify({ text: note }) });
     send(response, { type: 'content_block_stop', index });
   }
   send(response, { type: 'message_delta', delta: { stop_reason: note ? 'tool_use' : 'end_turn', stop_sequence: null }, usage: { output_tokens: 20 } });

@@ -26,11 +26,17 @@ Hooks.once('ready', async () => {
   // Only the keeper's browser has the token. Every other client leaves the service alone.
   if (!game.user.isGM || !url || !token) return;
 
+  // Foundry starts a world paused, and only a Game Master can lift that. The players have none.
+  if (game.paused) game.togglePause(false, { broadcast: true });
+
   try {
-    const foundry = currentFoundry();
+    let changed = () => {};
+    const foundry = currentFoundry(() => changed());
     const store = await openStore(indexedDB, foundry.worldId, foundry.userId);
     const bridge = await startBridge({ url, token, foundry, store, log, openSocket: (to) => new WebSocket(to) });
-    Hooks.on('createChatMessage', () => bridge.chatChanged());
+    changed = bridge.chatChanged;
+    Hooks.on('createChatMessage', changed);
+    changed();
   } catch (error) {
     log.error(`Could not start: ${String(error)}`);
   }

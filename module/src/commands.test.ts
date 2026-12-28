@@ -158,6 +158,8 @@ describe('reading', () => {
     ['list_compendiums', { page: 1 }],
     ['search_compendium', { query: 'x', page: 1 }],
     ['read_compendium', { entry: 'Compendium.a.b.Item.c', page: 1 }],
+    ['read_scene', {}],
+    ['read_creature', { creatureId: 'actor00000000001', page: 1 }],
   ])('%s is done afresh each time and never written down', async (name, args) => {
     for (let i = 0; i < 2; i++) expect(await run({ type: 'command', id: 'c1', name, args })).toMatchObject({ ok: true });
     expect(store.commands.size).toBe(0);
@@ -170,5 +172,33 @@ describe('reading', () => {
     const answer = await run({ type: 'command', id: 'c1', name: 'read_compendium', args: { entry: 'Compendium.a.b.Item.c', page: 1 } });
     expect(answer).toMatchObject({ ok: false, error: { code: 'failed' } });
     expect(JSON.stringify(answer)).not.toContain('cat');
+  });
+});
+
+describe('a command of a fight', () => {
+  const fightId = 'fight00000000001';
+  it.each([
+    ['activate_scene', { sceneId: 'scene00000000001' }],
+    ['spawn', { entry: 'e', count: 1, disposition: 'hostile', onMap: true }],
+    ['create_companion', { entry: 'e' }],
+    ['start_combat', { fighters: [{ creatureId: 'actor00000000001' }], surprised: [] }],
+    ['next_turn', { fightId, round: 1, combatant: 'combatant0000001' }],
+    ['end_combat', { fightId }],
+    ['reveal_door', { sceneId: 'scene00000000001', doorId: 'wall000000000001' }],
+    ['remove_monsters', { keep: [] }],
+  ])('%s that was cut off is finished, as it can tell what it has done', async (name, args) => {
+    store.commands.set('c1', { state: 'started' });
+    expect(await run({ type: 'command', id: 'c1', name, args })).toMatchObject({ ok: true });
+    expect(foundry.table.run).toHaveBeenCalledExactlyOnceWith({ id: 'c1', name, args });
+  });
+
+  it.each([
+    ['use_item', { creatureId: 'actor00000000001', item: 'Longsword', targets: [], advantage: 'normal', roll: true }],
+    ['move_token', { creatureId: 'actor00000000001', path: [{ col: 0, row: 0 }] }],
+    ['roll_for', { creatureId: 'actor00000000001', roll: { kind: 'death' }, advantage: 'normal' }],
+  ])('%s that was cut off is not done again', async (name, args) => {
+    store.commands.set('c1', { state: 'started' });
+    expect(await run({ type: 'command', id: 'c1', name, args })).toMatchObject({ ok: false, error: { code: 'failed' } });
+    expect(foundry.table.run).not.toHaveBeenCalled();
   });
 });

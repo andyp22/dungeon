@@ -1,0 +1,1 @@
+ALTER TABLE "roll_requests" ADD COLUMN "posted_after" bigint;
