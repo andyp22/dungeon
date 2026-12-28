@@ -95,7 +95,7 @@ The DM shows scenes that are already in the world, or from compendiums you have 
 
 Put maps in `data/maps/` in this repository (make the folder; it is not committed). Folders inside it are read too. The DM searches them by file name, tags and description, both while it plans and while it plays, and makes the scene in Foundry only when the map is put on the table.
 
-- **Dungeondraft and other Universal VTT exports** (`.dd2vtt`, `.uvtt`): export the map and copy the file in. The picture, grid, walls, doors, windows and lights come with it. A map without a light, or with a bright ambient light, is lit all over. A small file beside it is optional and helps the DM find it: for `cellar.dd2vtt`, a `cellar.json` such as `{"description": "A wine cellar under an inn", "tags": ["indoor", "inn"]}`.
+- **Dungeondraft and other Universal VTT exports** (`.dd2vtt`, `.uvtt`): export the map and copy the file in. The picture, grid, walls, doors, windows and lights come with it. A map without a light, or with a bright ambient light, is lit all over. A small file beside it is optional and helps the DM find it: for `cellar.dd2vtt`, a `cellar.json` such as `{"description": "A wine cellar under an inn", "tags": ["indoor", "inn"]}`. In such a file both `description` and `tags` must be there (`""` and `[]` are allowed), and no other keys but `columns` and `rows`.
 - **Plain pictures** (`.png`, `.jpg`, `.webp`) need that file, with their size in squares: `{"description": "A ford in a forest", "tags": ["outdoor", "river"], "columns": 30, "rows": 20}`. The size must have the shape of the picture. They have no walls.
 
 Set `FOUNDRY_DATA_PATH` in `.env` to the user data folder of the Foundry you play in, and restart the service. When a map is first shown, its picture is copied into `Data/assets/claude-dungeon-master/maps/` there, under a random name. The copy leaves behind what was written into the picture (EXIF, XMP, comments and text, such as the prompt it was painted from), without encoding the pixels again; your own file is not changed. The scene is called `Map` and a few characters of that name, so that it gives nothing away. It is made once: showing the map again, also after a restart, shows the same scene. A map that you change becomes a new scene. Scenes you made are not touched.
@@ -112,13 +112,13 @@ When a plan wants a map that you do not have, outdoors or a set piece, the DM te
 
     /prepare-session
 
-It shows how many maps are wanted and what they cost in OpenArt credits, and spends nothing without your yes. The first time, it paints one test picture of a made-up meadow for you to approve as the style. The maps are then painted by subagents, and only counts are shown. Skipping all this is fine: the DM uses another map or plays without one.
+The database must be up (`npm run db:up`). `/prepare-session <world id>` paints for one world only. It shows how many maps are wanted and what they cost in OpenArt credits, and spends nothing without your yes. The first time, it paints one test picture of a made-up meadow for you to approve as the style. The maps are then painted by a subagent, and only counts are shown. Skipping all this is fine: the DM uses another map or plays without one.
 
 Before the painting starts, the command asks you to add allow rules with `/permissions`, so that no approval window shows you what a map is. They let OpenArt's generation run without asking each time; remove them afterwards if you like.
 
 To avoid spoilers, do not expand the subagent or its tool calls in Claude Code, and do not look at the pictures: not `art/maps/`, not the folder in your OpenArt library where they are saved, and, once they are committed or waiting to be, **not in VS Code's source control view or the changed files of a pull request on GitHub**, which both draw them. GitHub collapses them; do not expand them.
 
-Painted maps have no walls, and Foundry lays its grid over them. They are saved in `art/maps/` under random names, and belong in the repository: commit them. What they show is kept in the database, for the game that wished for them, so only that game finds them. The DM finds a new one without a restart. If you stop `/prepare-session` in the middle, run it again: it does not pay twice for a map, and asks you about one that may have been paid for without a record. If the picture of a painted map is deleted, the DM no longer offers it, and `/prepare-session` fetches it again, or paints it anew with your yes.
+Painted maps have no walls, and Foundry lays its grid over them. A wide one is 30 by 20 squares of 5 feet, a tall one 20 by 30 and a square one 24 by 24; the long side is as given and the short side follows the shape the picture came out with. They are saved in `art/maps/` under random names, and belong in the repository: commit them. What they show is kept in the database, for the game that wished for them, so only that game finds them. The DM finds a new one without a restart. If you stop `/prepare-session` in the middle, run it again: it does not pay twice for a map, and asks you about one that may have been paid for without a record. If the picture of a painted map is deleted, the DM no longer offers it, and `/prepare-session` fetches it again, or paints it anew with your yes.
 
 ## Play
 
@@ -150,9 +150,9 @@ The service signs in as the DM in a hidden browser and says what is wrong if it 
 
 ### Start a campaign
 
-In a world with no campaign, the DM asks what you want to play: setting and tone, what you enjoy, what to leave out, how long, your character, and whether you want companions. Make your character in Foundry first. "Surprise me" is an answer too. It sums up what you agreed and starts the campaign once you say yes, after making any companions you wanted. One world has one campaign. A world you have already played in can get one the same way.
+In a world with no campaign, the DM asks what you want to play: setting and tone, what you enjoy, what to leave out, how long, your character, and whether you want companions. Make your character in Foundry first. "Surprise me" is an answer too. It sums up what you agreed and starts the campaign once you say yes, after making any companions you wanted. One world has one campaign, and what was agreed cannot be changed: for another campaign, use another world. A world you have already played in can get one the same way.
 
-The DM then plans the campaign, in secret, with the model in `PLAN_MODEL`. It says that it needs a few minutes, says when it is done, and then opens the first scene by itself. What you type meanwhile is answered afterwards. You run nothing, and nothing of the plan is shown, logged or sent to Foundry. It is kept in the database, so do not look into the tables `campaigns`, `chapters`, `clues`, `encounters` and `npcs` if you want no spoilers.
+The DM then plans the campaign, in secret, with the model in `PLAN_MODEL`. It says that it needs a few minutes, says when it is done, and then opens the first scene by itself (if a private note or a recap request is waiting, that is answered first, and the scene opens with a later public reply). What you type meanwhile is answered afterwards. You run nothing, and nothing of the plan is shown, logged or sent to Foundry. It is kept in the database, so do not look into the tables `campaigns`, `chapters`, `clues`, `encounters`, `map_wishes`, `npcs`, `gm_notes` and `tool_calls` if you want no spoilers.
 
 A planning that is interrupted starts again with what it had saved. After three failures the DM says so and plays without a plan; ask it in chat to try again. The service's window says how an attempt failed only in general terms, as the details could quote the plan: check `PLAN_MODEL` and your sign-in or API key.
 
@@ -160,7 +160,11 @@ A planning that is interrupted starts again with what it had saved. After three 
 
 The DM plays from the plan, as a guide: it goes where you go. It notes what changed and which clues you have found, and reads an encounter when you come to it. A recap tells only what you have seen.
 
+A planned fight is weighed against your party, companions included, by the 2014 rules, and is at most 25% above the deadly threshold. That limits the plan, not the game: the DM can still change a fight as play calls for.
+
 When a chapter ends, the DM closes its reply there, says that it needs a few minutes, and plans the next chapter from what you did. It may change later chapters, but never the goal of the campaign. It says when it is ready; write something to go on. If the planning fails three times, play goes on from the brief outline of that chapter, and you can ask the DM in chat to try again. After the last chapter the campaign is over.
+
+There is no command to end or delete a campaign early. Asking the DM to wrap things up can at most shorten it through the planning of the next chapter, which may drop the chapters after it.
 
 ### Roll when the DM asks
 

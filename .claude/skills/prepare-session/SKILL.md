@@ -54,7 +54,7 @@ Find out at run time, and do not assume:
 
 ## 3. Cost, and the user's yes
 
-Tell the user: the number of maps (those whose picture is gone apart, saying that fetching one again is free and painting it again costs the price of its shape), the model and resolution, the price of each shape, the total in credits, the balance and, if no style is approved, the price of the style test on top. Say that the total is an estimate, as OpenArt can charge more than the list price. If the balance is too small, say so, with the `upgradeUrl` verbatim, and offer fewer maps. Ask where in OpenArt to save them.
+Tell the user: the number of maps (those whose picture is gone apart, saying that fetching one again is free and painting it again costs the price of its shape), the model and resolution, the price of each shape, the total in credits, the balance and, if no style is approved, the price of the style test on top. Say that the total is an estimate, as OpenArt can charge more than the list price. If some maps were already begun, say that the total may also be lower: a recorded one is fetched for nothing, and an unconfirmed one is painted again only after a second yes. If the balance is too small, say so, with the `upgradeUrl` verbatim, and offer fewer maps. Ask where in OpenArt to save them.
 
 Then stop and wait for a clear yes. No yes, no generation: anything else means stop. A yes covers the number and cost that you named, and nothing more.
 
@@ -83,7 +83,7 @@ Tell them that the first rules let those tools spend credits without asking, tha
 
 Note the balance. Start one `general-purpose` subagent, in the background if the tool offers it, with the brief below, filled in. Never start a second while one may still be running.
 
-> Paint the maps of the game `<game>`, from the repository root `<path>`. You handle secret story text: the user is the player.
+> Paint the maps of the game `<game>`, from the repository root `<path>`. You handle secret story text: the user is the player, and may see your tool calls as you work. Every description, title and message that you write, from the first call to your reply, names a map only by its random `name` and says nothing of what it shows.
 >
 > Run `npm run maps:paint -- subagent-list <game>` and read the file it names. It gives the model, settings and reference, and a list of maps, each with a `name`, a `state` and what that state needs.
 >

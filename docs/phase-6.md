@@ -1,6 +1,6 @@
 # Phase 6 design: generated campaigns
 
-Status: **approved on 2026-12-28.** Nothing is built yet. Work goes on `feat/campaigns`, in the order under "Build order".
+Status: **approved on 2026-12-28 and built** on `feat/campaigns`, all six steps of "Build order". Not yet checked by hand in Foundry with the real model ([checklist](../verifications/verification-phase-6.md)), and no map has been painted with OpenArt yet. Where the build differs from or adds to the design is listed under "As built".
 
 ## What you get
 
@@ -78,3 +78,23 @@ Each step test first. One branch, `feat/campaigns`, one pull request.
 6. README, `.env.example`, `docs/plan.md`, verification checklist.
 
 Not in this phase: drawing interior maps (6a), other art and audio (8a), more than one campaign in a world, editing a plan by hand.
+
+## As built
+
+**Planning**
+- The deadly limit is as in section 4: up to 25% over the deadly threshold (your decision), not "nothing above deadly". The thresholds in code are an approved exception in `CLAUDE.md`.
+- A character without class levels counts as level 1, and a world without a player's character counts one of level 1.
+- A planning is tried three times, then given up: the DM says so, and the tool `plan_campaign` (offered only then) asks for it again when you want. What was drafted is kept. One attempt may take 30 minutes and 200 tool calls.
+- A campaign whose first plan failed is played from the agreement alone. A next chapter that could not be planned is played from its brief outline.
+- After a plan is saved, the first scene is opened without your asking, by the first reply that everyone reads. If that reply fails, it is not tried again unasked.
+- Clues are marked as found with a tool of their own, `find_clue`.
+- There is no way to end or delete a campaign early. Only the planning of the next chapter can shorten it, by dropping later chapters.
+
+**Maps**
+- The sidecar is `<map name>.json` beside the map: `description` and `tags` (both required), and for a plain picture `columns` and `rows`. An export may have one too, without the size. Other keys are refused.
+- A picture is copied without the metadata written into it, under a random name kept by its content, so a changed map becomes a new scene.
+- Painting keeps its books with `npm run maps:paint` (status, style, and one record for each generation, so that nothing is paid for twice). The approved style and its test picture are committed in `art/`, the maps in `art/maps/`. `OPENART_HOSTS` allows further download hosts.
+- A painted map is 30 by 20 squares (wide), 20 by 30 (tall) or 24 by 24 (square). The long side is fixed and the short side follows the picture as it came out. Only the game that wished for it finds it.
+- A wish of a chapter that has ended is no longer offered for painting, unless its painting was begun or it was released.
+- `/prepare-session` can only be started by you. It asks you to add `/permissions` allow rules before the painting, so that no approval window shows you a map.
+- `gamesWithWishes` is the one database query that is not scoped by world and user, against the rule in `CLAUDE.md`, on purpose: only `maps:paint` on your own machine uses it, to learn which games to name. It gives world and user ids and nothing else.
