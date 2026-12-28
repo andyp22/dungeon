@@ -100,7 +100,7 @@ Setup: close Foundry, run `npm run module:install -- E:/Foundry/UserData`, start
 
 Setup: the same as in section 9, with `npm run module:install` again.
 
-- [ ] Ask the DM to remove the two dead kobolds. Both should be gone from the scene, without your signing in as Game Master.
+- [x] Ask the DM to remove the two dead kobolds. Both should be gone from the scene, without your signing in as Game Master.
 
 ## If something goes wrong
 
