@@ -20,14 +20,25 @@ See [README.md](../README.md) for how each feature behaves.
 - [ ] Type "I would like a companion to join us". An actor should appear in the Actors tab, readable by you, with no biography or personality on its sheet.
 - [ ] As your Game Master user, open Configure Settings, Claude Dungeon Master, Choose companions. The new companion should be ticked.
 - [ ] Say something to the companion. It should answer in character.
+- [ ] As your Game Master user, make another character of your own and tick it as a companion. The DM should play it.
+- [ ] Untick it and save. The DM should no longer treat it as part of the party.
 
-## 2. A sheet roll answers a card
+## 2. Scenes
+
+First, as your Game Master user: make a scene named "Forest road" with walls and a square grid. Make another scene with walls, a token, a map note and a hidden tile, export it into a world compendium and delete it from the world.
+
+- [ ] Ask the DM to take you to the forest road. The scene should open with your party on it.
+- [ ] Ask to walk to the other side of a wall. Your token should not pass through it.
+- [ ] Ask it to take you to the compendium scene. It should be copied with its map and walls, without the token, note or hidden tile.
+- [ ] As your Game Master user, delete the copy and untick that compendium (Choose compendiums). Ask for that scene again. The DM should not find it. Tick the compendium again.
+
+## 3. A sheet roll answers a card
 
 - [ ] Type "I search the room carefully" to get a check card.
 - [ ] Roll a **different** skill on your sheet. The card should stay open, and after about a minute you should be reminded.
 - [ ] Roll the **matching** skill on your sheet. The card should close and the DM should go on with that result.
 
-## 3. Fight
+## 4. Fight
 
 - [ ] Ask for a fight against a few weak enemies on a map. The party and the enemies should appear on the scene, and you should get an initiative card.
 - [ ] Watch the other turns. Companions and monsters should act in order, monster dice should be hidden, and the DM should stop on your turn.
@@ -37,27 +48,38 @@ See [README.md](../README.md) for how each feature behaves.
 - [ ] If it hits, roll two-handed damage from your sheet. The card should close, and the damage should be applied **once**.
 - [ ] If your character has Extra Attack, say you attack twice. The second attack card should still appear.
 - [ ] If your character is a caster, answer a spell card by casting from the sheet. The DM should tell you that a second slot was used.
+- [ ] Type an attack, and also make it from your sheet in the same round. It should be applied once.
+- [ ] Cast a spell by typing it. The DM should take the slot and apply the result.
+- [ ] Change your own hit points on the sheet. The DM should be told of it.
+- [ ] Let your character or a companion fall to 0 hit points. They should fall unconscious and make death saving throws, you on a card. A monster at 0 should die.
+- [ ] If your character has a reaction that applies on another's turn, the DM may stop and ask. The fight should wait for your answer.
+- [ ] Halfway through, stop the service with Ctrl+C, run `npm start` again and type something. The fight should go on, with nothing applied twice.
 
-## 4. Quiet time
+## 5. Quiet time
 
 - [ ] As your Game Master user, open Configure Settings, Claude Dungeon Master. **Seconds to wait for a player** should show 8.
 - [ ] Set it to 30 and save, without restarting anything.
 - [ ] In the fight, attack from your sheet and then do nothing. The DM should react after about 30 seconds, plus its thinking time.
 - [ ] Set it back to 8.
 
-## 5. Monster cleanup
+## 6. Monster cleanup
 
 - [ ] Before the fight ends, type "let one of them surrender, we will take them prisoner".
 - [ ] Finish the fight. Experience and loot should come first.
 - [ ] The other monsters the DM made should then be gone from the scene and the Actors tab.
 - [ ] The prisoner, your own goblin and your companions should still be there.
 
-## 6. Secret doors
+## 7. Secret doors
 
 - [ ] Ask the DM to take you to the old cellar.
 - [ ] As your Player user, the secret door should look like a plain wall. As your Game Master user, it should still be a secret door.
 - [ ] Move next to it and type "I search this wall for hidden doors", then roll. If you fail, try again.
 - [ ] Once found, it should be an ordinary door that your Player user can open.
+
+## 8. A fight without a map
+
+- [ ] Go somewhere with no fitting scene and start a fight. The DM should describe who is where and still run the turns.
+- [ ] After it, the DM should give experience and loot, then remove the monsters it made from the Actors tab.
 
 ## If something goes wrong
 
