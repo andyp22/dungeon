@@ -119,6 +119,14 @@ The service signs in as the DM in a hidden browser and says what is wrong if it 
 - Foundry hides whispers on screen only: another player could read them with the browser's developer tools.
 - Another Game Master who types in chat is answered like a player, and the DM is told that they help to run the table.
 
+### Start a campaign
+
+In a world with no campaign, the DM asks what you want to play: setting and tone, what you enjoy, what to leave out, how long, your character, and whether you want companions. Make your character in Foundry first. "Surprise me" is an answer too. It sums up what you agreed and starts the campaign once you say yes, after making any companions you wanted. One world has one campaign. A world you have already played in can get one the same way.
+
+The DM then plans the campaign, in secret, with the model in `PLAN_MODEL`. It says that it needs a few minutes, and says when it is done. What you type meanwhile is answered afterwards. You run nothing, and nothing of the plan is shown, logged or sent to Foundry. It is kept in the database, so do not look into the tables `campaigns`, `chapters`, `clues`, `encounters` and `npcs` if you want no spoilers. The DM does not play from the plan yet; that comes in a later step of this phase.
+
+A planning that is interrupted starts again with what it had saved. After three failures the DM says so and plays without a plan; ask it in chat to try again. The service's window says how an attempt failed only in general terms, as the details could quote the plan: check `PLAN_MODEL` and your sign-in or API key.
+
 ### Roll when the DM asks
 
 The DM posts a card with the check, the reason and a **Roll** button. Only the owner of the character can press it. Foundry rolls at once with the bonuses on your sheet, and the DM goes on with the result. You are never told the difficulty.
@@ -171,9 +179,9 @@ The service's window shows what each reply used, and what all replies have used 
     Tokens for play (claude-sonnet-5-6, 3 tool calls): 8 input, 1,094 output, 147,798 cache read, 6,422 cache write
     Tokens since the start: 8 input, 1,094 output, 147,798 cache read, 6,422 cache write
 
-`play` is a turn of the game, `recap` a recap, and `summary` the shortening of older turns. A turn that is tried again is counted each time. Input, cache read and cache write together are what was sent. Cache read is by far the cheapest of them, and cache write costs more than input. The story so far, with the DM's notes, is kept in the cache from turn to turn: for an hour with `agent-sdk`, for 5 minutes with `anthropic-api`. After a longer pause, the next turn writes it again. These lines hold numbers only, so they give nothing away. The same numbers are stored in the database, in the table `token_usage`.
+`play` is a turn of the game, `recap` a recap, `summary` the shortening of older turns, and `plan` the planning of a campaign. A turn that is tried again is counted each time. Input, cache read and cache write together are what was sent. Cache read is by far the cheapest of them, and cache write costs more than input. The story so far, with the DM's notes, is kept in the cache from turn to turn: for an hour with `agent-sdk`, for 5 minutes with `anthropic-api`. After a longer pause, the next turn writes it again. These lines hold numbers only, so they give nothing away. The same numbers are stored in the database, in the table `token_usage`.
 
-Each time the DM waits for its tools it reads everything again, so a reply with many tool calls reads many times more from the cache. The model set in `GM_MODEL` makes the largest difference to the cost.
+Each time the DM waits for its tools it reads everything again, so a reply with many tool calls reads many times more from the cache. The model set in `GM_MODEL` makes the largest difference to the cost of play. Planning a campaign uses the model in `PLAN_MODEL`, with more effort, and takes far more tokens than a reply.
 
 ### Stop
 
@@ -193,7 +201,7 @@ Restart Foundry, then `npm start`, which also brings the database up to date. Do
 
 ### What is kept where
 
-- **Postgres** (127.0.0.1:5434, a Docker volume): the conversation, rolls and changes to characters, what you did in Foundry during fights, the DM's secret notes, what it knows of its characters and companions, summaries of older turns and the tokens used, kept apart per world and DM user. The notes never reach Foundry. A reply is stored before it is posted, so a restart neither loses it nor posts it twice.
+- **Postgres** (127.0.0.1:5434, a Docker volume): the conversation, rolls and changes to characters, what you did in Foundry during fights, the DM's secret notes, what it knows of its characters and companions, summaries of older turns, the campaign and its plan, and the tokens used, kept apart per world and DM user. The notes never reach Foundry. A reply is stored before it is posted, so a restart neither loses it nor posts it twice.
 - **`data/keeper`**: the hidden browser's profile. It records which commands were applied and which messages were passed on, so do not delete it during a campaign. The record belongs to the address in `FOUNDRY_URL`: changing that starts a new one.
 - **`data/claude-config`**: the DM's own Claude Code settings folder, if you set `CLAUDE_CONFIG_DIR` to it.
 - **`%ProgramData%`** (`/tmp` on Linux): with `agent-sdk`, an empty working folder for each reply, removed afterwards. This keeps your user name out of requests.
@@ -215,7 +223,8 @@ Never commit or share the values marked secret.
 | `FOUNDRY_URL` | No | The address of Foundry, `http://` or `https://` | `http://127.0.0.1:30000` |
 | `BRIDGE_PORT` | No | The port the service listens on, 1 to 65535, on 127.0.0.1 only | `3100` |
 | `GM_PROVIDER` | No | `agent-sdk` (your Claude sign-in), `anthropic-api` (API key) or `fake` (one fixed reply, no model and no tools) | `agent-sdk` |
-| `GM_MODEL` | No | A Claude model id | `claude-opus-5-6` |
+| `GM_MODEL` | No | A Claude model id, which plays the game | `claude-opus-5-6` |
+| `PLAN_MODEL` | No | A Claude model id, which plans a campaign in secret | `claude-opus-5-6` |
 | `ANTHROPIC_API_KEY` | With `anthropic-api` | **Secret.** An API key from the Anthropic console. `agent-sdk` never passes it on | none |
 | `CLAUDE_CODE_OAUTH_TOKEN` | No | **Secret.** The token from `claude setup-token`, for `agent-sdk` | your normal sign-in |
 | `CLAUDE_CONFIG_DIR` | No | Full path of the settings folder for `agent-sdk`, such as `<repository>/data/claude-config` | `~/.claude` |

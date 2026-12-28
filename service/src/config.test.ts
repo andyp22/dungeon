@@ -12,7 +12,7 @@ describe('loadConfig', () => {
   it('reads .env.example once the token and the DM password are filled in', () => {
     expect(loadConfig(env)).toEqual({
       databaseUrl: 'postgres://dungeon:dungeon@127.0.0.1:5434/dungeon',
-      gm: { provider: 'agent-sdk', model: 'claude-opus-5-6', apiKey: undefined },
+      gm: { provider: 'agent-sdk', model: 'claude-opus-5-6', planModel: 'claude-opus-5-6', apiKey: undefined },
       foundry: { url: 'http://127.0.0.1:30000', user: 'Dungeon Master', password: 'dm-secret' },
       bridge: { host: '127.0.0.1', port: 3100, token: TOKEN },
     });
@@ -51,6 +51,10 @@ describe('loadConfig', () => {
     const load = () => loadConfig({ ...env, BRIDGE_TOKEN: 'x'.repeat(length) });
     if (accepted) expect(load().bridge.token).toHaveLength(length);
     else expect(load).toThrow(/BRIDGE_TOKEN/);
+  });
+
+  it('takes the model that plans campaigns from PLAN_MODEL', () => {
+    expect(loadConfig({ ...env, GM_MODEL: 'a', PLAN_MODEL: 'b' }).gm).toMatchObject({ model: 'a', planModel: 'b' });
   });
 
   it('needs an API key for the Messages API only', () => {

@@ -3,11 +3,12 @@ import { type SQL, and, asc, desc, eq, gt, inArray, isNotNull, isNull, ne, or, s
 import type { PgColumn } from 'drizzle-orm/pg-core';
 import type { ModuleClient } from '../bridge/server';
 import { current, fightKey, roundBefore, roundOf, waitsForPlayer } from '../dm/fight';
+import { type ChapterDetail, type Draft, type Encounter, type Goal, type Outline, type Plan, emptyDraft, nameKey } from '../dm/plan';
 import type { Agreement } from '../dm/campaign';
 import type { TokenCounts } from '../dm/providers/types';
 import type { AskedRoll, Verdict } from '../dm/rolls';
 import type { Database } from './client';
-import { type TurnKind, campaigns, events, gmNotes, npcs, playerActions, playerMessages, rollRequests, summaries, tokenUsage, toolCalls, turns } from './schema';
+import { type TurnKind, campaigns, chapters, clues, encounters, events, gmNotes, npcs, playerActions, playerMessages, rollRequests, summaries, tokenUsage, toolCalls, turns } from './schema';
 
 /** What waits beyond this is left to the next turn. */
 export const MESSAGES_PER_TURN = 20;
@@ -118,6 +119,17 @@ export interface Campaign {
   agreement: Agreement;
   /** A plan is wanted and not made yet. */
   planRequested: boolean;
+  /** There is a plan. */
+  planned: boolean;
+}
+
+/** A plan as it is kept. */
+export interface SavedPlan {
+  goal: Goal;
+  outline: Omit<Outline, 'chapters'>;
+  chapters: (Outline['chapters'][number] & { number: number; detail: ChapterDetail | null })[];
+  clues: Plan['clues'];
+  encounters: (Encounter & { chapter: number })[];
 }
 
 /** What a tool may change, all in the transaction that records its call. */
@@ -127,6 +139,8 @@ export interface GameChanges {
   saveNpc: (npc: Npc) => Promise<void>;
   /** Starts the campaign of this game and asks for its plan. False, and nothing changes, if there is one. */
   startCampaign: (agreement: Agreement) => Promise<boolean>;
+  /** Asks again for the plan of a campaign that has none. False, and nothing changes, if there is nothing to ask for. */
+  requestPlan: () => Promise<boolean>;
   /** Has the fight wait for a player after this turn. */
   pauseFight: () => Promise<void>;
 }
@@ -275,6 +289,15 @@ export function gameStore(db: Database, { worldId, userId }: ModuleClient) {
     if (found(turn).narration !== null) throw new Error('The turn is over');
   }
 
+  /** Makes a person known, or changes what is given of one. */
+  async function savePerson(into: Pick<Database, 'insert'>, { name, notes, agenda }: Npc) {
+    const known = { ...(notes != null && { notes }), ...(agenda != null && { agenda }) };
+    await into
+      .insert(npcs)
+      .values({ ...game, key: nameKey(name), name: name.trim(), ...known })
+      .onConflictDoUpdate({ target: [npcs.worldId, npcs.userId, npcs.key], set: { ...known, updatedAt: sql`clock_timestamp()` } });
+  }
+
   return {
     /** Keeps a message. One that is known already changes nothing. */
     async addMessage(message: NewMessage): Promise<void> {
@@ -284,7 +307,8 @@ export function gameStore(db: Database, { worldId, userId }: ModuleClient) {
     },
 
     /**
-     * The turn under way, or a new one for the messages that waited longest: all the public ones, or
+     * The turn under way, or, if a campaign waits to be planned, one that plans it, and else a new
+     * one for the messages that waited longest: all the public ones, or
      * all the private notes of one player. A request for a recap is answered alone, from what the
      * player may know. With nobody waiting, a fight goes on by itself while it is the turn of one the
      * DM plays, and what a player did in Foundry is answered after `settleMs` without more of it.
@@ -294,6 +318,12 @@ export function gameStore(db: Database, { worldId, userId }: ModuleClient) {
       db.transaction(async (tx) => {
         const [underWay] = await tx.select(turnColumns).from(turns).where(mine(turns, isNull(turns.finishedAt)));
         if (underWay) return (await whole(tx, [underWay]))[0] ?? null;
+
+        const [unplanned] = await tx.select({ seq: campaigns.seq }).from(campaigns).where(mine(campaigns, isNotNull(campaigns.planRequestedAt)));
+        if (unplanned) {
+          const [turn] = await tx.insert(turns).values({ ...game, kind: 'plan' }).returning(turnColumns);
+          return (await whole(tx, [found(turn)]))[0] ?? null;
+        }
 
         const waiting = mine(playerMessages, isNull(playerMessages.turnId));
         const [first] = await tx.select({ ...messageColumns, seq: playerMessages.seq }).from(playerMessages).where(waiting).orderBy(asc(playerMessages.seq)).limit(1);
@@ -463,12 +493,14 @@ export function gameStore(db: Database, { worldId, userId }: ModuleClient) {
           pauseFight: async () => {
             await tx.update(turns).set({ paused: true }).where(thisTurn(turnId));
           },
-          saveNpc: async ({ name, notes, agenda }) => {
-            const known = { ...(notes != null && { notes }), ...(agenda != null && { agenda }) };
-            await tx
-              .insert(npcs)
-              .values({ ...game, key: name.trim().toLowerCase(), name: name.trim(), ...known })
-              .onConflictDoUpdate({ target: [npcs.worldId, npcs.userId, npcs.key], set: { ...known, updatedAt: sql`clock_timestamp()` } });
+          saveNpc: (npc) => savePerson(tx, npc),
+          requestPlan: async () => {
+            const asked = await tx
+              .update(campaigns)
+              .set({ planRequestedAt: sql`now()` })
+              .where(mine(campaigns, isNull(campaigns.goal), isNull(campaigns.planRequestedAt)))
+              .returning({ seq: campaigns.seq });
+            return asked.length > 0;
           },
         });
         const [row] = await tx
@@ -694,8 +726,78 @@ export function gameStore(db: Database, { worldId, userId }: ModuleClient) {
     },
 
     async campaign(): Promise<Campaign | null> {
-      const [row] = await db.select({ agreement: campaigns.agreement, planRequestedAt: campaigns.planRequestedAt }).from(campaigns).where(mine(campaigns));
-      return row ? { agreement: row.agreement, planRequested: row.planRequestedAt !== null } : null;
+      const [row] = await db.select({ agreement: campaigns.agreement, planRequestedAt: campaigns.planRequestedAt, goal: campaigns.goal }).from(campaigns).where(mine(campaigns));
+      return row ? { agreement: row.agreement, planRequested: row.planRequestedAt !== null, planned: row.goal !== null } : null;
+    },
+
+    /** What has been saved of a plan that is not finished. */
+    async planDraft(): Promise<Draft> {
+      const [row] = await db.select({ draft: campaigns.draft }).from(campaigns).where(mine(campaigns));
+      return row?.draft ?? emptyDraft();
+    },
+
+    savePlanDraft: (turnId: string, draft: Draft): Promise<void> =>
+      db.transaction(async (tx) => {
+        await actingTurn(tx, turnId);
+        await tx.update(campaigns).set({ draft }).where(mine(campaigns, isNotNull(campaigns.planRequestedAt)));
+      }),
+
+    /** Saves a whole plan, or nothing of it. False, and nothing changes, if none is wanted. */
+    finishPlan: (turnId: string, plan: Plan): Promise<boolean> =>
+      db.transaction(async (tx) => {
+        await actingTurn(tx, turnId);
+        const { chapters: outlined, ...outline } = plan.outline;
+        const wanted = await tx
+          .update(campaigns)
+          .set({ goal: plan.goal, outline, draft: null, planRequestedAt: null })
+          .where(mine(campaigns, isNotNull(campaigns.planRequestedAt)))
+          .returning({ seq: campaigns.seq });
+        if (!wanted.length) return false;
+        await tx.insert(chapters).values(outlined.map((chapter, i) => ({ ...game, number: i + 1, ...chapter, detail: i === 0 ? plan.chapter : null })));
+        if (plan.clues.length) await tx.insert(clues).values(plan.clues.map((clue) => ({ ...game, key: nameKey(clue.name), ...clue })));
+        if (plan.encounters.length) await tx.insert(encounters).values(plan.encounters.map((encounter) => ({ ...game, chapter: 1, key: nameKey(encounter.name), ...encounter })));
+        for (const person of plan.people) await savePerson(tx, person);
+        return true;
+      }),
+
+    /** Gives the plan up, so that it is not tried for ever, and stores what the players are told. What was drafted is kept. */
+    failPlan: (turnId: string, narration: string): Promise<string> =>
+      db.transaction(async (tx) => {
+        const [turn] = await tx.select({ narration: turns.narration }).from(turns).where(thisTurn(turnId)).for('update');
+        // Repeated, when the answer to the first time was lost.
+        const told = found(turn).narration;
+        if (told !== null) return told;
+        await tx.update(campaigns).set({ planRequestedAt: null }).where(mine(campaigns));
+        await tx.update(turns).set({ narration, gaveUp: true }).where(thisTurn(turnId));
+        return narration;
+      }),
+
+    /** The plan of the campaign, if there is one. */
+    async plan(): Promise<SavedPlan | null> {
+      const [campaign] = await db.select({ goal: campaigns.goal, outline: campaigns.outline }).from(campaigns).where(mine(campaigns));
+      if (!campaign?.goal || !campaign.outline) return null;
+      return {
+        goal: campaign.goal,
+        outline: campaign.outline,
+        chapters: await db
+          .select({ number: chapters.number, title: chapters.title, purpose: chapters.purpose, place: chapters.place, leadsToGoal: chapters.leadsToGoal, detail: chapters.detail })
+          .from(chapters)
+          .where(mine(chapters))
+          .orderBy(asc(chapters.number)),
+        clues: await db
+          .select({ name: clues.name, chapter: clues.chapter, toGoal: clues.toGoal, conclusion: clues.conclusion, place: clues.place, clue: clues.clue })
+          .from(clues)
+          .where(mine(clues))
+          .orderBy(asc(clues.seq)),
+        encounters: await db
+          .select({
+            chapter: encounters.chapter, name: encounters.name, monsters: encounters.monsters, ground: encounters.ground, want: encounters.want,
+            giveUp: encounters.giveUp, map: encounters.map, rating: encounters.rating, adjustedXp: encounters.adjustedXp,
+          })
+          .from(encounters)
+          .where(mine(encounters))
+          .orderBy(asc(encounters.seq)),
+      };
     },
 
     /** The latest summary for everyone, and for each player who has one. */
@@ -711,7 +813,7 @@ export function gameStore(db: Database, { worldId, userId }: ModuleClient) {
       await db.insert(summaries).values(texts.map((summary) => ({ ...game, upTo, ...summary }))).onConflictDoNothing();
     },
 
-    async recordUsage(turnId: string, purpose: 'play' | 'recap' | 'summary', provider: string, usage: TokenCounts): Promise<void> {
+    async recordUsage(turnId: string, purpose: 'play' | 'recap' | 'summary' | 'plan', provider: string, usage: TokenCounts): Promise<void> {
       await db.insert(tokenUsage).values({ ...game, turnId, purpose, provider, ...usage });
     },
   };

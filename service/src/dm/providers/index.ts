@@ -6,12 +6,13 @@ import { createFakeProvider } from './fake';
 import type { DmProvider } from './types';
 
 /** The DM that GM_PROVIDER names. */
-export function createProvider({ provider, apiKey }: Config['gm']): DmProvider {
+export function createProvider({ provider, apiKey }: Pick<Config['gm'], 'provider' | 'apiKey'>): DmProvider {
   switch (provider) {
     case 'agent-sdk':
       return createAgentSdkProvider();
     case 'anthropic-api':
-      return createAnthropicProvider(new Anthropic({ apiKey }));
+      // Said here, so that ANTHROPIC_LOG=debug cannot have requests, secrets and all, written to the window.
+      return createAnthropicProvider(new Anthropic({ apiKey, logLevel: 'warn' }));
     case 'fake':
       return createFakeProvider();
   }

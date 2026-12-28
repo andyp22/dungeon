@@ -7,7 +7,7 @@ const accepts = (name: string, args: unknown) => parseCommand({ type: 'command',
 const reads = (message: object) => parseModuleMessage(JSON.stringify(message)).ok;
 
 it('has a protocol of its own', () => {
-  expect(PROTOCOL_VERSION).toBe(6);
+  expect(PROTOCOL_VERSION).toBe(7);
 });
 
 it.each([[ACTOR, true], [TOKEN, true], ['Goblin', false], [`${TOKEN}.${ACTOR}`, false], [`${ACTOR}.`, false]])('whether %s names a creature: %s', (id, valid) => {

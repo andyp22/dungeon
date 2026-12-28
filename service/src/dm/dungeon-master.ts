@@ -9,7 +9,8 @@ import { fightKey } from './fight';
 import { type RunCommand, createCommander } from './foundry';
 import { rolledTwice } from './hits';
 import { MEMORY, type MemoryLimits, sumUp } from './memory';
-import { CONTEXT_LIMITS, HISTORY_TURNS, NOTES, NPCS, RECAP_PROMPT, SESSION_ZERO, SYSTEM_PROMPT, buildContext, buildRetelling, playerStory } from './prompt';
+import { PLAN_PROMPT, PLAN_TOOLS, buildPlanContext, createPlanExecutor, partyOf } from './planner';
+import { CONTEXT_LIMITS, HISTORY_TURNS, NOTES, NPCS, NO_PLAN, RECAP_PROMPT, SESSION_ZERO, SYSTEM_PROMPT, buildContext, buildRetelling, playerStory } from './prompt';
 import type { DmProvider, DmRequest } from './providers/types';
 import { judgeSheetRoll, whyNotAnswer } from './rolls';
 import { createTokenLog } from './tokens';
@@ -20,6 +21,20 @@ const MAX_ATTEMPTS = 3;
 export const GAVE_UP = 'The Dungeon Master cannot answer just now. Say something again in a moment to try once more.';
 export const LOST = 'My last reply may not have reached you. If you cannot see it, ask me to repeat it.';
 export const NOTHING_YET = 'There is nothing to recap yet. Our story is still to begin.';
+export const PLANNING = 'I need a few minutes to plan our campaign. What you write meanwhile, I will answer afterwards.';
+export const PLANNED = 'I have planned our campaign. Tell me when you are ready to begin.';
+export const PLAN_FAILED = 'I could not plan our campaign. We can play without a plan, or you can ask me to try again.';
+
+/** A failure in words of the service's own, which can be logged even where an error may quote a secret. */
+class Plain extends Error {}
+
+/** What may be logged of a planning turn that failed: an error of a model or a database can quote what it was given. */
+function describePlanFailure(error: unknown): string {
+  if (error instanceof Plain) return error.message;
+  if (!(error instanceof Error)) return 'something went wrong';
+  const status = 'status' in error && typeof error.status === 'number' ? ` with status ${error.status}` : '';
+  return `${error.constructor.name}${status}`;
+}
 
 /** The model is given text as JSON, and now and then writes its quotation marks as it reads them there. */
 const unescapeQuotes = (text: string) => text.replace(/\\+(["'])/g, '$1');
@@ -30,6 +45,8 @@ const RECAP = /^!?\s*recap\s*[.?!]*$/i;
 export const TIMING = {
   /** How long the model may take over one attempt, not counting what it waits for. */
   turnMs: 480_000,
+  /** The same for planning a campaign, which is much more work. */
+  planMs: 1_800_000,
   /** The first wait before something that failed is tried again. It doubles each time. */
   retryMs: 2_000,
   maxRetryMs: 30_000,
@@ -48,6 +65,8 @@ export interface DungeonMasterOptions {
   storeFor: (game: ModuleClient) => GameStore;
   provider: DmProvider;
   model: string;
+  /** The model that plans campaigns. */
+  planModel?: string;
   execute: Bridge['execute'];
   /** Gets no chat, notes or narration: the user is a player too. */
   log: (message: string) => void;
@@ -60,7 +79,7 @@ export interface DungeonMasterOptions {
  * database: the messages before they are confirmed, the reply before it is posted. The id of the
  * command that posts it comes from the turn, so the module can tell a repeat.
  */
-export function createDungeonMaster({ storeFor, provider, model, execute, log, timing = TIMING, memory = MEMORY }: DungeonMasterOptions) {
+export function createDungeonMaster({ storeFor, provider, model, planModel = model, execute, log, timing = TIMING, memory = MEMORY }: DungeonMasterOptions) {
   const tokens = createTokenLog(log);
   const stopping = new AbortController();
   const stop = stopping.signal;
@@ -93,13 +112,16 @@ export function createDungeonMaster({ storeFor, provider, model, execute, log, t
   async function write(
     store: GameStore,
     turn: Turn,
-    purpose: 'play' | 'recap' | 'summary',
+    purpose: 'play' | 'recap' | 'summary' | 'plan',
     use: (limits: { signal: AbortSignal; hold: ReturnType<typeof createClock>['hold']; fail: (error: unknown) => void }) => Promise<
-      Pick<DmRequest, 'system' | 'context'> & Partial<Pick<DmRequest, 'breaks' | 'tools' | 'callTool'>> & { idle?: () => Promise<void> }
+      Pick<DmRequest, 'system' | 'context'> & Partial<Pick<DmRequest, 'breaks' | 'tools' | 'callTool' | 'planning'>> & { idle?: () => Promise<void> }
     >,
   ): Promise<string> {
     const broken = new AbortController();
-    const clock = createClock(timing.turnMs);
+    // A plan is saved by its tools, and what the planner says besides is thrown away.
+    const planning = purpose === 'plan';
+    const limitMs = planning ? timing.planMs : timing.turnMs;
+    const clock = createClock(limitMs);
     const signal = AbortSignal.any([stop, broken.signal, clock.signal]);
     const recording: Promise<void>[] = [];
     let idle = () => Promise.resolve();
@@ -119,7 +141,7 @@ export function createDungeonMaster({ storeFor, provider, model, execute, log, t
           used.call();
           return callTool(name, input);
         },
-        model,
+        model: planning ? planModel : model,
         signal,
         recordUsage: (usage) => {
           used.add(usage);
@@ -135,7 +157,7 @@ export function createDungeonMaster({ storeFor, provider, model, execute, log, t
         // The model may have ended without waiting for its last call.
         await idle();
         signal.throwIfAborted();
-        if (!reply) throw new Error('the model said nothing');
+        if (!reply && !planning) throw new Plain('the model said nothing');
         return reply;
       } finally {
         const grace = new AbortController();
@@ -146,7 +168,7 @@ export function createDungeonMaster({ storeFor, provider, model, execute, log, t
       // What ended the turn matters more than how the provider reacted to it.
       if (!signal.aborted) throw error;
       const reason: unknown = signal.reason;
-      throw reason instanceof TimeUp ? new Error(`the model took longer than ${timing.turnMs / 1000} s`, { cause: error }) : reason;
+      throw reason instanceof TimeUp ? new Plain(`the model took longer than ${limitMs / 1000} s`, { cause: error }) : reason;
     } finally {
       await idle();
       clock.stop();
@@ -170,9 +192,14 @@ export function createDungeonMaster({ storeFor, provider, model, execute, log, t
       const executor = createToolExecutor({ turn, store, command, signal, timing, earlier: steps, hold, onFatal: fail });
       const built = buildContext({ agreement: campaign?.agreement, turn, fight, companions, elsewhere, settled, twice, history, notes, npcs, summaries, steps });
       // Session zero and its tool are paid for only while they can be used.
-      const offered = campaign
-        ? { system: SYSTEM_PROMPT, tools: TOOLS.filter(({ name }) => name !== 'start_campaign') }
-        : { system: `${SYSTEM_PROMPT}\n\n${SESSION_ZERO}`, tools: TOOLS };
+      // As is the tool that asks again for a plan.
+      const unplanned = campaign !== null && !campaign.planned && !campaign.planRequested;
+      const without = (...names: string[]) => TOOLS.filter(({ name }) => !names.includes(name));
+      const offered = !campaign
+        ? { system: `${SYSTEM_PROMPT}\n\n${SESSION_ZERO}`, tools: without('plan_campaign') }
+        : unplanned
+          ? { system: `${SYSTEM_PROMPT}\n\n${NO_PLAN}`, tools: without('start_campaign') }
+          : { system: SYSTEM_PROMPT, tools: without('start_campaign', 'plan_campaign') };
       return { ...offered, ...built, callTool: executor.call, idle: executor.idle };
     });
 
@@ -184,6 +211,56 @@ export function createDungeonMaster({ storeFor, provider, model, execute, log, t
     const context = buildRetelling(before, playerStory(history, ...audiences), CONTEXT_LIMITS.history);
     if (!context) return NOTHING_YET;
     return write(store, turn, 'recap', () => Promise.resolve({ system: RECAP_PROMPT, context }));
+  }
+
+  /** Has the model work on the plan once. What it saves stays, finished or not. */
+  const planOnce = (store: GameStore, turn: Turn, command: RunCommand, companions: string[] | undefined) =>
+    write(store, turn, 'plan', async ({ signal, hold, fail }) => {
+      const [campaign, history, notes, npcs, summaries, draft] = await Promise.all([
+        store.campaign(), store.history(HISTORY_TURNS), store.notes(NOTES), store.npcs(NPCS), store.summaries(), store.planDraft(),
+      ]);
+      if (!campaign) throw new Plain('there is no campaign');
+      const answer = await hold(() => command(`look-${randomUUID()}`, 'read_characters', {}));
+      if (!answer.ok) throw new Plain('the party could not be read in Foundry');
+      const { characters } = answer.data;
+      const party = partyOf(characters);
+      const executor = createPlanExecutor({ turnId: turn.id, store, command, party, signal, hold, onFatal: fail });
+      const context = buildPlanContext({ agreement: campaign.agreement, characters, party, companions, history, notes, npcs, summaries, draft });
+      return { system: PLAN_PROMPT, context, tools: PLAN_TOOLS, planning: true, callTool: executor.call, idle: executor.idle };
+    });
+
+  /**
+   * Plans the campaign, and gives the message that says how that went, stored. Nothing the planner
+   * writes is posted or logged: the user is a player too.
+   */
+  async function plan(store: GameStore, turn: Turn, command: RunCommand, companions: () => string[] | undefined): Promise<string> {
+    // The id is the turn's, so a restart does not say it again.
+    await command(`turn-${turn.id}-planning`, 'post_chat', { text: PLANNING });
+    log(`Planning the campaign with ${planModel}. This takes a few minutes`);
+    const planned = async () => (await insist(() => store.campaign()))?.planned === true;
+    const pause = backoff(timing, stop);
+    let { attempts } = turn;
+    // Looked at first each time: the plan may have been saved just before something else failed.
+    while (!(await planned())) {
+      if (attempts >= MAX_ATTEMPTS) {
+        log('Planning the campaign was given up');
+        return insist(() => store.failPlan(turn.id, PLAN_FAILED));
+      }
+      attempts = await insist(() => store.startAttempt(turn.id));
+      try {
+        await planOnce(store, turn, command, companions());
+        if (!(await planned())) throw new Plain('it ended without saving the plan');
+      } catch (error) {
+        if (stop.aborted) {
+          await store.returnAttempt(turn.id).catch(() => {});
+          throw error;
+        }
+        log(`Could not plan the campaign (attempt ${attempts} of ${MAX_ATTEMPTS}): ${describePlanFailure(error)}`);
+        if (attempts < MAX_ATTEMPTS) await pause();
+      }
+    }
+    log('The campaign is planned');
+    return insist(() => store.saveNarration(turn.id, PLANNED));
   }
 
   /** The reply to post, stored. */
@@ -240,7 +317,8 @@ export function createDungeonMaster({ storeFor, provider, model, execute, log, t
     const command = commanderOf(game);
     /** The id must always go with the same text. */
     const post = (id: string, text: string) => command(id, 'post_chat', turn.privateTo === null ? { text } : { text, to: [turn.privateTo] });
-    const reply = turn.narration ?? (await compose(store, turn, command, () => readFight(game), () => parties.get(keyOf(game))));
+    const companions = () => parties.get(keyOf(game));
+    const reply = turn.narration ?? (turn.kind === 'plan' ? await plan(store, turn, command, companions) : await compose(store, turn, command, () => readFight(game), companions));
     const result = await post(`turn-${turn.id}`, reply);
     if (!result.ok && result.code === 'failed') {
       // It may be there or not, and posting it again could show it twice.

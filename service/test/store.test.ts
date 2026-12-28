@@ -1,6 +1,7 @@
 import { sql } from 'drizzle-orm';
 import { afterAll, beforeAll, beforeEach, describe, expect, it } from 'vitest';
 import { migrateDatabase } from '../src/db/migrate';
+import type { Plan } from '../src/dm/plan';
 import type { Fight } from '@dungeon/shared';
 import { fightKey } from '../src/dm/fight';
 import { type DoneAction, type GameChanges, MESSAGES_PER_TURN, type NewMessage, gameStore } from '../src/db/store';
@@ -36,7 +37,7 @@ beforeAll(async () => {
 });
 afterAll(() => connection.close());
 beforeEach(async () => {
-  await connection.db.execute(sql`truncate turns, player_messages, tool_calls, gm_notes, token_usage, roll_requests, events, npcs, summaries, player_actions, campaigns`);
+  await connection.db.execute(sql`truncate turns, player_messages, tool_calls, gm_notes, token_usage, roll_requests, events, npcs, summaries, player_actions, campaigns, chapters, encounters, clues`);
   store = gameStore(connection.db, GAME);
 });
 
@@ -594,13 +595,13 @@ describe('a campaign', () => {
   it('is not there until it is started, and then asks to be planned', async () => {
     expect(await store.campaign()).toBeNull();
     expect(await start('a')).toBe(true);
-    expect(await gameStore(connection.db, GAME).campaign()).toEqual({ agreement, planRequested: true });
+    expect(await gameStore(connection.db, GAME).campaign()).toEqual({ agreement, planRequested: true, planned: false });
   });
 
   it('is the only one: a second changes nothing', async () => {
     await start('a');
     expect(await start('b', { ...agreement, setting: 'Desert' })).toBe(false);
-    expect(await store.campaign()).toEqual({ agreement, planRequested: true });
+    expect(await store.campaign()).toEqual({ agreement, planRequested: true, planned: false });
     expect(await rows('campaigns')).toBe(1);
   });
 
@@ -623,6 +624,125 @@ describe('a campaign', () => {
     const { id } = await open(theirs);
     expect(await theirs.runStep(id, { key: 'a', name: 'start_campaign', input: {} }, ({ startCampaign }) => startCampaign({ ...agreement, setting: 'Desert' }))).toBe(true);
     expect((await store.campaign())?.agreement.setting).toBe('Marsh, grim');
+  });
+});
+
+describe('the plan of a campaign', () => {
+  const agreement = { setting: 'Marsh', play: 'Puzzles', leaveOut: 'nothing', length: 'Short', character: 'Tordek', companions: 'None' };
+  const plan: Plan = {
+    goal: { aim: 'Aim', win: 'Win', lose: 'Lose', told: false, howToWorkItOut: 'By asking' },
+    outline: { truth: 'Truth', opponent: 'Opponent', opponentAim: 'More', chapters: [{ title: 'One', purpose: 'P1', place: 'Here', leadsToGoal: 'L1' }, { title: 'Two', purpose: 'P2', place: 'There', leadsToGoal: 'L2' }] },
+    chapter: { places: [{ name: 'Mill', description: 'Old' }], ifNothing: 'Rain', onward: 'North', rewards: 'Bread' },
+    clues: [{ name: 'Boot', chapter: 2, toGoal: true, conclusion: 'He left', place: 'Mill', clue: 'A boot' }],
+    people: [{ name: 'Meg', notes: 'Miller', agenda: 'Flour' }],
+    encounters: [{ name: 'Rats', monsters: [{ entry: 'Compendium.x.y.Actor.z', name: 'Rat', count: 3, cr: 0, xp: 10 }], ground: 'Cellar', want: 'Grain', giveUp: 'At half', map: 'A cellar', rating: 'easy', adjustedXp: 60 }],
+  };
+  /** A campaign that waits to be planned, and the turn that plans it. */
+  async function wanted(of = store) {
+    await of.addMessage(said('one'));
+    const first = await open(of);
+    await of.runStep(first.id, { key: 'a', name: 'start_campaign', input: agreement }, ({ startCampaign }) => startCampaign(agreement));
+    await of.saveNarration(first.id, 'Agreed.');
+    await of.finishTurn(first.id);
+    return open(of);
+  }
+
+  it('is made in a turn of its own, before what players have written meanwhile is answered', async () => {
+    await store.addMessage(said('one'));
+    const first = await open();
+    await store.runStep(first.id, { key: 'a', name: 'start_campaign', input: agreement }, ({ startCampaign }) => startCampaign(agreement));
+    await store.addMessage(said('meanwhile'));
+    expect((await open()).id).toBe(first.id);
+    await store.saveNarration(first.id, 'Agreed.');
+    await store.finishTurn(first.id);
+    const planning = await open();
+    expect(planning).toMatchObject({ kind: 'plan', privateTo: null, messages: [], fight: null });
+    expect((await gameStore(connection.db, GAME).openTurn())?.id).toBe(planning.id);
+  });
+
+  it('has a draft that stays until the plan is finished, and is no plan before', async () => {
+    const { id } = await wanted();
+    expect(await store.planDraft()).toEqual({ clues: [], people: [], encounters: [] });
+    await store.savePlanDraft(id, { ...plan, chapter: plan.chapter });
+    expect(await gameStore(connection.db, GAME).planDraft()).toEqual(plan);
+    expect(await store.plan()).toBeNull();
+    expect(await store.npcs(10)).toEqual([]);
+    expect(await rows('chapters')).toBe(0);
+  });
+
+  it('is saved whole, once, with its people among those the DM runs', async () => {
+    const { id } = await wanted();
+    await store.savePlanDraft(id, plan);
+    expect(await store.finishPlan(id, plan)).toBe(true);
+    expect(await store.finishPlan(id, { ...plan, goal: { ...plan.goal, aim: 'Other' } })).toBe(false);
+    expect(await store.campaign()).toEqual({ agreement, planRequested: false, planned: true });
+    expect(await gameStore(connection.db, GAME).plan()).toEqual({
+      goal: plan.goal,
+      outline: { truth: 'Truth', opponent: 'Opponent', opponentAim: 'More' },
+      chapters: [{ number: 1, ...plan.outline.chapters[0], detail: plan.chapter }, { number: 2, ...plan.outline.chapters[1], detail: null }],
+      clues: plan.clues,
+      encounters: [{ chapter: 1, ...plan.encounters[0] }],
+    });
+    expect(await store.npcs(10)).toEqual([{ name: 'Meg', notes: 'Miller', agenda: 'Flour' }]);
+    expect(await store.planDraft()).toEqual({ clues: [], people: [], encounters: [] });
+    for (const table of ['chapters', 'encounters', 'clues']) expect(await rows(table)).toBe(table === 'chapters' ? 2 : 1);
+  });
+
+  // One monster against a party of one or two counts one and a half times.
+  it('keeps experience points that are not whole', async () => {
+    const { id } = await wanted();
+    const encounters = plan.encounters.map((encounter) => ({ ...encounter, adjustedXp: 37.5 }));
+    await store.savePlanDraft(id, { ...plan, encounters });
+    expect(await store.finishPlan(id, { ...plan, encounters })).toBe(true);
+    expect((await store.plan())?.encounters).toMatchObject([{ adjustedXp: 37.5 }]);
+  });
+
+  it('is not saved in part', async () => {
+    const { id } = await wanted();
+    const twice = { ...plan, clues: [...plan.clues, ...plan.clues] };
+    await expect(store.finishPlan(id, twice)).rejects.toThrow();
+    expect(await store.plan()).toBeNull();
+    expect(await store.campaign()).toMatchObject({ planRequested: true, planned: false });
+    expect(await rows('chapters')).toBe(0);
+  });
+
+  it.each(OTHERS)('is not seen or changed by %s', async (_case, other) => {
+    const { id } = await wanted();
+    await store.savePlanDraft(id, plan);
+    const theirs = gameStore(connection.db, other);
+    expect(await theirs.planDraft()).toEqual({ clues: [], people: [], encounters: [] });
+    await expect(theirs.finishPlan(id, plan)).rejects.toThrow();
+    await expect(theirs.savePlanDraft(id, plan)).rejects.toThrow();
+    await store.finishPlan(id, plan);
+    expect(await theirs.plan()).toBeNull();
+    expect(await theirs.npcs(10)).toEqual([]);
+  });
+
+  it('can be given up, which keeps the draft, and be asked for again', async () => {
+    const { id } = await wanted();
+    await store.savePlanDraft(id, plan);
+    expect(await store.failPlan(id, 'No plan.')).toBe('No plan.');
+    expect(await store.campaign()).toEqual({ agreement, planRequested: false, planned: false });
+    await store.finishTurn(id);
+    expect(await store.openTurn()).toBeNull();
+
+    await store.addMessage(said('try again'));
+    const next = await open();
+    expect(await store.runStep(next.id, { key: 'b', name: 'plan_campaign', input: {} }, ({ requestPlan }) => requestPlan())).toBe(true);
+    await store.saveNarration(next.id, 'On it.');
+    await store.finishTurn(next.id);
+    const planning = await open();
+    expect(planning.kind).toBe('plan');
+    expect(await store.planDraft()).toEqual(plan);
+  });
+
+  it('is not asked for when there is one, or one is wanted already', async () => {
+    const { id } = await wanted();
+    const ask = (turn: string, key: string) => store.runStep(turn, { key, name: 'plan_campaign', input: {} }, ({ requestPlan }) => requestPlan());
+    expect(await ask(id, 'b')).toBe(false);
+    await store.finishPlan(id, plan);
+    expect(await ask(id, 'c')).toBe(false);
+    expect(await store.campaign()).toMatchObject({ planRequested: false, planned: true });
   });
 });
 

@@ -20,7 +20,7 @@ const start = () =>
   startService(
     {
       databaseUrl: loadTestDatabaseUrl(process.env),
-      gm: { provider: 'fake', model: 'none', apiKey: undefined },
+      gm: { provider: 'fake', model: 'none', planModel: 'none', apiKey: undefined },
       foundry: { url: 'http://127.0.0.1:9', user: 'DM', password: 'x' },
       bridge: { host: '127.0.0.1', port: 0, token: TOKEN },
     },

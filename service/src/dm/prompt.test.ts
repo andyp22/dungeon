@@ -287,6 +287,11 @@ describe('session zero', () => {
     expect(SESSION_ZERO).toMatch(expected);
   });
 
+  // The plan is made to fit the party, and is made as soon as the campaign starts.
+  it('has wanted companions made before the campaign is started', () => {
+    expect(SESSION_ZERO).toMatch(/companions?[^\n]*create_companion[^\n]*before[^\n]*start_campaign/i);
+  });
+
   it('is no part of what every turn is told', () => {
     expect(SYSTEM_PROMPT).not.toMatch(/session zero|start_campaign/i);
   });

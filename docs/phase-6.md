@@ -40,7 +40,7 @@ The plan is a guide, not a script: the DM follows you where you go. It records w
 
 ## 4. Encounter difficulty
 
-Opus picks the monsters; code adds up the experience points, applies the 2014 adjustment for their number, and compares the result with the party, companions included. The saving tool refuses an encounter above deadly and tells the model the rating of every other.
+Opus picks the monsters; code adds up the experience points, applies the 2014 adjustment for their number, and compares the result with the party, companions included. An encounter may be up to 25% over the deadly threshold: at or above the threshold it is rated deadly, and the saving tool refuses one only when its adjusted experience is above 1.25 times the party's deadly total. It tells the model the rating of every other. The encounters are weighed again when the plan is finished.
 
 The thresholds by level are in the Basic Rules and the Dungeon Master's Guide, not in the SRD. Checked on 2026-12-28: `dnd5e` 5.2.5 has only the 2024 experience budgets (`CONFIG.DND5E.ENCOUNTER_DIFFICULTY`), so you approved putting the 2014 thresholds by character level in the code.
 

@@ -27,7 +27,15 @@ interface Row extends CompendiumHit {
   kind: string;
 }
 
-const row = (pack: FoundryPack, kind: string, entry: string, path: string[], type: string | undefined, rules: Rules): Row => ({
+/** A monster's numbers, as `dnd5e` 5.2.5 keeps them. Only the rating is stored; the experience is worked out. */
+interface Monster {
+  details?: { cr?: number | null; xp?: { value?: number | null } };
+}
+const given = <Key extends string>(key: Key, value: number | null | undefined) => (typeof value === 'number' ? ({ [key]: value } as Record<Key, number>) : {});
+const systemOf = (document: FoundryDocument) => (document as unknown as { system?: Monster }).system;
+
+const row = (pack: FoundryPack, kind: string, entry: string, path: string[], type: string | undefined, rules: Rules, cr?: number | null): Row => ({
+  ...given('cr', cr),
   entry: clip(entry, LIMITS.name),
   name: clip(path.join(' > '), LIMITS.name),
   type: clip((kind === 'Actor' || kind === 'Item') && type ? type : kind, LIMITS.name),
@@ -39,7 +47,7 @@ const row = (pack: FoundryPack, kind: string, entry: string, path: string[], typ
 
 function* rowsOf(pack: FoundryPack, kind: string, entry: string, above: string[], document: FoundryDocument, rules: Rules): Generator<Row> {
   const path = [...above, document.name ?? ''];
-  yield row(pack, kind, entry, path, document.type, rules);
+  yield row(pack, kind, entry, path, document.type, rules, systemOf(document)?.details?.cr);
   for (const child of children(document, kind)) {
     yield* rowsOf(pack, child.kind, `${entry}.${child.kind}.${child.document._id}`, path, child.document, rules);
   }
@@ -75,12 +83,14 @@ export function createLibrary({ packs, unticked }: { packs: () => Iterable<Found
         // One broken compendium must not hide the others. Its top names are still known.
         deep.delete(collection);
       }
-    } else if (rules === null && (kind === 'Actor' || kind === 'Item')) {
+    } else if (kind === 'Actor') {
+      await pack.getIndex({ fields: ['system.details.cr', 'system.source.rules'] }).catch(() => {});
+    } else if (rules === null && kind === 'Item') {
       await pack.getIndex({ fields: ['system.source.rules'] }).catch(() => {});
     }
     return [...pack.index].map(({ _id, name, type, system }) => {
       const own = system?.source?.rules;
-      return row(pack, kind, at(_id), [name], type, rules ?? (own === '2014' || own === '2024' ? own : null));
+      return row(pack, kind, at(_id), [name], type, rules ?? (own === '2014' || own === '2024' ? own : null), system?.details?.cr);
     });
   }
 
@@ -140,7 +150,7 @@ export function createLibrary({ packs, unticked }: { packs: () => Iterable<Found
       return {
         hits: found
           .slice((page - 1) * LIMITS.hits, page * LIMITS.hits)
-          .map(({ row: { entry, name, type: kind, compendium: from, rules } }) => ({ entry, name, type: kind, compendium: from, rules })),
+          .map(({ row: { entry, name, type: kind, compendium: from, rules, cr } }) => ({ entry, name, type: kind, compendium: from, rules, ...given('cr', cr) })),
         total: found.length,
         pages: Math.max(1, Math.ceil(found.length / LIMITS.hits)),
       };
@@ -153,8 +163,11 @@ export function createLibrary({ packs, unticked }: { packs: () => Iterable<Found
       if (text === undefined) throw new Rejection(`That entry has ${pages.length} pages`);
       const own = (document.toObject().system as { source?: { rules?: string } } | undefined)?.source?.rules;
       const { entry: id, name: title, type, compendium } = row(pack, kind, at, [name], document.type, null);
+      const details = systemOf(document)?.details;
       return {
         entry: id, name: title, type, compendium,
+        ...given('cr', details?.cr),
+        ...given('xp', details?.xp?.value),
         rules: packRules(pack) ?? (own === '2014' || own === '2024' ? own : null),
         text,
         page,

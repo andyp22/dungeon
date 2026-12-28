@@ -5,14 +5,13 @@ import { Readable } from 'node:stream';
 import { type Options, type SDKMessage, type SDKUserMessage, createSdkMcpServer, query as sdkQuery, tool } from '@anthropic-ai/claude-agent-sdk';
 import { clip } from '@dungeon/shared';
 import { untilAborted } from '../../abort';
-import { type DmProvider, type DmRequest, type TokenCounts, contextBlocks } from './types';
+import { type DmProvider, type DmRequest, PLANNING, PLAY, type TokenCounts, contextBlocks } from './types';
 
 /** The SDK's `query`, checked against 0.3.358. */
 export type QueryFn = (params: { prompt: string | AsyncIterable<SDKUserMessage>; options: Options }) => AsyncIterable<SDKMessage>;
 
 const SERVER = 'game';
 const PREFIX = `mcp__${SERVER}__`;
-const MAX_TURNS = 60;
 /** A tool may wait for a player. Given here, as the SDK's own limit can be lowered from outside. */
 const TOOL_TIMEOUT_MS = 24 * 60 * 60_000;
 /**
@@ -157,6 +156,7 @@ export function createAgentSdkProvider(
 
   async function run(request: DmRequest): Promise<string> {
     request.signal.throwIfAborted();
+    const { maxTokens, maxRounds, effort } = request.planning ? PLANNING : PLAY;
     const abortController = new AbortController();
     const abort = () => abortController.abort();
     request.signal.addEventListener('abort', abort, { once: true });
@@ -188,12 +188,13 @@ export function createAgentSdkProvider(
           // A player's text is not to be read as slash commands or file references.
           verbatimPrompts: true,
           includePartialMessages: true,
-          maxTurns: MAX_TURNS,
+          maxTurns: maxRounds,
           thinking: { type: 'adaptive' },
-          effort: 'medium',
+          effort,
           abortController,
           cwd,
-          env: sdkEnvironment(env),
+          // Claude Code's own limit on one response is enough for play.
+          env: { ...sdkEnvironment(env), ...(request.planning && { CLAUDE_CODE_MAX_OUTPUT_TOKENS: String(maxTokens) }) },
         },
       })[Symbol.asyncIterator]();
 

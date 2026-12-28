@@ -1,13 +1,14 @@
-import { type ActionEvent, type ChatEvent, type Command, type CommandResult, type Creature, type Fight, LIMITS, type RollResultEvent } from '@dungeon/shared';
+import { ABILITIES, COINS, SKILLS, type ActionEvent, type Character, type ChatEvent, type Command, type CommandResult, type Creature, type Fight, LIMITS, type RollResultEvent } from '@dungeon/shared';
 import { sql } from 'drizzle-orm';
 import { afterAll, afterEach, beforeAll, beforeEach, describe, expect, it, vi } from 'vitest';
 import type { ModuleClient } from '../src/bridge/server';
 import { migrateDatabase } from '../src/db/migrate';
 import { type GameStore, gameStore } from '../src/db/store';
-import { GAVE_UP, LOST, NOTHING_YET, createDungeonMaster } from '../src/dm/dungeon-master';
+import { GAVE_UP, LOST, NOTHING_YET, PLANNED, PLANNING as NOTICE, PLAN_FAILED, createDungeonMaster } from '../src/dm/dungeon-master';
 import { type FakeStep, createFakeProvider } from '../src/dm/providers/fake';
 import type { MemoryLimits } from '../src/dm/memory';
-import { SESSION_ZERO, SYSTEM_PROMPT } from '../src/dm/prompt';
+import { PLAN_PROMPT, PLAN_TOOLS } from '../src/dm/planner';
+import { NO_PLAN, SESSION_ZERO, SYSTEM_PROMPT } from '../src/dm/prompt';
 import type { DmProvider } from '../src/dm/providers/types';
 import { openEmptyTestDatabase } from './database';
 
@@ -15,7 +16,7 @@ const DM = 'dmUser0000000001';
 const GAME = { worldId: 'my-world', userId: DM };
 const ANN = 'player0000000001';
 const BOB = 'player0000000002';
-const TIMING = { turnMs: 5_000, retryMs: 5, maxRetryMs: 20, graceMs: 50, pollMs: 10, rollMs: 60_000, remindMs: 60_000, resendMs: 0, settleMs: 0 };
+const TIMING = { turnMs: 5_000, retryMs: 5, maxRetryMs: 20, graceMs: 50, pollMs: 10, rollMs: 60_000, remindMs: 60_000, resendMs: 0, settleMs: 0, planMs: 5_000 };
 const ACTOR = 'actor00000000001';
 
 /** For what happens at once, unless the computer is busy. */
@@ -49,6 +50,13 @@ const fightAt = (index: number, round = 1): Fight => {
   return { id: 'fight00000000001', round, turn: order[index]?.combatant ?? null, order };
 };
 
+const each = <Value>(keys: readonly string[], value: Value) => Object.fromEntries(keys.map((key) => [key, value]));
+const sheet = (id: string, name: string, companion: boolean) => ({
+  id, name, companion, players: [], race: null, classes: [], level: 3, xp: null, hp: { value: 20, max: 20, temp: 0 }, ac: 15,
+  abilities: each(ABILITIES, { score: 10, modifier: 0, save: 0 }), skills: each(SKILLS, 0), passivePerception: 10, inspiration: false,
+  conditions: [], exhaustion: 0, deathSaves: { success: 0, failure: 0 }, spellSlots: [], spells: [], items: [], leftOut: 0, currency: each(COINS, 0),
+}) as unknown as Character;
+
 /** Stands in for the bridge and the module, which applies an id once and answers a repeat with the first result. */
 function fakeTable() {
   const posts: { game: ModuleClient; id: string; text: string; to: string[] | undefined }[] = [];
@@ -71,6 +79,10 @@ function fakeTable() {
         fight = index === 2 ? fightAt(0, (fight?.round ?? 0) + 1) : fightAt(index + 1, fight?.round);
         return { moved: true, fight };
       }
+      case 'read_characters':
+        return { characters: [sheet(ACTOR, 'Tordek', false), sheet('actor00000000002', 'Mira', true)], leftOut: 0 };
+      case 'read_compendium':
+        return { entry: command.args.entry, name: 'Rat', type: 'npc', compendium: 'x.monsters', rules: '2014', text: 'Text', page: 1, pages: 1, cr: 0, xp: 10 };
       case 'post_roll_request':
         return { name: 'Tordek', asked: [ANN] };
       case 'remind_roll':
@@ -92,7 +104,7 @@ function fakeTable() {
     const { id, name } = command;
     if (!results.has(id)) {
       results.set(id, apply(command, game));
-      if (name !== 'read_scene') applied.push(command);
+      if (name !== 'read_scene' && name !== 'read_characters' && name !== 'read_compendium') applied.push(command);
     }
     return Promise.resolve({ type: 'command-result', id, ok: true, data: results.get(id) });
   });
@@ -112,7 +124,7 @@ beforeAll(async () => {
 });
 afterAll(() => connection.close());
 beforeEach(async () => {
-  await connection.db.execute(sql`truncate turns, player_messages, tool_calls, gm_notes, token_usage, roll_requests, player_actions, events, npcs, summaries, campaigns`);
+  await connection.db.execute(sql`truncate turns, player_messages, tool_calls, gm_notes, token_usage, roll_requests, player_actions, events, npcs, summaries, campaigns, chapters, encounters, clues`);
   table = fakeTable();
   log.mockClear();
 });
@@ -127,7 +139,7 @@ function start(
   { storeFor = (game: ModuleClient) => gameStore(connection.db, game), timing = {}, memory }: { storeFor?: (game: ModuleClient) => GameStore; timing?: Partial<typeof TIMING>; memory?: MemoryLimits } = {},
 ) {
   const provider = Array.isArray(script) ? createFakeProvider(script) : script;
-  const dm = createDungeonMaster({ storeFor, provider, model: 'some-model', execute: table.execute, log, timing: { ...TIMING, ...timing }, memory });
+  const dm = createDungeonMaster({ storeFor, provider, model: 'some-model', planModel: 'plan-model', execute: table.execute, log, timing: { ...TIMING, ...timing }, memory });
   running.push(dm);
   return { dm, requests: 'requests' in provider ? (provider as ReturnType<typeof createFakeProvider>).requests : [] };
 }
@@ -277,47 +289,186 @@ describe('a private note', () => {
 describe('a world with no campaign', () => {
   const agreement = { setting: 'Marsh, grim', play: 'Puzzles', leaveOut: 'Spiders', length: 'Short', character: 'Tordek, a dwarf', companions: 'One' };
   const startIt = { tool: 'start_campaign', input: agreement };
-  const offered = ({ tools }: { tools: readonly { name: string }[] }) => tools.some(({ name }) => name === 'start_campaign');
-  const campaign = () => gameStore(connection.db, GAME).campaign();
+  const offered = ({ tools }: { tools: readonly { name: string }[] }, name = 'start_campaign') => tools.some((tool) => tool.name === name);
+  const store = () => gameStore(connection.db, GAME);
+  const campaign = () => store().campaign();
+
+  // A made-up plan. SECRET marks what only the planner wrote.
+  const GOAL = { aim: 'SECRET aim', win: 'SECRET win', lose: 'SECRET lose', told: false, howToWorkItOut: 'SECRET way' };
+  const OUTLINE = { truth: 'SECRET truth', opponent: 'SECRET opponent', opponentAim: 'SECRET aim', chapters: [{ title: 'SECRET title', purpose: 'SECRET p', place: 'SECRET place', leadsToGoal: 'SECRET l' }] };
+  const CHAPTER = { places: [{ name: 'SECRET mill', description: 'SECRET old' }], ifNothing: 'SECRET rain', onward: 'SECRET north', rewards: 'SECRET bread' };
+  const CLUES = { clues: ['Boot', 'Hat', 'Coat'].map((name) => ({ name: `SECRET ${name}`, chapter: 1, toGoal: true, conclusion: 'SECRET c', place: 'SECRET at', clue: 'SECRET found' })) };
+  const PERSON = { name: 'SECRET Meg', notes: 'SECRET miller', agenda: 'SECRET flour' };
+  const ENCOUNTER = { name: 'SECRET cellar', monsters: [{ entry: 'Compendium.x.monsters.Actor.rat', count: 3 }], ground: 'SECRET wet', want: 'SECRET grain', giveUp: 'SECRET half', map: 'SECRET map' };
+  const saveStart = [{ tool: 'save_goal', input: GOAL }, { tool: 'save_outline', input: OUTLINE }, { tool: 'save_person', input: PERSON }];
+  const saveRest = [{ tool: 'save_chapter', input: CHAPTER }, { tool: 'save_clues', input: CLUES }, { tool: 'save_encounter', input: ENCOUNTER }, { tool: 'finish_plan', input: {} }];
+  const WHOLE = [...saveStart, ...saveRest, { text: 'SECRET done' }];
+  const agreed = [startIt, { text: 'Agreed.' }];
+  const logged = () => log.mock.calls.flat().join('\n');
+
+  async function begin(script: FakeStep[][], options: Parameters<typeof start>[1] = {}) {
+    const started = start([agreed, ...script], options);
+    await started.dm.receive(chat('Yes, that is it'), GAME);
+    return started;
+  }
 
   it('has session zero, also when it was played in, until a campaign is started', async () => {
-    const { dm, requests } = start([[{ text: 'The door creaks.' }], [startIt, { text: 'Agreed.' }], [{ text: 'On we go.' }]]);
+    const { dm, requests } = start([[{ text: 'The door creaks.' }], agreed, WHOLE, [{ text: 'On we go.' }]]);
     await dm.receive(chat('I open the door'), GAME);
     await posted(1);
     expect(await campaign()).toBeNull();
     await dm.receive(chat('Yes, that is it'), GAME);
-    await posted(2);
+    await posted(4);
     await dm.receive(chat('Onwards'), GAME);
-    await posted(3);
+    await posted(5);
     for (const request of requests.slice(0, 2)) {
       expect(request.system).toContain(SESSION_ZERO);
       expect(offered(request)).toBe(true);
+      expect(offered(request, 'plan_campaign')).toBe(false);
     }
-    expect(requests[2]?.system).toBe(SYSTEM_PROMPT);
-    expect(requests[2] && offered(requests[2])).toBe(false);
-    expect(requests[2]?.context).toContain('"leaveOut":"Spiders"');
+    expect(requests[3]?.system).toBe(SYSTEM_PROMPT);
+    expect(requests[3] && offered(requests[3])).toBe(false);
+    expect(requests[3] && offered(requests[3], 'plan_campaign')).toBe(false);
+    expect(requests[3]?.context).toContain('"leaveOut":"Spiders"');
   });
 
   it('keeps one campaign when the turn that starts it is tried again', async () => {
-    const { dm, requests } = start([[startIt, { fail: 'overloaded' }], [startIt, { text: 'Agreed.' }]]);
+    // The second attempt is not offered start_campaign any more, so it only answers.
+    const { dm, requests } = start([[startIt, { fail: 'overloaded' }], [{ text: 'Agreed.' }], WHOLE]);
     await dm.receive(chat('Yes'), GAME);
-    await posted(1);
-    expect(table.said()).toEqual([['Agreed.']]);
+    await posted(3);
+    expect(table.said()).toEqual([['Agreed.'], [NOTICE], [PLANNED]]);
     expect(requests[1]?.context).toMatch(/Already done in this turn[\s\S]*start_campaign/);
-    expect(await campaign()).toEqual({ agreement, planRequested: true });
+    expect(requests[1] && offered(requests[1])).toBe(false);
+    expect(await campaign()).toEqual({ agreement, planRequested: false, planned: true });
   });
 
-  it('leaves the request for a plan waiting, and plays no turn for it, also after a restart', async () => {
-    const first = start([[startIt, { text: 'Agreed.' }]]);
-    await first.dm.receive(chat('Yes'), GAME);
-    await posted(1);
+  it('plans it right after the reply, with the planning model and tools of its own', async () => {
+    const { requests } = await begin([WHOLE]);
+    await posted(3);
+    expect(table.said()).toEqual([['Agreed.'], [NOTICE], [PLANNED]]);
+    expect(requests[1]).toMatchObject({ model: 'plan-model', system: PLAN_PROMPT, planning: true });
+    expect(requests[1]?.tools.map(({ name }) => name)).toEqual(PLAN_TOOLS.map(({ name }) => name));
+    expect(requests[1]?.context).toContain('"leaveOut":"Spiders"');
+    expect(requests[1]?.context).toContain('"name":"Mira"');
+    expect(await store().plan()).toMatchObject({ goal: GOAL, encounters: [{ rating: 'trivial', monsters: [{ name: 'Rat', xp: 10 }] }] });
+    await quiet();
+    expect(requests).toHaveLength(2);
+  });
+
+  it('posts, logs and sends to Foundry nothing of what the planner writes', async () => {
+    await begin([[{ text: 'SECRET thoughts' }, ...WHOLE]]);
+    await posted(3);
+    await quiet();
+    expect(JSON.stringify(table.posts)).not.toContain('SECRET');
+    expect(logged()).not.toContain('SECRET');
+    expect(JSON.stringify(table.execute.mock.calls)).not.toContain('SECRET');
+    expect(logged()).toMatch(/planning the campaign/i);
+  });
+
+  it('records and shows the tokens it takes', async () => {
+    await begin([WHOLE]);
+    await posted(3);
+    await vi.waitFor(() => expect(logged()).toMatch(/Tokens for plan \(plan-model, 7 tool calls\)/), WAIT);
+    expect([...(await connection.db.execute(sql`select purpose from token_usage order by seq`))].map(({ purpose }) => purpose)).toEqual(['play', 'plan']);
+  });
+
+  it('answers what was written meanwhile afterwards', async () => {
+    let release = () => {};
+    const gate = new Promise<void>((resolve) => (release = resolve));
+    const fake = createFakeProvider([agreed, WHOLE, [{ text: 'Now.' }]]);
+    const { dm } = start({ name: 'fake', run: async (request) => (request.planning && (await gate), fake.run(request)) });
+    await dm.receive(chat('Yes'), GAME);
+    await posted(2);
+    await dm.receive(chat('Are you there?'), GAME);
+    await quiet();
+    expect(table.posts).toHaveLength(2);
+    release();
+    await posted(4);
+    expect(table.said().slice(2)).toEqual([[PLANNED], ['Now.']]);
+    expect(fake.requests[2]?.context).toContain('Are you there?');
+  });
+
+  it('starts an interrupted planning again, which finds what it had saved', async () => {
+    const { requests } = await begin([[...saveStart, { fail: 'SECRET overloaded' }], [...saveStart, ...saveRest]]);
+    await posted(3);
+    expect(table.said()).toEqual([['Agreed.'], [NOTICE], [PLANNED]]);
+    expect(requests[2]?.context).toMatch(/Already saved[\s\S]*SECRET truth/);
+    expect(await store().npcs(10)).toHaveLength(1);
+    expect(logged()).toMatch(/attempt 1 of 3/);
+    expect(logged()).not.toContain('SECRET');
+  });
+
+  it('goes on with the planning after a restart, without saying again that it is planning', async () => {
+    const first = await begin([[...saveStart, { stall: true }]]);
+    await vi.waitFor(async () => expect((await store().planDraft()).people).toHaveLength(1), WAIT);
     await first.dm.stop();
-    const { dm, requests } = start();
+    const { dm, requests } = start([[...saveRest]]);
+    dm.wake(GAME);
+    await posted(3);
+    expect(table.said()).toEqual([['Agreed.'], [NOTICE], [PLANNED]]);
+    expect(requests[0]?.context).toMatch(/Already saved[\s\S]*SECRET truth/);
+    expect(await store().plan()).toMatchObject({ goal: GOAL });
+  });
+
+  it('does not plan again what was finished just before the model failed', async () => {
+    const { requests } = await begin([[...saveStart, ...saveRest, { fail: 'overloaded' }]]);
+    await posted(3);
+    expect(table.said()[2]).toEqual([PLANNED]);
+    await quiet();
+    expect(requests).toHaveLength(2);
+  });
+
+  it('gives a failing planning up after three attempts, and goes on playing', async () => {
+    const unfinished = [...saveStart, { text: 'SECRET I am done' }];
+    const { dm, requests } = await begin([unfinished, [{ fail: 'SECRET x' }], unfinished, [{ text: 'We play.' }]]);
+    await posted(3);
+    expect(table.said()).toEqual([['Agreed.'], [NOTICE], [PLAN_FAILED]]);
+    expect(await campaign()).toMatchObject({ planRequested: false, planned: false });
     dm.wake(GAME);
     await quiet();
-    expect(requests).toEqual([]);
-    expect(table.posts).toHaveLength(1);
-    expect(await campaign()).toMatchObject({ planRequested: true });
+    expect(requests).toHaveLength(4);
+    await dm.receive(chat('Let us play'), GAME);
+    await posted(4);
+    expect(requests[4]?.system).toBe(`${SYSTEM_PROMPT}\n\n${NO_PLAN}`);
+    expect(requests[4] && offered(requests[4], 'plan_campaign')).toBe(true);
+    expect(requests[4]?.context).not.toContain('SECRET truth');
+    expect(logged()).not.toContain('SECRET');
+  });
+
+  it('plans again when a player asks after it was given up, with what was saved', async () => {
+    const { dm, requests } = await begin([[...saveStart, { fail: 'x' }], [{ fail: 'x' }], [{ fail: 'x' }], [{ tool: 'plan_campaign', input: {} }, { text: 'Trying.' }], saveRest]);
+    await posted(3);
+    await dm.receive(chat('Try planning again'), GAME);
+    await posted(6);
+    expect(table.said().slice(3)).toEqual([['Trying.'], [NOTICE], [PLANNED]]);
+    expect(requests[5]?.context).toMatch(/Already saved[\s\S]*SECRET truth/);
+    expect(await campaign()).toMatchObject({ planned: true });
+  });
+
+  it('gives the planner longer than a turn of play', async () => {
+    const fake = createFakeProvider([agreed, WHOLE]);
+    const slow: DmProvider = { name: 'fake', run: async (request) => (request.planning && (await new Promise((resolve) => setTimeout(resolve, 600))), fake.run(request)) };
+    const { dm } = start(slow, { timing: { turnMs: 300 } });
+    await dm.receive(chat('Yes'), GAME);
+    await posted(3);
+    expect(table.said()[2]).toEqual([PLANNED]);
+  });
+
+  it('plans a campaign that was started before planning existed, on the story so far', async () => {
+    // As the service before planning left it: the story told, and the plan still asked for.
+    const before = store();
+    await before.addMessage({ messageId: 'old0000000000001', authorId: ANN, authorName: 'Ann', character: 'Tordek', fromGm: false, private: false, recap: false, text: 'Yes' });
+    const turn = await before.openTurn();
+    const id = turn?.id ?? '';
+    await before.runStep(id, { key: 'a', name: 'start_campaign', input: agreement }, ({ startCampaign }) => startCampaign(agreement));
+    await before.saveNarration(id, 'The marsh awaits.');
+    await before.finishTurn(id);
+    const { dm, requests } = start([WHOLE]);
+    dm.wake(GAME);
+    await posted(2);
+    expect(table.said()).toEqual([[NOTICE], [PLANNED]]);
+    expect(requests[0]?.context).toContain('The marsh awaits.');
   });
 });
 

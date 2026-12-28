@@ -76,7 +76,11 @@ export type HpChange = z.infer<typeof hpChangeSchema>;
 /** The rules an entry was written for, if that is known. */
 const rulesSchema = z.enum(['2014', '2024']).nullable();
 
-const compendiumHitSchema = z.strictObject({ entry: title, name: title, type: title, compendium: title, rules: rulesSchema });
+const compendiumHitSchema = z.strictObject({
+  entry: title, name: title, type: title, compendium: title, rules: rulesSchema,
+  /** A monster's challenge rating. */
+  cr: z.number().min(0).optional(),
+});
 export type CompendiumHit = z.infer<typeof compendiumHitSchema>;
 
 /**
@@ -210,6 +214,8 @@ export const commands = {
   read_compendium: {
     args: z.strictObject({ entry: z.string().max(LIMITS.name), page }),
     data: compendiumHitSchema.extend({
+      /** What beating a monster is worth, as `dnd5e` counts it. */
+      xp: z.number().min(0).optional(),
       text: z.string().max(LIMITS.pageText),
       page: z.number(),
       pages: z.number(),

@@ -17,6 +17,7 @@ const configSchema = databaseSchema
     GM_PROVIDER: z.enum(['agent-sdk', 'anthropic-api', 'fake']).default('agent-sdk'),
     ANTHROPIC_API_KEY: z.string().optional(),
     GM_MODEL: z.string().default('claude-opus-5-6'),
+    PLAN_MODEL: z.string().default('claude-opus-5-6'),
     FOUNDRY_URL: z.url({ protocol: /^https?$/, error: 'must be an http:// or https:// URL' }).default('http://127.0.0.1:30000'),
     FOUNDRY_DM_USER: z.string().default('Dungeon Master'),
     // Without one, any player could pick the DM on the join page and read everything.
@@ -42,7 +43,7 @@ export function loadConfig(source: Source) {
   const env = parse(configSchema, source);
   return {
     databaseUrl: env.DATABASE_URL,
-    gm: { provider: env.GM_PROVIDER, model: env.GM_MODEL, apiKey: env.ANTHROPIC_API_KEY },
+    gm: { provider: env.GM_PROVIDER, model: env.GM_MODEL, planModel: env.PLAN_MODEL, apiKey: env.ANTHROPIC_API_KEY },
     foundry: { url: env.FOUNDRY_URL, user: env.FOUNDRY_DM_USER, password: env.FOUNDRY_DM_PASSWORD },
     bridge: { host: BRIDGE_HOST, port: env.BRIDGE_PORT, token: env.BRIDGE_TOKEN },
   };

@@ -30,12 +30,18 @@ export interface DmRequest {
    */
   breaks?: readonly number[];
   tools: readonly DmTool[];
+  /** A campaign is being planned: think harder, and allow for a long answer and many requests. */
+  planning?: boolean;
   /** Validates and applies a call. Never throws. */
   callTool: (name: string, input: unknown) => Promise<ToolOutcome>;
   signal: AbortSignal;
   /** Tokens spent, as soon as they are known, so that a run that fails part way can still say what it used. */
   recordUsage: (usage: TokenCounts) => void;
 }
+
+/** The most a model may write in one response while planning, and the most requests of one run. */
+export const PLANNING = { maxTokens: 64_000, maxRounds: 150, effort: 'high' } as const;
+export const PLAY = { maxTokens: 32_000, maxRounds: 60, effort: 'medium' } as const;
 
 /** The context in the parts that `breaks` makes of it, with the cache mark on the last lasting one. */
 export function contextBlocks({ context, breaks = [] }: Pick<DmRequest, 'context' | 'breaks'>, ttl: '5m' | '1h' = '5m') {

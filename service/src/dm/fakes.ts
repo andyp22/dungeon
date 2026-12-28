@@ -62,6 +62,7 @@ export function memory() {
         },
         addNote: (text) => Promise.resolve(void notes.push(text)),
         saveNpc: (npc) => Promise.resolve(void people.push(npc)),
+        requestPlan: () => Promise.resolve(store.agreed !== null),
         pauseFight: () => Promise.resolve(void (store.paused = true)),
       });
       rows.push({ ...step, seq: ++seq, done: { value } });

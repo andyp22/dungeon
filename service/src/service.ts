@@ -21,6 +21,7 @@ export async function startService({ databaseUrl, gm, foundry, bridge: settings 
     storeFor: (game) => gameStore(db, game),
     provider,
     model: gm.model,
+    planModel: gm.planModel,
     execute: (command, game) => bridge.execute(command, game),
     log,
   });
@@ -31,7 +32,7 @@ export async function startService({ databaseUrl, gm, foundry, bridge: settings 
     await close();
     throw error;
   }
-  log(`Listening on ${bridge.address}:${bridge.port}. The DM is ${provider.name === 'fake' ? 'a fake, not Claude' : `${gm.model} through ${provider.name}`}`);
+  log(`Listening on ${bridge.address}:${bridge.port}. The DM is ${provider.name === 'fake' ? 'a fake, not Claude' : `${gm.model} through ${provider.name}, and ${gm.planModel} plans campaigns`}`);
 
   const stop = new AbortController();
   const keeper = runKeeper({

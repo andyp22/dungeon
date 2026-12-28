@@ -673,8 +673,13 @@ describe('a fight', () => {
     await vi.waitFor(async () => expect(await player.evaluate(() => (game as unknown as { actors: { getName: (name: string) => { visible: boolean } | undefined } }).actors.getName('Test Mira')?.visible)).toBe(true));
     const found = await bridge.execute({ id: 'find-goblin', name: 'search_compendium', args: { query: 'goblin', compendium: 'dnd5e.monsters', page: 1 } }, connected);
     if (!found.ok) throw new Error(found.error.message);
-    goblin = (found.data as CommandData<'search_compendium'>).hits.find(({ name }) => name === 'Goblin')?.entry ?? '';
+    const hit = (found.data as CommandData<'search_compendium'>).hits.find(({ name }) => name === 'Goblin');
+    goblin = hit?.entry ?? '';
     expect(goblin).not.toBe('');
+    // What the campaign planner rates encounters by.
+    expect(hit?.cr).toBe(0.25);
+    const read = await bridge.execute({ id: 'rate-goblin', name: 'read_compendium', args: { entry: goblin, page: 1 } }, connected);
+    expect(read).toMatchObject({ ok: true, data: { type: 'npc', cr: 0.25, xp: 50 } });
   });
 
   it('starts on the map, with the initiative the player rolls, and comes to the turn of the player by itself', async () => {

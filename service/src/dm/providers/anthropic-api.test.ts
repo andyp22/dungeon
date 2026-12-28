@@ -108,6 +108,17 @@ describe('the Messages API provider', () => {
     expect(endless.sent).toHaveLength(60);
   });
 
+  // A plan is long, and takes many searches.
+  it('gives a planning turn more effort, room and requests', async () => {
+    const calls = (n: number) => Array.from({ length: n }, (_, i) => reply('tool_use', [call(`${i}`, 'one')]));
+    const { client, sent } = stub(...calls(99), reply('end_turn', [said('Done.')]));
+    await createAnthropicProvider(client).run(request({ planning: true }));
+    expect(sent[0]).toMatchObject({ max_tokens: 64_000, output_config: { effort: 'high' }, thinking: { type: 'adaptive' } });
+    const endless = stub(...calls(200));
+    await expect(createAnthropicProvider(endless.client).run(request({ planning: true }))).rejects.toThrow(/too long/);
+    expect(endless.sent).toHaveLength(150);
+  });
+
   it('goes on with the reply after a pause', async () => {
     const { client } = stub(reply('pause_turn', [said('One.')]), reply('end_turn', [said('Two.')]));
     expect(await createAnthropicProvider(client).run(request())).toBe('One.\n\nTwo.');

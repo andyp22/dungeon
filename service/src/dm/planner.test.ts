@@ -1,0 +1,324 @@
+import { ABILITIES, COINS, type Character, type CommandData, SKILLS } from '@dungeon/shared';
+import { DrizzleQueryError } from 'drizzle-orm/errors';
+import { beforeEach, describe, expect, it, vi } from 'vitest';
+import { module } from './fakes';
+import { createCommander } from './foundry';
+import { type Draft, type Plan, emptyDraft } from './plan';
+import { MAX_PLAN_CALLS, PLAN_PROMPT, PLAN_TOOLS, buildPlanContext, createPlanExecutor, partyOf } from './planner';
+
+// All of the plan in here is made up for the tests.
+
+const each = <Value>(keys: readonly string[], value: Value) => Object.fromEntries(keys.map((key) => [key, value]));
+let ids = 0;
+const character = (name: string, level: number, companion = false) => ({
+  id: `actor${String(++ids).padStart(11, '0')}`, name, companion, players: [], race: 'Dwarf', classes: [], level, xp: null, hp: { value: 20, max: 20, temp: 0 }, ac: 15,
+  abilities: each(ABILITIES, { score: 10, modifier: 0, save: 0 }), skills: each(SKILLS, 0), passivePerception: 10, inspiration: false,
+  conditions: [], exhaustion: 0, deathSaves: { success: 0, failure: 0 }, spellSlots: [], spells: [], items: [], leftOut: 0, currency: each(COINS, 0),
+}) as unknown as Character;
+const PARTY = [character('Tordek', 3), character('Mira', 3, true), character('Bren', 3, true)];
+const AGREEMENT = { setting: 'Marsh, grim', play: 'Puzzles', leaveOut: 'Spiders', length: 'Short', character: 'Tordek, a dwarf', companions: 'Two' };
+
+const GOAL = { aim: 'Aim', win: 'Win', lose: 'Lose', told: false, howToWorkItOut: 'By asking' };
+const OUTLINE = { truth: 'Truth', opponent: 'Opponent', opponentAim: 'More', chapters: [{ title: 'One', purpose: 'P', place: 'Here', leadsToGoal: 'L' }] };
+const CHAPTER = { places: [{ name: 'Mill', description: 'Old' }], ifNothing: 'Rain', onward: 'North', rewards: 'Bread' };
+const clue = (name: string, chapter = 1) => ({ name, chapter, toGoal: true, conclusion: 'He left', place: 'Mill', clue: 'A boot' });
+const CLUES = { clues: [clue('Boot'), clue('Hat'), clue('Coat')] };
+const PERSON = { name: 'Meg', notes: 'Miller', agenda: 'Flour' };
+const RAT = 'Compendium.x.monsters.Actor.rat';
+const OGRE = 'Compendium.x.monsters.Actor.ogre';
+const encounter = (monsters: { entry: string; count: number }[], name = 'Cellar') => ({ name, monsters, ground: 'Wet', want: 'Grain', giveUp: 'At half', map: 'A cellar' });
+
+const entry = (name: string, type: string, rating: { cr?: number; xp?: number }): CommandData<'read_compendium'> => ({ entry: name === 'Rat' ? RAT : OGRE, name, type, compendium: 'x.monsters', rules: '2014', text: 'Text', page: 1, pages: 1, ...rating });
+
+let foundry: ReturnType<typeof module>;
+let draft: Draft;
+let finished: Plan[];
+/** Who is in Foundry now. */
+let present: Character[];
+let store: ReturnType<typeof planStore>;
+const onFatal = vi.fn();
+const planStore = () => ({
+  planDraft: () => Promise.resolve(structuredClone(draft)),
+  savePlanDraft: vi.fn((_turn: string, next: Draft) => Promise.resolve(void (draft = structuredClone(next)))),
+  finishPlan: vi.fn((_turn: string, plan: Plan) => Promise.resolve(finished.push(plan) === 1)),
+});
+
+beforeEach(() => {
+  foundry = module();
+  const entries: Record<string, CommandData<'read_compendium'>> = {
+    [RAT]: entry('Rat', 'npc', { cr: 0, xp: 10 }),
+    [OGRE]: entry('Ogre', 'npc', { cr: 2, xp: 450 }),
+    'Compendium.x.items.Item.rope': entry('Rope', 'loot', {}),
+    'Compendium.x.heroes.Actor.hero': entry('Hero', 'character', {}),
+  };
+  present = PARTY;
+  foundry.answers.read_characters = () => ({ characters: present, leftOut: 0 });
+  foundry.answers.read_compendium = ({ entry: id }: { entry: string }) => entries[id];
+  draft = emptyDraft();
+  finished = [];
+  store = planStore();
+  onFatal.mockClear();
+});
+
+const executor = (party = partyOf(PARTY)) => createPlanExecutor({
+  turnId: 't',
+  store,
+  command: createCommander({ execute: foundry.execute, game: { worldId: 'w', userId: 'u' }, signal: new AbortController().signal, timing: { retryMs: 1, maxRetryMs: 1 }, log: () => {} }),
+  party,
+  signal: new AbortController().signal,
+  hold: (work) => work(),
+  onFatal,
+});
+const json = ({ content }: { content: string }) => JSON.parse(content) as Record<string, unknown>;
+
+async function fill(call: ReturnType<typeof executor>['call']) {
+  await call('save_goal', GOAL);
+  await call('save_outline', OUTLINE);
+  await call('save_chapter', CHAPTER);
+  await call('save_clues', CLUES);
+}
+
+describe('the party an encounter is weighed against', () => {
+  it('is the characters and the companions', () => {
+    expect(partyOf(PARTY)).toEqual({ levels: [3, 3, 3], notes: [] });
+  });
+
+  it('counts a level 1 character while no player has one, and says so', () => {
+    const party = partyOf([character('Mira', 2, true)]);
+    expect(party.levels).toEqual([2, 1]);
+    expect(party.notes.join(' ')).toMatch(/no player's character/i);
+  });
+
+  it('counts one without class levels, as some companions are, as level 1', () => {
+    const party = partyOf([character('Tordek', 4), character('Guard', 0, true)]);
+    expect(party.levels).toEqual([4, 1]);
+    expect(party.notes.join(' ')).toMatch(/Guard.*level 1/);
+  });
+});
+
+describe('the tools of the planner', () => {
+  it('are the compendiums and what saves a plan, and nothing that touches the game', () => {
+    expect(PLAN_TOOLS.map(({ name }) => name).sort()).toEqual([
+      'finish_plan', 'list_compendiums', 'read_compendium', 'save_chapter', 'save_clues', 'save_encounter', 'save_goal', 'save_outline', 'save_person', 'search_compendium',
+    ]);
+  });
+
+  it('search the compendiums, which gives a monster its rating', async () => {
+    foundry.answers.search_compendium = () => ({ hits: [{ entry: RAT, name: 'Rat', type: 'npc', compendium: 'x.monsters', rules: '2014', cr: 0 }], total: 1, pages: 1 });
+    expect(json(await executor().call('search_compendium', { query: 'rat' }))).toMatchObject({ hits: [{ cr: 0 }] });
+  });
+
+  it('keep what is saved in the draft, and replace what has the same name', async () => {
+    const { call } = executor();
+    await fill(call);
+    await call('save_person', PERSON);
+    await call('save_person', { ...PERSON, name: ' meg ', agenda: 'Bread' });
+    await call('save_clues', { clues: [{ ...clue('boot'), clue: 'A sock' }] });
+    expect(draft).toMatchObject({ goal: GOAL, outline: OUTLINE, chapter: CHAPTER });
+    expect(draft.clues.map(({ clue: found }) => found)).toEqual(['A sock', 'A boot', 'A boot']);
+    expect(draft.people).toMatchObject([{ agenda: 'Bread' }]);
+  });
+
+  it('go on with a draft that an earlier attempt left', async () => {
+    await fill(executor().call);
+    await executor().call('save_person', PERSON);
+    await executor().call('finish_plan', {});
+    expect(finished).toMatchObject([{ goal: GOAL, people: [PERSON] }]);
+  });
+
+  it('refuse a goal the players are not told without saying how to work it out', async () => {
+    const { content, isError } = await executor().call('save_goal', { ...GOAL, howToWorkItOut: undefined });
+    expect(isError).toBe(true);
+    expect(content).toMatch(/howToWorkItOut/);
+    expect(draft).toEqual(emptyDraft());
+  });
+
+  it('run one after the other, so that none undoes another', async () => {
+    const { call, idle } = executor();
+    void call('save_person', PERSON);
+    void call('save_person', { ...PERSON, name: 'Ned' });
+    await idle();
+    expect(draft.people.map(({ name }) => name)).toEqual(['Meg', 'Ned']);
+  });
+
+  it('end the attempt when the records fail, and say nothing of why', async () => {
+    const error = new Error('db down');
+    store.savePlanDraft.mockRejectedValueOnce(error);
+    const { content, isError } = await executor().call('save_person', PERSON);
+    expect(isError).toBe(true);
+    expect(content).not.toContain('db down');
+    expect(onFatal).toHaveBeenCalledExactlyOnceWith(error);
+  });
+
+  it('end the attempt after more calls than any plan needs', async () => {
+    const { call } = executor();
+    for (let i = 0; i < MAX_PLAN_CALLS; i++) await call('save_person', PERSON);
+    expect(onFatal).not.toHaveBeenCalled();
+    expect((await call('save_person', PERSON)).isError).toBe(true);
+    expect(onFatal).toHaveBeenCalledOnce();
+  });
+});
+
+describe('saving an encounter', () => {
+  it('weighs it against the party, companions included, and tells the rating', async () => {
+    // Three of level 3: easy 225, medium 450, hard 675, deadly 1200. One ogre is 450.
+    const result = json(await executor().call('save_encounter', encounter([{ entry: OGRE, count: 1 }])));
+    expect(result).toMatchObject({ rating: 'medium', adjustedXp: 450, party: { deadly: 1200 } });
+    expect(draft.encounters).toMatchObject([{ name: 'Cellar', monsters: [{ entry: OGRE, name: 'Ogre', count: 1, cr: 2, xp: 450 }], rating: 'medium', adjustedXp: 450 }]);
+  });
+
+  it('takes one that is up to a quarter above deadly', async () => {
+    // One ogre and nine rats: 540, two and a half times, is 1350, above 1200 and below 1500.
+    const { isError, content } = await executor().call('save_encounter', encounter([{ entry: OGRE, count: 1 }, { entry: RAT, count: 9 }]));
+    expect(isError).toBe(false);
+    expect(JSON.parse(content)).toMatchObject({ rating: 'deadly', adjustedXp: 1350 });
+  });
+
+  it('refuses one further above deadly, and saves nothing of it', async () => {
+    // Two ogres and four rats: 940, doubled.
+    const { content, isError } = await executor().call('save_encounter', encounter([{ entry: OGRE, count: 2 }, { entry: RAT, count: 4 }]));
+    expect(isError).toBe(true);
+    expect(content).toMatch(/1880.*1500.*deadly.*1200/i);
+    expect(draft.encounters).toEqual([]);
+  });
+
+  it('weighs the same against a party that lacks its companions', async () => {
+    const { isError } = await executor(partyOf([character('Tordek', 3)])).call('save_encounter', encounter([{ entry: OGRE, count: 1 }]));
+    // Alone: deadly is 400, and one against fewer than three counts one and a half times.
+    expect(isError).toBe(true);
+  });
+
+  it.each([
+    ['an entry that is no creature', 'Compendium.x.items.Item.rope'],
+    ['a creature without a challenge rating', 'Compendium.x.heroes.Actor.hero'],
+  ])('refuses %s', async (_case, id) => {
+    const { content, isError } = await executor().call('save_encounter', encounter([{ entry: id, count: 1 }]));
+    expect(isError).toBe(true);
+    expect(content).toMatch(/not a monster/);
+    expect(draft.encounters).toEqual([]);
+    expect(onFatal).not.toHaveBeenCalled();
+  });
+
+  it('refuses an entry that does not exist', async () => {
+    foundry.refuseNext('read_compendium', 'rejected');
+    expect((await executor().call('save_encounter', encounter([{ entry: 'nothing', count: 1 }]))).isError).toBe(true);
+    expect(onFatal).not.toHaveBeenCalled();
+  });
+});
+
+describe('finishing the plan', () => {
+  it('saves it whole', async () => {
+    const { call } = executor();
+    await fill(call);
+    await call('save_encounter', encounter([{ entry: RAT, count: 3 }]));
+    expect((await call('finish_plan', {})).isError).toBe(false);
+    expect(finished).toEqual([{ goal: GOAL, outline: OUTLINE, chapter: CHAPTER, clues: CLUES.clues, people: [], encounters: draft.encounters }]);
+  });
+
+  it('is refused while parts are missing, and says which', async () => {
+    const { content, isError } = await executor().call('finish_plan', {});
+    expect(isError).toBe(true);
+    for (const part of ['save_goal', 'save_outline', 'save_chapter']) expect(content).toContain(part);
+    expect(store.finishPlan).not.toHaveBeenCalled();
+  });
+
+  it('weighs its encounters again against the party as it is by then, and says which to replace', async () => {
+    const { call } = executor();
+    await fill(call);
+    await call('save_encounter', encounter([{ entry: OGRE, count: 1 }], 'Gate'));
+    await call('save_encounter', encounter([{ entry: RAT, count: 3 }], 'Cellar'));
+    // The companions are gone: one ogre is now above deadly.
+    present = [character('Tordek', 3)];
+    const refused = await call('finish_plan', {});
+    expect(refused.isError).toBe(true);
+    expect(refused.content).toMatch(/Gate/);
+    expect(refused.content).not.toMatch(/Cellar/);
+    expect(refused.content).toContain('save_encounter');
+    expect(store.finishPlan).not.toHaveBeenCalled();
+    // The replacement is weighed against that party too.
+    expect((await call('save_encounter', encounter([{ entry: OGRE, count: 1 }], 'Gate'))).isError).toBe(true);
+    await call('save_encounter', encounter([{ entry: RAT, count: 1 }], 'Gate'));
+    expect((await call('finish_plan', {})).isError).toBe(false);
+    // Three rats, alone: 30, two and a half times.
+    expect(finished[0]?.encounters).toMatchObject([{ name: 'Gate', adjustedXp: 15 }, { name: 'Cellar', adjustedXp: 75, rating: 'easy' }]);
+  });
+
+  it.each([['finish_plan', {}], ['save_person', PERSON], ['save_goal', GOAL]])('says that the plan is finished to a later %s', async (name, input) => {
+    const { call } = executor();
+    await fill(call);
+    await call('finish_plan', {});
+    store.savePlanDraft.mockClear();
+    // As the database is by then.
+    draft = emptyDraft();
+    const later = await call(name, input);
+    expect(later.content).toMatch(/plan is finished/i);
+    expect(later.content).not.toMatch(/not finished|"saved"/i);
+    expect(store.savePlanDraft).not.toHaveBeenCalled();
+    expect(store.finishPlan).toHaveBeenCalledOnce();
+  });
+
+  const failing = (code: string) => new DrizzleQueryError('insert', [], Object.assign(new Error('no'), { code }));
+
+  it.each(['22P02', '23505'])('throws away a draft that the database cannot store (%s), so that it is not tried for ever', async (code) => {
+    const { call } = executor();
+    await fill(call);
+    const error = failing(code);
+    store.finishPlan.mockRejectedValueOnce(error);
+    expect((await call('finish_plan', {})).isError).toBe(true);
+    expect(draft).toEqual(emptyDraft());
+    expect(onFatal).toHaveBeenCalledExactlyOnceWith(error);
+  });
+
+  it('keeps the draft when the database is only away', async () => {
+    const { call } = executor();
+    await fill(call);
+    store.finishPlan.mockRejectedValueOnce(failing('ECONNREFUSED'));
+    await call('finish_plan', {});
+    expect(draft).toMatchObject({ goal: GOAL });
+  });
+
+  it('needs three clues to a goal the players are not told', async () => {
+    const { call } = executor();
+    await call('save_goal', GOAL);
+    await call('save_outline', OUTLINE);
+    await call('save_chapter', CHAPTER);
+    await call('save_clues', { clues: [clue('Boot'), clue('Hat'), { ...clue('Coat'), toGoal: false }] });
+    const refused = await call('finish_plan', {});
+    expect(refused.content).toMatch(/3 must lead to it, and 2 do/);
+    expect(refused.content).toContain('(save_clues)');
+    await call('save_goal', { ...GOAL, told: true });
+    expect((await call('finish_plan', {})).isError).toBe(false);
+  });
+
+  it('refuses a clue in a chapter the outline does not have', async () => {
+    const { call } = executor();
+    await fill(call);
+    await call('save_clues', { clues: [clue('Late', 2)] });
+    expect((await call('finish_plan', {})).content).toMatch(/Late/);
+  });
+});
+
+describe('what the planner is given', () => {
+  const context = (over: Partial<Parameters<typeof buildPlanContext>[0]> = {}) =>
+    buildPlanContext({ agreement: AGREEMENT, characters: PARTY, party: partyOf(PARTY), companions: ['Mira', 'Bren'], history: [], notes: [], npcs: [], summaries: [], draft: emptyDraft(), ...over });
+
+  it('holds the agreement, the party and what the party can take', () => {
+    const text = context();
+    for (const part of ['"leaveOut":"Spiders"', '"name":"Tordek"', '"name":"Mira"', '"deadly":1200']) expect(text).toContain(part);
+    expect(text).not.toMatch(/already saved/i);
+  });
+
+  it('holds the story so far, with the notes and people', () => {
+    const turn = { id: 'h', seq: 1, kind: 'play' as const, privateTo: null, attempts: 1, narration: 'The door creaks.', gaveUp: false, fight: null, continues: false, messages: [], actions: [], events: [] };
+    const text = context({ history: [turn], notes: [{ turnId: 'h', text: 'The butler did it' }], npcs: [PERSON], summaries: [{ audience: null, audienceName: null, text: 'They met.' }] });
+    for (const part of ['The door creaks.', 'The butler did it', '"name":"Meg"', 'They met.']) expect(text).toContain(part);
+  });
+
+  it('holds what an interrupted turn had saved', () => {
+    expect(context({ draft: { ...emptyDraft(), goal: GOAL } })).toMatch(/already saved[\s\S]*"aim":"Aim"/i);
+  });
+
+  it('asks for what the design asks', () => {
+    for (const part of [/never (shown|seen)/i, /finish_plan/, /three clues/i, /does nothing/i, /2014/, /25% (over|above)[^\n]*deadly/i, /story (already|so far)/i, /leave out/i]) expect(PLAN_PROMPT).toMatch(part);
+  });
+});

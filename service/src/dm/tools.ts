@@ -9,6 +9,9 @@ import { FIGHT_TOOLS, comeOf } from './fight-tools';
 import { describeRoll } from './rolls';
 import { type Target, type ToolDefinition, act, character, further_to, isUse, look, reason, save, shared, why } from './tool';
 
+const PLANS_NEXT =
+  'It is planned right after your reply, which takes a few minutes, and the players are told that by themselves. Do not begin the story and do not speak of the wait: close with a short reply.';
+
 const dc = z.int().min(1).max(40);
 const page = z.int().min(1).max(10_000).default(1);
 
@@ -64,8 +67,14 @@ export const TOOLS: readonly ToolDefinition[] = [
     schema: agreementSchema,
     run: async ({ startCampaign }, agreement) =>
       (await startCampaign(agreement))
-        ? 'The campaign is stored. Nothing plans it yet, so do not tell the players to wait for a plan: say that it is agreed, and begin, or go on with the story under way, by what was agreed.'
+        ? `The campaign is stored. ${PLANS_NEXT}`
         : 'This world already has a campaign, and it stays as it was agreed. Nothing was changed.',
+  }),
+  save({
+    name: 'plan_campaign',
+    description: 'Has the campaign planned after all, when planning it failed. Call it only when a player asks you to try again.',
+    schema: z.strictObject({}),
+    run: async ({ requestPlan }) => ((await requestPlan()) ? PLANS_NEXT : 'There is nothing to plan: there is no campaign, or it is planned or about to be.'),
   }),
   look({
     name: 'read_characters',

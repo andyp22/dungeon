@@ -32,7 +32,7 @@ const json = ({ content }: { content: string }) => JSON.parse(content) as Record
 it('offers the tools of this phase', () => {
   expect(TOOLS.map(({ name }) => name).sort()).toEqual([
     'activate_scene', 'add_gm_note', 'apply_damage', 'create_companion', 'end_combat', 'grant_reward', 'heal', 'list_compendiums', 'move_token', 'next_turn',
-    'pause_fight', 'read_characters', 'read_compendium', 'read_creature', 'read_scene', 'remove_monsters', 'request_roll', 'rest_companion', 'reveal_secret_door', 'roll_npc', 'search_compendium', 'set_condition',
+    'pause_fight', 'plan_campaign', 'read_characters', 'read_compendium', 'read_creature', 'read_scene', 'remove_monsters', 'request_roll', 'rest_companion', 'reveal_secret_door', 'roll_npc', 'search_compendium', 'set_condition',
     'spawn_tokens', 'start_campaign', 'start_combat', 'update_npc', 'use_item',
   ]);
 });
@@ -131,12 +131,13 @@ describe('a tool call', () => {
 describe('starting a campaign', () => {
   const agreement = { setting: 'Marsh, grim', play: 'Puzzles', leaveOut: 'nothing', length: 'Short', character: 'Tordek, a dwarf', companions: 'One' };
 
-  it('keeps what was agreed, and promises no plan', async () => {
+  it('keeps what was agreed, and says that planning comes after the reply', async () => {
     const { content, isError } = await executor().call('start_campaign', agreement);
     expect(isError).toBe(false);
     expect(store.agreed).toEqual(agreement);
     expect(content).toMatch(/stored/i);
-    expect(content).toMatch(/nothing plans it yet/i);
+    expect(content).toMatch(/planned (right )?after your reply/i);
+    expect(content).toMatch(/do not begin the story/i);
     expect(foundry.execute).not.toHaveBeenCalled();
   });
 
@@ -153,6 +154,13 @@ describe('starting a campaign', () => {
     expect(isError).toBe(false);
     expect(content).toMatch(/already has a campaign/i);
     expect(store.agreed).toEqual(agreement);
+  });
+
+  it('can have its plan asked for again, when there is a campaign', async () => {
+    const { call } = executor();
+    expect((await call('plan_campaign', {})).content).toMatch(/nothing to plan/i);
+    await call('start_campaign', agreement);
+    expect((await call('plan_campaign', {})).content).toMatch(/planned (right )?after your reply/i);
   });
 
   it('needs all of the agreement', async () => {
