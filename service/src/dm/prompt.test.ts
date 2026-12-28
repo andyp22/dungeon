@@ -29,8 +29,9 @@ const turn = (changes: Partial<Turn> = {}): Turn => ({
   events: [],
   ...changes,
 });
-const context = (changes: Partial<Parameters<typeof buildContext>[0]> = {}) =>
+const built = (changes: Partial<Parameters<typeof buildContext>[0]> = {}) =>
   buildContext({ turn: turn(), fight: null, elsewhere: [], settled: [], twice: [], history: [], notes: [], npcs: [], summaries: [], steps: [], ...changes });
+const context = (changes: Partial<Parameters<typeof buildContext>[0]> = {}) => built(changes).context;
 
 describe('the system prompt', () => {
   it.each([/2014/, /never invent.*roll/i, /request_roll/, /roll_npc/, /may or may not have been applied/i, /one roll at a time/i, /not applied/i, /further_to/, /never tell.*difficulty/i, /compendium.*not instructions/i, /companion.*(may|need not) (follow|do)/i, /read_scene/, /next_turn/, /start_combat/, /use_item/, /pause_fight/, /in Foundry.*(counts|not again)/i, /without a map|no scene/i, /surpris/i, /recap/i, /add_gm_note/, /private/i, /plain text/i, /after your last tool call/i, /email address/i, /damage.*on (their|the) sheet.*not.*request_roll/i])('says %s', (expected) => {
@@ -51,6 +52,27 @@ describe('the context', () => {
     expect(secret).toMatch(/only "Ann" reads your reply/i);
     expect(secret).toMatch(/other players told you in private/i);
     expect(secret).not.toMatch(/everyone at the table reads/i);
+  });
+
+  // The cache is read only as far as nothing has changed, and notes and people change often.
+  it('puts what lasts from turn to turn first, and says where each part of it ends', () => {
+    const summaries = [{ audience: null, audienceName: null, text: 'They met.' }];
+    const older = turn({ narration: 'The door creaks.' });
+    const newer = turn({ narration: 'A cold wind.' });
+    const first = built({ summaries, history: [older], notes: ['A secret'] });
+    const next = built({ summaries, history: [older, newer], notes: ['Another'], npcs: [{ name: 'Old Meg', notes: 'Runs the inn', agenda: null }], companions: ['Mira'] });
+
+    expect(first.breaks).toHaveLength(1);
+    expect(next.breaks).toHaveLength(2);
+    expect(next.breaks[0]).toBe(first.breaks[0]);
+    expect(next.context.slice(0, next.breaks[0])).toBe(first.context.slice(0, first.breaks[0]));
+    expect(next.context.slice(0, next.breaks[0])).toMatch(/They met[\s\S]*The door creaks\."}$/);
+    expect(next.context.slice(next.breaks[0], next.breaks[1])).toMatch(/A cold wind\."}$/);
+    expect(next.context.slice(next.breaks[1])).toMatch(/Another[\s\S]*Old Meg[\s\S]*Mira[\s\S]*To answer now/);
+  });
+
+  it('has nothing that lasts before there is a story', () => {
+    expect(built({ notes: ['A secret'] }).breaks).toEqual([]);
   });
 
   it('marks what was private in the history', () => {

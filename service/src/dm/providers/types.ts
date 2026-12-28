@@ -24,12 +24,29 @@ export interface DmRequest {
   model: string;
   system: string;
   context: string;
+  /**
+   * Where in `context` the parts end that the next turn will be given again, unchanged. A provider
+   * sends each apart and has the last of them cached, so that the next turn can read up to it.
+   */
+  breaks?: readonly number[];
   tools: readonly DmTool[];
   /** Validates and applies a call. Never throws. */
   callTool: (name: string, input: unknown) => Promise<ToolOutcome>;
   signal: AbortSignal;
   /** Tokens spent, as soon as they are known, so that a run that fails part way can still say what it used. */
   recordUsage: (usage: TokenCounts) => void;
+}
+
+/** The context in the parts that `breaks` makes of it, with the cache mark on the last lasting one. */
+export function contextBlocks({ context, breaks = [] }: Pick<DmRequest, 'context' | 'breaks'>, ttl: '5m' | '1h' = '5m') {
+  const ends = [...breaks, context.length];
+  return ends
+    .map((end, i) => ({
+      type: 'text' as const,
+      text: context.slice(ends[i - 1] ?? 0, end),
+      ...(i === breaks.length - 1 && { cache_control: { type: 'ephemeral' as const, ttl } }),
+    }))
+    .filter(({ text }) => text);
 }
 
 /**

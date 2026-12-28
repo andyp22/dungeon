@@ -164,6 +164,17 @@ The DM starts the fight, puts the enemies on the map and asks you to roll initia
 
 After the fight the DM gives you experience and loot, and then removes the monsters it brought in that took part, from the scene and from the Actors tab. One it brought in that died without a fight is removed the same way. Ask it in chat to take away one that it kept, such as a body you have searched. It keeps those that still matter, such as a prisoner or an enemy who got away. It never removes your own actors, companions, or tokens you placed or copied. Monsters from before this version are not marked as the DM's, so delete those with your Game Master user. If the fight ever stands still, type something, and the DM goes on. It also stops by itself after 40 replies in a row without a word from you.
 
+### Token use
+
+The service's window shows what each reply used, and what all replies have used since `npm start`:
+
+    Tokens for play (claude-sonnet-5-6, 3 tool calls): 8 input, 1,094 output, 147,798 cache read, 6,422 cache write
+    Tokens since the start: 8 input, 1,094 output, 147,798 cache read, 6,422 cache write
+
+`play` is a turn of the game, `recap` a recap, and `summary` the shortening of older turns. A turn that is tried again is counted each time. Input, cache read and cache write together are what was sent. Cache read is by far the cheapest of them, and cache write costs more than input. The story so far is kept in the cache from turn to turn: for an hour with `agent-sdk`, for 5 minutes with `anthropic-api`. After a longer pause, the next turn writes it again. These lines hold numbers only, so they give nothing away. The same numbers are stored in the database, in the table `token_usage`.
+
+The model set in `GM_MODEL` makes the largest difference to the cost.
+
 ### Stop
 
 Press Ctrl+C in the service's window. `npm run db:down` stops Postgres and keeps the game.

@@ -33,6 +33,8 @@ beforeEach(async () => {
     incoming.on('end', () => {
       if (!/^\/v1\/messages(\?|$)/.test(incoming.url ?? '')) return response.writeHead(404).end('{}');
       bodies.push(body);
+      const problem = misordered(body);
+      if (problem) return response.writeHead(400, { 'content-type': 'application/json' }).end(JSON.stringify({ type: 'error', error: { type: 'invalid_request_error', message: problem } }));
       if ((JSON.parse(body) as { stream?: boolean }).stream) return (answers.shift() ?? says(['Unscripted']))(response);
       // Claude Code asks this way after an error in the stream.
       return response.writeHead(200, { 'content-type': 'application/json' }).end(
@@ -50,6 +52,15 @@ afterEach(async () => {
   await new Promise((resolve) => server.close(resolve));
   await rm(scratch, { recursive: true, force: true, maxRetries: 10, retryDelay: 200 });
 });
+
+/** The API's rule: in the order of tools, system and messages, no cache mark may last longer than one before it. */
+function misordered(body: string): string | undefined {
+  type Marked = { cache_control?: { ttl?: string } };
+  const { tools = [], system = [], messages = [] } = JSON.parse(body) as { tools?: Marked[]; system?: Marked[] | string; messages?: { content: Marked[] | string }[] };
+  const blocks = [...tools, ...(typeof system === 'string' ? [] : system), ...messages.flatMap(({ content }) => (typeof content === 'string' ? [] : content))];
+  const lives = blocks.flatMap(({ cache_control: mark }) => (mark ? [mark.ttl ?? '5m'] : []));
+  return lives.indexOf('1h', lives.indexOf('5m') + 1) > -1 && lives.includes('5m') ? "a ttl='1h' cache_control block must not come after a ttl='5m' cache_control block" : undefined;
+}
 
 const message = () => ({
   id: `msg_${++count}`, type: 'message', role: 'assistant', model: 'claude-opus-5-6', content: [] as object[],
@@ -102,7 +113,7 @@ const overloaded: Answer = (response) => {
   response.end();
 };
 
-const agentSdk = () =>
+const agentSdk = (env: Record<string, string> = { CLAUDE_CODE_DISABLE_NONESSENTIAL_TRAFFIC: '1' }) =>
   createAgentSdkProvider({
     root: scratch,
     query: (({ prompt, options }) =>
@@ -116,7 +127,7 @@ const agentSdk = () =>
             ANTHROPIC_AUTH_TOKEN: 'made-up',
             CLAUDE_CODE_OAUTH_TOKEN: undefined,
             CLAUDE_CONFIG_DIR: join(scratch, 'config'),
-            CLAUDE_CODE_DISABLE_NONESSENTIAL_TRAFFIC: '1',
+            ...env,
             HTTPS_PROXY: 'http://127.0.0.1:9',
             NO_PROXY: '127.0.0.1',
           },
@@ -126,10 +137,21 @@ const agentSdk = () =>
 const messagesApi = () => createAnthropicProvider(new Anthropic({ apiKey: 'made-up', baseURL: url }));
 
 const callTool = vi.fn(() => Promise.resolve({ content: '"saved"', isError: false }));
-const run = (provider: DmProvider, tools: readonly DmTool[] = TOOLS) =>
+const run = (provider: DmProvider, tools: readonly DmTool[] = TOOLS, over: { context?: string; breaks?: number[] } = {}) =>
   provider.run({
-    model: 'claude-opus-5-6', system: SYSTEM_PROMPT, context: 'hello', tools, callTool, recordUsage: () => {}, signal: AbortSignal.timeout(50_000),
+    model: 'claude-opus-5-6', system: SYSTEM_PROMPT, context: 'hello', tools, callTool, recordUsage: () => {}, signal: AbortSignal.timeout(50_000), ...over,
   });
+
+/** A story of two turns that will be given again, and what is only for this one. */
+const STORY = { context: 'door one door two the rest', breaks: [9, 18] };
+const asked = () => (JSON.parse(bodies[0] ?? '') as { messages: { content: { text?: string; cache_control?: unknown }[] }[] }).messages[0]?.content ?? [];
+/** The lasting parts go apart, and the last of them is where the next turn can read the cache up to. */
+const expectStory = () => {
+  const blocks = asked().filter(({ text }) => /door|rest/.test(text ?? ''));
+  expect(blocks.map(({ text }) => text)).toEqual(['door one ', 'door two ', 'the rest']);
+  expect(blocks[1]?.cache_control).toMatchObject({ type: 'ephemeral' });
+  expect(blocks[0]?.cache_control).toBeUndefined();
+};
 
 describe('the Agent SDK', { timeout: 60_000 }, () => {
   it.each([
@@ -156,6 +178,28 @@ describe('the Agent SDK', { timeout: 60_000 }, () => {
     expect((JSON.parse(bodies[0] ?? '') as { tools?: unknown[] }).tools ?? []).toEqual([]);
   });
 
+  it('gives the lasting part of the context to be cached by itself', async () => {
+    answers = [says([FULL])];
+    expect(await run(agentSdk(), TOOLS, STORY)).toBe(FULL);
+    expectStory();
+  });
+
+  // Claude Code marks its own parts to last an hour on a subscription, and ours must not be shorter.
+  it('has the cache last as long on the sign-in of a subscription', async () => {
+    answers = [says([FULL])];
+    const signedIn = { CLAUDE_CODE_DISABLE_NONESSENTIAL_TRAFFIC: '1', ANTHROPIC_AUTH_TOKEN: '', CLAUDE_CODE_OAUTH_TOKEN: 'sk-ant-oat01-made-up' };
+    expect(await run(agentSdk(signedIn), TOOLS, STORY)).toBe(FULL);
+    expectStory();
+  });
+
+  // Claude Code names a new session by asking a small model, with everything the DM was given.
+  it('asks for nothing but the reply', async () => {
+    const late: Answer = (response) => void setTimeout(() => says([FULL])(response), 3_000);
+    answers = [late, late, late];
+    await run(agentSdk({}), TOOLS, { context: 'I open the door and look around the room carefully.' });
+    expect(bodies.map((body) => (JSON.parse(body) as { model: string }).model)).toEqual(['claude-opus-5-6']);
+  });
+
   it('is not told who the user is or where the project is', async () => {
     answers = [says([FULL])];
     await run(agentSdk());
@@ -168,6 +212,12 @@ describe('the Agent SDK', { timeout: 60_000 }, () => {
 });
 
 describe('the Messages API', () => {
+  it('gives the lasting part of the context to be cached by itself', async () => {
+    answers = [says([FULL])];
+    await run(messagesApi(), TOOLS, STORY);
+    expectStory();
+  });
+
   // The turn is then tried again from the start, so half a response never becomes a reply.
   it.each([
     ['cut off', cut],

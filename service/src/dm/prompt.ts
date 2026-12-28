@@ -206,26 +206,30 @@ export function buildContext({ turn, fight, companions, elsewhere, settled, twic
   summaries: Summary[];
   /** What an interrupted attempt at this turn did. */
   steps: Step[];
-}): string {
+}): { context: string; breaks: number[] } {
   const sections: string[] = [];
   const add = (title: string, lines: string[]) => {
     if (lines.length) sections.push([`## ${title}`, ...lines].join('\n'));
   };
 
+  // What the next turn is given again comes first: the cache is read only as far as nothing has changed.
+  add('The story so far, in short', summaries.filter(({ text }) => text).map(story));
+  const title = 'The chat so far, oldest first ("private" was seen by that player and you only; a null reply was never given)';
+  const past = latest(
+    history.map((each) => told(each, true).join('\n')),
+    CONTEXT_LIMITS.history,
+  );
+  // Where each turn of the chat ends in the whole.
+  const breaks: number[] = [];
+  let end = [...sections, `## ${title}`].join('\n\n').length;
+  for (const block of past) breaks.push((end += 1 + block.length));
+  add(title, past);
   add('Your notes, oldest first (secret)', latest(notes.map(line), CONTEXT_LIMITS.notes));
   add(
     'People you run (secret)',
     latest(
       npcs.map(({ name, notes: known, agenda }) => line({ name, ...(known != null && { notes: known }), ...(agenda != null && { agenda }) })),
       CONTEXT_LIMITS.npcs,
-    ),
-  );
-  add('The story before that', summaries.filter(({ text }) => text).map(story));
-  add(
-    'The chat so far, oldest first ("private" was seen by that player and you only; a null reply was never given)',
-    latest(
-      history.map((past) => told(past, true).join('\n')),
-      CONTEXT_LIMITS.history,
     ),
   );
   add('Already done in this turn, before it was interrupted. Do not do it again. More of what adds up, such as damage, healing, rewards, moves or uses of an item, is only applied if you give further_to, the number the tool then tells you', steps.map(({ name, input, result }) => `${name} ${line(input)} -> ${line(result)}`));
@@ -251,5 +255,5 @@ export function buildContext({ turn, fight, companions, elsewhere, settled, twic
       ? 'Everyone at the table reads your reply. Keep everything private out of it.'
       : `This is a private note. Only ${line(reader(turn))} reads your reply. Keep what other players told you in private out of it.`,
   ]);
-  return sections.join('\n\n');
+  return { context: sections.join('\n\n'), breaks };
 }
