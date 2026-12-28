@@ -17,6 +17,7 @@ Approved design: `docs/plan.md`. Read it before changing anything.
 - GM-only data never reaches a player client. Every database query is scoped by world and user.
 - The user is also the player: preparing or importing content must not print spoilers to them.
 - Keep `README.md` up to date in the same branch as the change: how to use the application, how to use every `package.json` script, any other script that can be run, and every environment variable with the kind of value it takes (never a real secret). Keep `.env.example` in step.
+- At the end of each development phase, write `verifications/verification-phase-<n>.md`: a checklist the user follows to check that phase's work by hand in Foundry (setup, numbered sections with what to do and what should happen, what to report if it fails), without spoilers. Commit it with the phase, and update it when later changes to the phase alter what the user should see.
 - Never commit on or work from `main`. All work goes on feature branches, one per phase (`feat/<topic>`), and reaches `main` only through pull requests that the user creates and merges.
 - Do not commit unless you are the main session. The main session may push finished feature branches (never `main`) to `origin`.
 
