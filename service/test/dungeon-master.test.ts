@@ -1,10 +1,12 @@
 import { ABILITIES, COINS, SKILLS, type ActionEvent, type Character, type ChatEvent, type Command, type CommandResult, type Creature, type Fight, LIMITS, type RollResultEvent } from '@dungeon/shared';
 import { sql } from 'drizzle-orm';
+import { writeFileSync } from 'node:fs';
+import { join } from 'node:path';
 import { afterAll, afterEach, beforeAll, beforeEach, describe, expect, it, vi } from 'vitest';
 import type { ModuleClient } from '../src/bridge/server';
 import { migrateDatabase } from '../src/db/migrate';
 import { type GameStore, gameStore } from '../src/db/store';
-import { ENDED_UNTOLD, GAVE_UP, LOST, NEXT_PLANNED, NEXT_PLANNING, NEXT_PLAN_FAILED, NOTHING_YET, PLANNED, PLANNING as NOTICE, PLAN_FAILED, createDungeonMaster } from '../src/dm/dungeon-master';
+import { ENDED_UNTOLD, GAVE_UP, LOST, MAPS_WANTED, NEXT_PLANNED, NEXT_PLANNING, NEXT_PLAN_FAILED, NOTHING_YET, PLANNED, PLANNING as NOTICE, PLAN_FAILED, createDungeonMaster } from '../src/dm/dungeon-master';
 import { type FakeStep, createFakeProvider } from '../src/dm/providers/fake';
 import type { MemoryLimits } from '../src/dm/memory';
 import { NEXT_PLAN_PROMPT, NEXT_PLAN_TOOLS, PLAN_PROMPT, PLAN_TOOLS } from '../src/dm/planner';
@@ -12,6 +14,8 @@ import { FROM_PLAN, NO_PLAN, SESSION_ZERO, SYSTEM_PROMPT } from '../src/dm/promp
 import type { DmProvider } from '../src/dm/providers/types';
 import { openEmptyTestDatabase } from './database';
 import { mapLibrary } from '../src/dm/fakes';
+import { folder, png } from '../src/maps/fixtures';
+import { createMaps } from '../src/maps/library';
 
 const DM = 'dmUser0000000001';
 const GAME = { worldId: 'my-world', userId: DM };
@@ -127,7 +131,7 @@ beforeAll(async () => {
 });
 afterAll(() => connection.close());
 beforeEach(async () => {
-  await connection.db.execute(sql`truncate turns, player_messages, tool_calls, gm_notes, token_usage, roll_requests, player_actions, events, npcs, summaries, campaigns, chapters, encounters, clues, map_files`);
+  await connection.db.execute(sql`truncate turns, player_messages, tool_calls, gm_notes, token_usage, roll_requests, player_actions, events, npcs, summaries, campaigns, chapters, encounters, clues, map_files, map_wishes`);
   table = fakeTable();
   log.mockClear();
 });
@@ -139,7 +143,7 @@ afterEach(async () => {
 /** Starts the service's DM, as after a restart when one ran before. */
 function start(
   script: FakeStep[][] | DmProvider = [],
-  { storeFor = (game: ModuleClient) => gameStore(connection.db, game), timing = {}, memory, maps }: { storeFor?: (game: ModuleClient) => GameStore; timing?: Partial<typeof TIMING>; memory?: MemoryLimits; maps?: ReturnType<typeof mapLibrary> } = {},
+  { storeFor = (game: ModuleClient) => gameStore(connection.db, game), timing = {}, memory, maps }: { storeFor?: (game: ModuleClient) => GameStore; timing?: Partial<typeof TIMING>; memory?: MemoryLimits; maps?: Parameters<typeof createDungeonMaster>[0]['maps'] } = {},
 ) {
   const provider = Array.isArray(script) ? createFakeProvider(script) : script;
   const dm = createDungeonMaster({ storeFor, provider, model: 'some-model', planModel: 'plan-model', execute: table.execute, log, timing: { ...TIMING, ...timing }, memory, maps });
@@ -360,6 +364,38 @@ describe('a world with no campaign', () => {
     expect(table.applied.find(({ name }) => name === 'activate_scene')?.args).toMatchObject({ map: { file: expect.stringMatching(/^[a-f0-9]{32}\.png$/) as string } });
   });
 
+  const PAINT = { picture: 'SECRET ford at dusk', shape: 'wide' };
+  const WISHING = [...saveStart, ...saveRest.slice(0, 2), { tool: 'save_encounter', input: { ...ENCOUNTER, paint: PAINT } }, { tool: 'finish_plan', input: {} }];
+
+  it('says that maps can be painted when the plan wishes for one, and nothing of it', async () => {
+    await begin([WISHING, OPENING]);
+    await posted(4);
+    expect(table.said()[2]).toEqual([`${PLANNED}\n\n${MAPS_WANTED}`]);
+    expect(MAPS_WANTED).toMatch(/\/prepare-session/);
+    expect(await store().wishedMaps()).toBe(1);
+    expect(JSON.stringify(table.execute.mock.calls)).not.toContain('SECRET');
+    expect(logged()).not.toContain('SECRET');
+  });
+
+  it('puts a map on the table once it has been painted', async () => {
+    const show = { tool: 'activate_scene', input: { map: 'not painted yet' } };
+    const search = { tool: 'search_maps', input: { query: 'dusk' } };
+    const painted = folder();
+    const maps = createMaps({ folder: folder(), paintedFolder: painted, foundryData: folder({ 'Data/keep': '' }) });
+    const { dm, requests } = await begin([WISHING, OPENING, [search, show, { text: 'The ford.' }]], { maps });
+    await posted(4);
+    const [wish] = await store().mapWishes();
+    if (!wish) throw new Error('no wish');
+    writeFileSync(join(painted, `${wish.name}.png`), png(1_536, 1_024));
+    await store().finishPainting(wish.name, { file: `${wish.name}.png`, columns: 30, rows: 20 });
+    show.input.map = `painted:${wish.name}`;
+    await dm.receive(chat('On to the ford'), GAME);
+    await posted(5);
+    expect(table.applied.find(({ name }) => name === 'activate_scene')?.args).toMatchObject({ map: { width: 1_530, height: 1_020, walls: [] } });
+    expect(requests.at(-1)?.context).toBeDefined();
+    expect((await store().plan())?.encounters[0]?.mapId).toBe(`painted:${wish.name}`);
+  });
+
   it('plans it right after the reply, with the planning model and tools of its own', async () => {
     const { requests } = await begin([WHOLE, OPENING]);
     await posted(4);
@@ -540,6 +576,13 @@ describe('a world with no campaign', () => {
       await started.dm.receive(chat('We go north'), GAME);
       return started;
     }
+
+    it('says that maps can be painted when the next chapter wishes for one', async () => {
+      const wishing = [MOVED, ...NEXT.slice(1, 2), { tool: 'save_encounter', input: { ...ENCOUNTER, paint: { picture: 'SECRET weir', shape: 'tall' } } }, ...NEXT.slice(2)];
+      await opened([ENDS, wishing]);
+      await posted(7);
+      expect(table.said()[6]).toEqual([`${NEXT_PLANNED}\n\n${MAPS_WANTED}`]);
+    });
 
     it('plans the next chapter when one ends, saying nothing of it', async () => {
       const { requests } = await opened([ENDS, NEXT]);

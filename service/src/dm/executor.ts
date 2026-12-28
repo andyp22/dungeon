@@ -23,7 +23,7 @@ export interface Table {
     'runStep' | 'openStep' | 'openSteps' | 'closeStep' | 'dropStep' | 'addRollRequest' | 'rollPosted' | 'rollStatus' | 'spentFor' | 'closeRoll' | 'takeActions' | 'actionsFor' | 'settledInRound' | 'exchanges' | 'plan' | 'mapFile'
   >;
   /** The map library, if there is one. */
-  maps?: Pick<Maps, 'search' | 'scene'> | undefined;
+  maps?: Pick<Maps, 'search' | 'has' | 'scene'> | undefined;
   command: RunCommand;
   /** Ends a wait for a player. What is unfinished then goes on when the turn is played again. */
   signal: AbortSignal;

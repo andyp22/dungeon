@@ -6,7 +6,7 @@
 import type { PlayerAction, RollData, RollLacks } from '@dungeon/shared';
 import { sql } from 'drizzle-orm';
 import type { Agreement } from '../dm/campaign';
-import type { ChapterDetail, Draft, Goal, Monster, Outline } from '../dm/plan';
+import type { ChapterDetail, Draft, Goal, Monster, Outline, PaintShape } from '../dm/plan';
 import type { AskedRoll } from '../dm/rolls';
 import { bigint, boolean, doublePrecision, foreignKey, index, integer, jsonb, pgTable, text, timestamp, unique, uniqueIndex, uuid } from 'drizzle-orm/pg-core';
 
@@ -261,6 +261,37 @@ export const mapFiles = pgTable('map_files', {
   hash: text('hash').notNull(),
   file: text('file').notNull(),
 }, (t) => [unique('map_files_once').on(t.worldId, t.userId, t.hash)]);
+
+/**
+ * A map that a plan wants painted, and how far the painting has come. What it shows is secret like
+ * the plan. It is kept apart from the encounters, which a chapter can replace: what was paid for stays.
+ */
+export const mapWishes = pgTable('map_wishes', {
+  seq: seq(),
+  ...game(),
+  /** Random, so that it says nothing: the picture is committed under it. */
+  name: text('name').notNull(),
+  /** The encounter that wished for it. */
+  chapter: integer('chapter').notNull(),
+  key: text('key').notNull(),
+  picture: text('picture').notNull(),
+  shape: text('shape').$type<PaintShape>().notNull(),
+  /** Set before a painter is asked, so that nothing is paid for twice. */
+  startedAt: timestamp('started_at', { withTimezone: true }),
+  /** The painter's id of the generation, written down before anything is waited for. */
+  generationId: text('generation_id'),
+  /** Released to be painted again: it stays wanted, though its chapter may have ended. */
+  kept: boolean('kept').notNull().default(false),
+  /** The painted picture, with its size in squares. Null until it is saved. */
+  file: text('file'),
+  columns: integer('columns'),
+  rows: integer('rows'),
+  createdAt: createdAt(),
+}, (t) => [
+  unique('map_wishes_once').on(t.worldId, t.userId, t.chapter, t.key),
+  unique('map_wishes_name').on(t.worldId, t.userId, t.name),
+  ofCampaign('map_wishes_campaign', t),
+]);
 
 /**
  * The story of the older turns. What everyone saw and what one player saw in private are kept

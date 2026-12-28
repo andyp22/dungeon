@@ -644,6 +644,15 @@ describe('the tools of a planned campaign', () => {
     expect(store.rows).toEqual([]);
   });
 
+  it('give no id of a map that cannot be put on the table', async () => {
+    store.saved = plan();
+    maps.has.mockResolvedValue(false);
+    const read = json(await executor().call('read_encounter', { name: 'Cellar' }));
+    expect(read).toMatchObject({ name: 'Cellar', map: 'A cellar' });
+    expect(read).not.toHaveProperty('mapId');
+    expect(maps.has).toHaveBeenCalledWith('cellar.dd2vtt');
+  });
+
   it.each(['Gate', 'Bridge'])('refuse %s, which is not an encounter of this chapter, and name those that are', async (name) => {
     store.saved = plan();
     const { content, isError } = await executor().call('read_encounter', { name });

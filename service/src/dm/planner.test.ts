@@ -459,4 +459,22 @@ describe('the maps of the library', () => {
   it.each([PLAN_PROMPT, NEXT_PLAN_PROMPT])('are told of in the instructions', (prompt) => {
     expect(prompt).toMatch(/search_maps.*mapId/s);
   });
+
+  const PAINT = { picture: 'A ford at dusk', shape: 'wide' };
+
+  it('can be wished for, to be painted', async () => {
+    expect((await executor().call('save_encounter', { ...RATS, paint: PAINT })).isError).toBe(false);
+    expect(draft.encounters).toMatchObject([{ paint: PAINT }]);
+  });
+
+  it('are not wished for when one of the library was chosen', async () => {
+    const { content, isError } = await executor().call('save_encounter', { ...RATS, mapId: 'cellar.dd2vtt', paint: PAINT });
+    expect(isError).toBe(true);
+    expect(content).toMatch(/paint/);
+    expect(draft.encounters).toEqual([]);
+  });
+
+  it.each([PLAN_PROMPT, NEXT_PLAN_PROMPT])('that are painted are told of in the instructions, for outdoor places only', (prompt) => {
+    expect(prompt).toMatch(/paint.*outdoor|outdoor.*paint/is);
+  });
 });

@@ -1,9 +1,11 @@
-/** The maps the user supplies, in one folder, and how one gets into Foundry. */
-import { MAPS_FOLDER, type MapScene } from '@dungeon/shared';
+/** The maps the user supplies, in one folder, those painted for a game, and how one gets into Foundry. */
+import { MAPS_FOLDER, type MapScene, mapFileSchema } from '@dungeon/shared';
 import { createHash, randomUUID } from 'node:crypto';
 import { mkdir, readdir, rename, rm, stat, writeFile } from 'node:fs/promises';
 import { extname, join } from 'node:path';
-import { type Described, MapProblem, type MapData, readExport, readPicture } from './files';
+import type { MapWish } from '../db/store';
+import { paintedId } from '../db/store';
+import { type Described, MapProblem, type MapData, readExport, readPainted, readPicture } from './files';
 
 export { MapProblem } from './files';
 
@@ -31,12 +33,20 @@ export interface MapCheck {
 /** Gives the name under which the copy of a picture is kept, the same for the same hash. */
 export type NameFor = (hash: string, kind: string) => Promise<string>;
 
+/** The maps wished for in one game. Their descriptions are in the database, and only that game's. */
+export type PaintedSource = () => Promise<Pick<MapWish, 'name' | 'picture' | 'painted'>[]>;
+
 export interface Maps {
   search(query: string, page: number): Promise<{ maps: MapHit[]; total: number; pages: number }>;
   has(id: string): Promise<boolean>;
   /** Copies the picture into Foundry's data folder and gives what its scene is made of. Throws `MapProblem`. */
   scene(id: string, nameFor: NameFor): Promise<MapScene>;
   check(): Promise<MapCheck>;
+}
+
+export interface MapLibrary extends Maps {
+  /** The library as one game has it: with the maps painted for it. */
+  withPainted(painted: PaintedSource): Maps;
 }
 
 interface Found {
@@ -66,12 +76,14 @@ async function filesIn(root: string, under = '', depth = 0): Promise<string[]> {
   return found;
 }
 
-export function createMaps({ folder, foundryData, log = () => {} }: {
+export function createMaps({ folder, paintedFolder, foundryData, log = () => {} }: {
   folder: string;
+  /** Where the painted maps are. */
+  paintedFolder?: string | undefined;
   /** The Foundry user data folder, the one that holds `Data` and `Config`. */
   foundryData?: string | undefined;
   log?: (message: string) => void;
-}): Maps {
+}): MapLibrary {
   /** What a map was when last read, so that large files are read again only when they change. */
   const known = new Map<string, { stamp: string; result: MapHit | string }>();
 
@@ -150,9 +162,6 @@ export function createMaps({ folder, foundryData, log = () => {} }: {
     return { hits, problems: problems.sort((a, b) => a.file.localeCompare(b.file)) };
   }
 
-  /** A map is only ever opened by an id that is in the listing: what the model gives is never made into a path. */
-  const find = async (id: string) => (await listed()).maps.find((found) => found.id === id);
-
   /** Writes the picture under its name in Foundry's data folder, and nowhere else. */
   async function publish(file: string, image: Buffer): Promise<void> {
     if (!foundryData) throw new MapProblem('FOUNDRY_DATA_PATH is not set in .env, so no map can be shown');
@@ -174,50 +183,81 @@ export function createMaps({ folder, foundryData, log = () => {} }: {
     }
   }
 
-  return {
-    async search(query, page) {
-      const wanted = query.toLowerCase().split(/\s+/).filter(Boolean);
-      const score = ({ map, description = '', tags = [] }: MapHit) => {
-        const text = [map, description, ...tags].join('\n').toLowerCase();
-        return wanted.filter((word) => text.includes(word)).length;
-      };
-      const all = (await survey(await listed())).hits;
-      const found = wanted.length ? all.map((hit) => ({ hit, score: score(hit) })).filter((each) => each.score).sort((a, b) => b.score - a.score).map(({ hit }) => hit) : all;
-      return { maps: found.slice((page - 1) * PAGE, page * PAGE), total: found.length, pages: Math.max(1, Math.ceil(found.length / PAGE)) };
-    },
+  /** The painted maps of a game that have their file here. */
+  async function paintedMaps(source: PaintedSource | undefined): Promise<{ hit: MapHit; path: string; columns: number; rows: number }[]> {
+    if (!source || !paintedFolder) return [];
+    const found = [];
+    for (const { name, picture, painted } of await source()) {
+      // Only a name that the painting gave is made into a path.
+      if (!painted || !mapFileSchema.safeParse(painted.file).success) continue;
+      const path = join(paintedFolder, painted.file);
+      if (!(await stat(path).catch(() => null))?.isFile()) continue;
+      const { columns, rows } = painted;
+      found.push({ path, columns, rows, hit: { map: paintedId(name), description: picture, tags: ['painted'], squares: `${columns} x ${rows}`, walls: false } });
+    }
+    return found;
+  }
 
-    async has(id) {
-      const found = await find(id);
-      return !!found && typeof (await about(found)) !== 'string';
-    },
-
-    async scene(id, nameFor) {
-      const found = await find(id);
-      if (!found) throw new MapProblem('There is no map with that id. Find one with search_maps');
-      let map: MapData;
-      try {
-        map = await read(found);
-      } catch (error) {
-        log('A map could not be shown: its file cannot be used. npm run maps:check says why');
-        throw new MapProblem(`That map cannot be used: ${why(error)}`);
+  /** The library, with the painted maps of one game if it is given them. */
+  function view(source?: PaintedSource): Maps {
+    /** A map is only ever opened by an id that is in a listing: what the model gives is never made into a path. */
+    async function find(id: string): Promise<{ open: () => Promise<MapData>; usable: () => Promise<boolean> } | undefined> {
+      const painted = (await paintedMaps(source)).find(({ hit }) => hit.map === id);
+      if (painted) {
+        const open = () => readPainted(painted.path, painted.columns, painted.rows);
+        return { open, usable: () => open().then(() => true, () => false) };
       }
-      const { image, picture, scene } = map;
-      // The same map has the same name, and so its scene is made once. One that is changed gets another.
-      const file = await nameFor(createHash('sha256').update(JSON.stringify(scene)).update(image).digest('hex'), picture.kind);
-      try {
-        await publish(file, image);
-      } catch (error) {
-        if (error instanceof MapProblem) log(`A map could not be shown. ${error.message}`);
-        throw error;
-      }
-      return { file, ...scene };
-    },
+      const own = (await listed()).maps.find((found) => found.id === id);
+      return own && { open: () => read(own), usable: async () => typeof (await about(own)) !== 'string' };
+    }
 
-    async check() {
-      const { hits, problems } = await survey(await list());
-      return { usable: hits.length, problems };
-    },
-  };
+    return {
+      async search(query, page) {
+        const wanted = query.toLowerCase().split(/\s+/).filter(Boolean);
+        const score = ({ map, description = '', tags = [] }: MapHit) => {
+          const text = [map, description, ...tags].join('\n').toLowerCase();
+          return wanted.filter((word) => text.includes(word)).length;
+        };
+        const all = [...(await survey(await listed())).hits, ...(await paintedMaps(source)).map(({ hit }) => hit)];
+        const found = wanted.length ? all.map((hit) => ({ hit, score: score(hit) })).filter((each) => each.score).sort((a, b) => b.score - a.score).map(({ hit }) => hit) : all;
+        return { maps: found.slice((page - 1) * PAGE, page * PAGE), total: found.length, pages: Math.max(1, Math.ceil(found.length / PAGE)) };
+      },
+
+      async has(id) {
+        const map = await find(id);
+        return !!map && (await map.usable());
+      },
+
+      async scene(id, nameFor) {
+        const found = await find(id);
+        if (!found) throw new MapProblem('There is no map with that id. Find one with search_maps');
+        let map: MapData;
+        try {
+          map = await found.open();
+        } catch (error) {
+          log('A map could not be shown: its file cannot be used. npm run maps:check says why');
+          throw new MapProblem(`That map cannot be used: ${why(error)}`);
+        }
+        const { image, picture, scene } = map;
+        // The same map has the same name, and so its scene is made once. One that is changed gets another.
+        const file = await nameFor(createHash('sha256').update(JSON.stringify(scene)).update(image).digest('hex'), picture.kind);
+        try {
+          await publish(file, image);
+        } catch (error) {
+          if (error instanceof MapProblem) log(`A map could not be shown. ${error.message}`);
+          throw error;
+        }
+        return { file, ...scene };
+      },
+
+      async check() {
+        const { hits, problems } = await survey(await list());
+        return { usable: hits.length, problems };
+      },
+    };
+  }
+
+  return { ...view(), withPainted: view };
 }
 
 /** For a DM that was given no library. */

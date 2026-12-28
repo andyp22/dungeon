@@ -55,6 +55,19 @@ export const personSchema = z.strictObject({
   agenda: z.string().trim().min(1).max(2_000).describe('What they want and plan'),
 });
 
+/** The shapes a map can be painted in, and the squares of each. The long side sets the size of a square. */
+export const PAINT_SHAPES = {
+  wide: { aspect: '3:2', columns: 30, rows: 20 },
+  tall: { aspect: '2:3', columns: 20, rows: 30 },
+  square: { aspect: '1:1', columns: 24, rows: 24 },
+} as const;
+export type PaintShape = keyof typeof PAINT_SHAPES;
+
+export const paintSchema = z.strictObject({
+  picture: z.string().trim().min(1).max(1_500).describe('What the painter is to show, seen from straight above: the land, what stands on it and the light. No creatures or people, no writing, no grid, and no names'),
+  shape: z.enum(['wide', 'tall', 'square']).describe('wide is 30 by 20 squares of 5 feet, tall 20 by 30 and square 24 by 24'),
+});
+
 export const encounterSchema = z.strictObject({
   name: short.describe('A short name of your own for the encounter. Saving the same name again replaces it'),
   monsters: z
@@ -66,6 +79,7 @@ export const encounterSchema = z.strictObject({
   giveUp: text.describe('When they flee, surrender or give up'),
   map: text.describe('What a map for it has to show'),
   mapId: z.string().min(1).max(200).optional().describe('The id of a map of the library that shows it, as search_maps gave it. Leave it out if none fits'),
+  paint: paintSchema.optional().describe('A map to be painted, if none of the library fits and the ground is outdoors or a set piece that needs no walls'),
 });
 
 export type Goal = z.infer<typeof goalSchema>;

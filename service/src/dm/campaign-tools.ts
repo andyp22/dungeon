@@ -20,7 +20,9 @@ export const PLAN_PLAY_TOOLS: readonly ToolDefinition[] = [
       const found = here.find((encounter) => nameKey(encounter.name) === nameKey(wanted));
       if (!found) throw new Refused(`This chapter has no encounter of that name. It has: ${here.map((encounter) => encounter.name).join(', ') || 'none'}`);
       const { ground, want, giveUp, map, mapId, rating, monsters } = found;
-      return { name: found.name, monsters: monsters.map(({ entry, name: what, count, cr }) => ({ entry, name: what, count, cr })), ground, want, giveUp, map, ...(mapId != null && { mapId }), rating };
+      // One that cannot be shown, as when its file is gone, is not offered.
+      const usable = mapId != null && (await records.maps.has(mapId));
+      return { name: found.name, monsters: monsters.map(({ entry, name: what, count, cr }) => ({ entry, name: what, count, cr })), ground, want, giveUp, map, ...(usable && { mapId }), rating };
     },
   }),
   save({

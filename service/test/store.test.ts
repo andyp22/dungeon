@@ -4,7 +4,7 @@ import { migrateDatabase } from '../src/db/migrate';
 import type { ChapterPlan, Plan } from '../src/dm/plan';
 import type { Fight } from '@dungeon/shared';
 import { fightKey } from '../src/dm/fight';
-import { type DoneAction, type GameChanges, MESSAGES_PER_TURN, type NewMessage, gameStore } from '../src/db/store';
+import { type DoneAction, type GameChanges, MESSAGES_PER_TURN, type NewMessage, gameStore, gamesWithWishes } from '../src/db/store';
 import { openEmptyTestDatabase } from './database';
 
 const GAME = { worldId: 'my-world', userId: 'dmUser0000000001' };
@@ -37,7 +37,7 @@ beforeAll(async () => {
 });
 afterAll(() => connection.close());
 beforeEach(async () => {
-  await connection.db.execute(sql`truncate turns, player_messages, tool_calls, gm_notes, token_usage, roll_requests, events, npcs, summaries, player_actions, campaigns, chapters, encounters, clues, map_files`);
+  await connection.db.execute(sql`truncate turns, player_messages, tool_calls, gm_notes, token_usage, roll_requests, events, npcs, summaries, player_actions, campaigns, chapters, encounters, clues, map_files, map_wishes`);
   store = gameStore(connection.db, GAME);
 });
 
@@ -927,6 +927,129 @@ describe('the plan of a campaign', () => {
     expect(await run('b', ({ findClue }) => findClue('Boot'))).toEqual({ found: false, clues: [] });
     expect((await store.plan())?.chapters[0]?.ending).toBeNull();
     expect((await store.plan())?.clues[0]?.found).toBe(false);
+  });
+
+  describe('the maps it wishes for', () => {
+    const wished = (name: string, shape: 'wide' | 'tall' = 'wide') => ({ ...plan.encounters[0]!, name, mapId: undefined, paint: { picture: `SECRET ${name}`, shape } });
+    const painted = { file: 'x.png', columns: 30, rows: 20 };
+    async function withWishes(encounters = [wished('Ford'), wished('Tor', 'tall'), { ...plan.encounters[0]!, name: 'Cellar' }]) {
+      const turn = await wanted();
+      await store.finishPlan(turn.id, { ...plan, encounters });
+      return turn;
+    }
+    const names = async () => (await store.mapWishes()).map(({ name }) => name);
+
+    it('are kept when the plan is finished, under names that say nothing', async () => {
+      await withWishes();
+      const wishes = await store.mapWishes();
+      expect(wishes).toEqual([
+        { name: expect.stringMatching(/^[a-f0-9]{32}$/), picture: 'SECRET Ford', shape: 'wide', started: false, generationId: null, painted: null },
+        { name: expect.stringMatching(/^[a-f0-9]{32}$/), picture: 'SECRET Tor', shape: 'tall', started: false, generationId: null, painted: null },
+      ]);
+      expect(await store.wishedMaps()).toBe(2);
+      expect((await store.plan())?.encounters.map(({ mapId }) => mapId)).toEqual([undefined, undefined, 'cellar.dd2vtt']);
+    });
+
+    it('are started once, and remember what was generated', async () => {
+      await withWishes();
+      const [ford = '', tor = ''] = await names();
+      expect(await store.recordGeneration(ford, 'gen-1')).toBe(false);
+      expect(await store.startPainting(ford)).toBe('go');
+      expect(await store.startPainting(ford)).toBe('started');
+      expect(await store.recordGeneration(ford, 'gen-1')).toBe(true);
+      expect(await store.recordGeneration(ford, 'gen-1')).toBe(true);
+      expect(await store.recordGeneration(ford, 'gen-2')).toBe(false);
+      expect(await store.startPainting(ford)).toBe('recorded');
+      expect((await store.mapWishes())[0]).toMatchObject({ started: true, generationId: 'gen-1' });
+      expect(await store.startPainting('0'.repeat(32))).toBe('unknown');
+      expect(await store.startPainting(tor)).toBe('go');
+      expect(await store.releasePainting(tor)).toBe(true);
+      expect(await store.startPainting(tor)).toBe('go');
+    });
+
+    it('give up a recorded generation, which was paid for, only when told to', async () => {
+      await withWishes();
+      const [ford = ''] = await names();
+      await store.startPainting(ford);
+      await store.recordGeneration(ford, 'gen-1');
+      expect(await store.releasePainting(ford)).toBe(false);
+      expect((await store.mapWishes())[0]).toMatchObject({ generationId: 'gen-1' });
+      expect(await store.releasePainting(ford, { dropGeneration: true })).toBe(true);
+      expect((await store.mapWishes())[0]).toMatchObject({ started: false, generationId: null });
+    });
+
+    it('whose picture is gone can be saved again, or forgotten to be painted anew', async () => {
+      await withWishes();
+      const [ford = ''] = await names();
+      await store.startPainting(ford);
+      await store.recordGeneration(ford, 'gen-1');
+      await store.finishPainting(ford, painted);
+      expect(await store.finishPainting(ford, { ...painted, file: 'y.png' }, { replace: true })).toBe(true);
+      expect(await store.releasePainting(ford, { gone: true })).toBe(false);
+      expect(await store.releasePainting(ford, { gone: true, dropGeneration: true })).toBe(true);
+      expect((await store.mapWishes())[0]).toMatchObject({ started: false, generationId: null, painted: null });
+      expect(await store.startPainting(ford)).toBe('go');
+    });
+
+    it('that were begun and released stay, though their chapter has ended', async () => {
+      const { id } = await withWishes();
+      const [, tor = ''] = await names();
+      await store.startPainting(tor);
+      await complete(id, 1);
+      await end(id);
+      expect(await store.releasePainting(tor)).toBe(true);
+      expect(await names()).toEqual([tor]);
+      expect(await store.wishedMaps()).toBe(0);
+      expect(await store.startPainting(tor)).toBe('go');
+      expect(await store.releasePainting(tor)).toBe(true);
+      const planning = await open();
+      await store.finishChapter(planning.id, { ...chapterPlan, encounters: [] });
+      expect(await names()).toEqual([tor]);
+    });
+
+    it('once painted, is the map of the encounter that wished for it', async () => {
+      await withWishes();
+      const [ford = ''] = await names();
+      expect(await store.finishPainting(ford, painted)).toBe(true);
+      expect(await store.finishPainting(ford, { ...painted, file: 'y.png' })).toBe(false);
+      expect(await store.startPainting(ford)).toBe('painted');
+      expect(await store.releasePainting(ford)).toBe(false);
+      expect((await store.mapWishes())[0]).toMatchObject({ painted });
+      expect((await store.plan())?.encounters.map(({ mapId }) => mapId)).toEqual([`painted:${ford}`, undefined, 'cellar.dd2vtt']);
+      expect(await store.wishedMaps()).toBe(1);
+    });
+
+    it('that were not begun are dropped with their chapter, and those paid for are not', async () => {
+      const { id } = await withWishes();
+      const [, tor = ''] = await names();
+      await store.startPainting(tor);
+      await complete(id, 1);
+      await end(id);
+      // Nothing of a chapter that has ended is worth painting, but what was begun may have been paid for.
+      expect(await names()).toEqual([tor]);
+      expect(await store.wishedMaps()).toBe(0);
+      const planning = await open();
+      await store.finishChapter(planning.id, { ...chapterPlan, encounters: [wished('Weir')] });
+      expect((await store.mapWishes()).map(({ picture }) => picture)).toEqual(['SECRET Tor', 'SECRET Weir']);
+      expect(await store.wishedMaps()).toBe(1);
+    });
+
+    it.each(OTHERS)('are not those of %s', async (_case, other) => {
+      await withWishes();
+      const theirs = gameStore(connection.db, other);
+      const [ford = ''] = await names();
+      expect(await theirs.mapWishes()).toEqual([]);
+      expect(await theirs.wishedMaps()).toBe(0);
+      expect(await theirs.startPainting(ford)).toBe('unknown');
+      expect(await theirs.finishPainting(ford, painted)).toBe(false);
+      expect(await theirs.releasePainting(ford)).toBe(false);
+      expect((await store.mapWishes())[0]).toMatchObject({ started: false, painted: null });
+    });
+
+    it('can be found by game, with nothing but counts', async () => {
+      await withWishes();
+      expect(await gamesWithWishes(connection.db)).toEqual([GAME]);
+    });
   });
 });
 

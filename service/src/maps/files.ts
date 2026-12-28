@@ -179,17 +179,33 @@ export async function readExport(path: string, sidecar: string | undefined): Pro
   return { ...words, ...sceneOf(file), picture, image: cleaned(image) };
 }
 
-/** A plain picture, which has no walls, with the sidecar that says how large it is. */
-export async function readPicture(path: string, sidecar: string): Promise<MapData> {
+/** A plain picture, which has no walls, and its size in pixels. */
+async function pictureAt(path: string): Promise<{ image: Buffer; picture: Picture }> {
   const image = await bytesOf(path, FILE_LIMITS.picture, 'It');
   const picture = pictureOf(image);
   if (!picture) throw new MapProblem('It is not a PNG, JPEG or WebP picture');
+  return { image, picture };
+}
+
+/** The scene of a picture that is so many squares large. */
+function flat({ image, picture }: { image: Buffer; picture: Picture }, columns: number, rows: number): Omit<MapData, keyof Described> {
+  const gridSize = gridFor(picture.width / columns);
+  const scene = { width: Math.round(columns * gridSize), height: Math.round(rows * gridSize), gridSize, walls: [], lights: [], lit: true };
+  return { columns, rows, picture, image: cleaned(image), scene };
+}
+
+/** A picture with the sidecar that says how large it is. */
+export async function readPicture(path: string, sidecar: string): Promise<MapData> {
+  const { image, picture } = await pictureAt(path);
   const about = read(pictureSidecar, await jsonOf(sidecar, FILE_LIMITS.sidecar, 'Its sidecar'), 'Its sidecar');
   const { columns, rows } = about;
   if (Math.abs((picture.width / picture.height) * (rows / columns) - 1) > SHAPE_TOLERANCE) {
     throw new MapProblem('The size in squares in its sidecar does not have the shape of the picture');
   }
-  const gridSize = gridFor(picture.width / columns);
-  const scene = { width: Math.round(columns * gridSize), height: Math.round(rows * gridSize), gridSize, walls: [], lights: [], lit: true };
-  return { ...described(about), columns, rows, picture, image: cleaned(image), scene };
+  return { ...described(about), ...flat({ image, picture }, columns, rows) };
+}
+
+/** A painted map, whose size was settled when it was saved. */
+export async function readPainted(path: string, columns: number, rows: number): Promise<MapData> {
+  return flat(await pictureAt(path), columns, rows);
 }

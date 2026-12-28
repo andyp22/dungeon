@@ -1,6 +1,6 @@
 # Claude Dungeon Master for FoundryVTT
 
-Claude runs a D&D 5e (2014 rules) game inside FoundryVTT. You talk to the DM in Foundry chat, in public and in private. It asks you for rolls, reads the characters' sheets and changes them, looks things up in your compendiums and remembers the story. It plays companions who travel with you, shows your scenes, puts monsters on them and runs fights. It cannot make maps yet: that is a later phase.
+Claude runs a D&D 5e (2014 rules) game inside FoundryVTT. You talk to the DM in Foundry chat, in public and in private. It asks you for rolls, reads the characters' sheets and changes them, looks things up in your compendiums and remembers the story. It plays companions who travel with you, shows your scenes, puts monsters on them and runs fights. It puts your maps on the table, and ones painted for your campaign. It cannot draw dungeons yet: that is a later phase.
 
 - [You need](#you-need)
 - [Set up](#set-up)
@@ -105,6 +105,20 @@ Check the folder with:
     npm run maps:check
 
 It says how many maps can be used and what is wrong with the others, by file name only, so it gives nothing away. Descriptions and tags can hold the story: whoever writes them for you should not show them to you.
+
+### 8. Painted maps (optional)
+
+When a plan wants a map that you do not have, outdoors or a set piece, the DM tells you in chat that maps can be painted. To paint them, open Claude Code in this repository, enable the `openart` server with `/mcp` (see [Art and audio accounts](#art-and-audio-accounts)) and type:
+
+    /prepare-session
+
+It shows how many maps are wanted and what they cost in OpenArt credits, and spends nothing without your yes. The first time, it paints one test picture of a made-up meadow for you to approve as the style. The maps are then painted by subagents, and only counts are shown. Skipping all this is fine: the DM uses another map or plays without one.
+
+Before the painting starts, the command asks you to add allow rules with `/permissions`, so that no approval window shows you what a map is. They let OpenArt's generation run without asking each time; remove them afterwards if you like.
+
+To avoid spoilers, do not expand the subagent or its tool calls in Claude Code, and do not look at the pictures: not `art/maps/`, not the folder in your OpenArt library where they are saved, and, once they are committed or waiting to be, **not in VS Code's source control view or the changed files of a pull request on GitHub**, which both draw them. GitHub collapses them; do not expand them.
+
+Painted maps have no walls, and Foundry lays its grid over them. They are saved in `art/maps/` under random names, and belong in the repository: commit them. What they show is kept in the database, for the game that wished for them, so only that game finds them. The DM finds a new one without a restart. If you stop `/prepare-session` in the middle, run it again: it does not pay twice for a map, and asks you about one that may have been paid for without a record. If the picture of a painted map is deleted, the DM no longer offers it, and `/prepare-session` fetches it again, or paints it anew with your yes.
 
 ## Play
 
@@ -224,6 +238,7 @@ Restart Foundry, then `npm start`, which also brings the database up to date. Do
 
 - **Postgres** (127.0.0.1:5434, a Docker volume): the conversation, rolls and changes to characters, what you did in Foundry during fights, the DM's secret notes, what it knows of its characters and companions, summaries of older turns, the campaign and its plan, and the tokens used, kept apart per world and DM user. The notes never reach Foundry. A reply is stored before it is posted, so a restart neither loses it nor posts it twice.
 - **`data/maps`**: your maps. The service only reads it.
+- **`art/`**: the painted maps (`art/maps/`), the approved style (`art/map-style.json`) and its test picture. They are committed. **`data/paint`** holds the list that the painting subagent reads, which is story: do not open it.
 - **`Data/assets/claude-dungeon-master/maps`** in the Foundry user data folder: copies of the pictures of the maps that were shown. Their scenes in Foundry need them.
 - **`data/keeper`**: the hidden browser's profile. It records which commands were applied and which messages were passed on, so do not delete it during a campaign. The record belongs to the address in `FOUNDRY_URL`: changing that starts a new one.
 - **`data/claude-config`**: the DM's own Claude Code settings folder, if you set `CLAUDE_CONFIG_DIR` to it.
@@ -231,7 +246,7 @@ Restart Foundry, then `npm start`, which also brings the database up to date. Do
 
 ## Environment variables
 
-Set these in `.env`. A variable already set in your terminal wins over the file. An empty value counts as not set. `npm start`, `module:install`, `db:migrate`, `test:integration` and `test:e2e` read `.env`. `maps:check` needs none.
+Set these in `.env`. A variable already set in your terminal wins over the file. An empty value counts as not set. `npm start`, `module:install`, `db:migrate`, `maps:paint`, `test:integration` and `test:e2e` read `.env`. `maps:check` needs none.
 
 Never commit or share the values marked secret.
 
@@ -252,6 +267,14 @@ Never commit or share the values marked secret.
 | `ANTHROPIC_API_KEY` | With `anthropic-api` | **Secret.** An API key from the Anthropic console. `agent-sdk` never passes it on | none |
 | `CLAUDE_CODE_OAUTH_TOKEN` | No | **Secret.** The token from `claude setup-token`, for `agent-sdk` | your normal sign-in |
 | `CLAUDE_CONFIG_DIR` | No | Full path of the settings folder for `agent-sdk`, such as `<repository>/data/claude-config` | `~/.claude` |
+
+### Painting maps
+
+`npm run maps:paint` needs `DATABASE_URL` and reads one more:
+
+| Variable | Required | Value | Default |
+|---|---|---|---|
+| `OPENART_HOSTS` | No | Host names, separated by commas, that painted maps may be downloaded from besides `openart.ai` and its subdomains, such as `files.example.net`. Needed only if saving a map names a host | none |
 
 ### Installing and testing
 
@@ -274,6 +297,7 @@ The phase 0 spikes read three of their own: `FOUNDRY_APP_DIR`, `FOUNDRY_DATA_DIR
 | `npm start` | Runs the service until Ctrl+C | `.env`, `db:up`, `browser:install`, Foundry with a launched world |
 | `npm run module:install` | Builds the module and copies it into `Data/modules/claude-dungeon-master`. Nothing else in Foundry's folder is written. Give the folder with `-- <user data folder>`, or set `FOUNDRY_DATA_PATH` | Restart Foundry afterwards |
 | `npm run maps:check` | Says how many maps in `data/maps` can be used and what is wrong with the others, by file name only | |
+| `npm run maps:paint -- <command>` | Keeps the books of the painted maps, for `/prepare-session`. Run by hand, use only `status` (how many maps each game wants) and `style` (the approved style). The others are the skill's: `style-save`, and `start`, `submitted`, `save` and `release` for one map, and `done`, which removes the list. `release` gives up a recorded, paid generation only with `--drop-generation`. `subagent-list <game>` writes what the maps show into `data/paint/`, which is a spoiler. Without a command it lists them all | `db:up`, `DATABASE_URL` |
 | `npm run browser:install` | Downloads the hidden browser (Chromium) into `node_modules` | After every `npm ci` |
 
 ### Database
@@ -313,8 +337,10 @@ You do not normally run these yourself.
 ## Layout
 
 - `shared/`: the messages between service and module, as Zod schemas. To add a command, add an entry to `shared/src/commands.ts`.
-- `service/`: the Node service: the keeper that holds the DM's browser (`keeper/`), the DM's turns, prompt, tools and model providers (`dm/`), the map library (`maps/`), and the database (`db/`).
+- `service/`: the Node service: the keeper that holds the DM's browser (`keeper/`), the DM's turns, prompt, tools and model providers (`dm/`), the map library (`maps/`), painted maps (`paint/`), and the database (`db/`).
 - `module/`: the Foundry module.
+- `art/`: generated art that is committed, so far painted maps.
+- `.claude/skills/`: the `/prepare-session` command.
 - `e2e/`: tests that drive the real Foundry.
 - `scripts/`: helpers for the npm scripts.
 - `spikes/`: throwaway phase 0 code, outside the workspaces and the checks.

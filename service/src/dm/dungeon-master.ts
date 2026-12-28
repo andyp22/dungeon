@@ -8,7 +8,7 @@ import { type Table, createToolExecutor, settleSteps } from './executor';
 import { fightKey } from './fight';
 import { type RunCommand, createCommander } from './foundry';
 import { rolledTwice } from './hits';
-import type { Maps } from '../maps/library';
+import type { MapLibrary, Maps } from '../maps/library';
 import { MEMORY, type MemoryLimits, sumUp } from './memory';
 import { ENDED_ALREADY, PLAN_PLAY_TOOLS } from './campaign-tools';
 import { NEXT_PLAN_PROMPT, NEXT_PLAN_TOOLS, PLAN_PROMPT, PLAN_TOOLS, buildPlanContext, createPlanExecutor, partyOf } from './planner';
@@ -31,6 +31,9 @@ export const PLAN_FAILED = 'I could not plan our campaign. We can play without a
 export const NEXT_PLANNING = 'I need a few minutes to plan what comes next. What you write meanwhile, I will answer afterwards.';
 export const NEXT_PLANNED = 'I am ready for what comes next. Tell me when you want to go on.';
 export const NEXT_PLAN_FAILED = 'I could not plan what comes next. We can go on all the same, or you can ask me to try again.';
+
+/** Added to the message that a plan is ready when it wishes for maps. It says nothing of them. */
+export const MAPS_WANTED = 'If you like, maps for it can be painted first: run /prepare-session in Claude Code. If you skip it, we play all the same.';
 
 /** What the players are told of a planning turn: of a new campaign, and of one under way. */
 const OF_A_NEW_CAMPAIGN = { task: 'the campaign', planning: PLANNING, planned: PLANNED, failed: PLAN_FAILED };
@@ -80,7 +83,7 @@ export interface DungeonMasterOptions {
   planModel?: string;
   execute: Bridge['execute'];
   /** The map library. Without one there are no maps to show. */
-  maps?: Pick<Maps, 'search' | 'has' | 'scene'> | undefined;
+  maps?: (Pick<Maps, 'search' | 'has' | 'scene'> & Partial<Pick<MapLibrary, 'withPainted'>>) | undefined;
   /** Gets no chat, notes or narration: the user is a player too. */
   log: (message: string) => void;
   timing?: typeof TIMING;
@@ -106,6 +109,9 @@ export function createDungeonMaster({ storeFor, provider, model, planModel = mod
   const parties = new Map<string, string[]>();
   const timers = new Map<string, NodeJS.Timeout>();
   let receiving: Promise<unknown> = Promise.resolve();
+
+  /** The library as the game of `store` has it: with the maps painted for it. */
+  const mapsOf = (store: GameStore) => maps?.withPainted?.(() => store.mapWishes()) ?? maps;
 
   /** Does something in the database, however long that is away. What it must not lose is not lost. */
   async function insist<Result>(work: () => Promise<Result>): Promise<Result> {
@@ -202,7 +208,7 @@ export function createDungeonMaster({ storeFor, provider, model, planModel = mod
         const found = rolledTwice(turns, tool);
         return found.actions.length ? found.steps : [];
       });
-      const executor = createToolExecutor({ turn, store, maps, command, signal, timing, earlier: steps, hold, onFatal: fail });
+      const executor = createToolExecutor({ turn, store, maps: mapsOf(store), command, signal, timing, earlier: steps, hold, onFatal: fail });
       const built = buildContext({ agreement: campaign?.agreement, plan: saved, planning: campaign?.planRequested, turn, fight, companions, elsewhere, settled, twice, history, notes, npcs, summaries, steps });
       // A tool is paid for only while it can be used: session zero's, the one that asks again for a plan, and those of a plan.
       const without = (...left: { name: string }[]) => TOOLS.filter(({ name }) => !left.some((tool) => tool.name === name));
@@ -242,7 +248,7 @@ export function createDungeonMaster({ storeFor, provider, model, planModel = mod
       if (!answer.ok) throw new Plain('the party could not be read in Foundry');
       const { characters } = answer.data;
       const party = partyOf(characters);
-      const executor = createPlanExecutor({ turnId: turn.id, store, maps, command, party, plan: current, signal, hold, onFatal: fail });
+      const executor = createPlanExecutor({ turnId: turn.id, store, maps: mapsOf(store), command, party, plan: current, signal, hold, onFatal: fail });
       const context = buildPlanContext({ agreement: campaign.agreement, plan: current, characters, party, companions, history, notes, npcs, summaries, draft });
       const asked = current ? { system: NEXT_PLAN_PROMPT, tools: NEXT_PLAN_TOOLS } : { system: PLAN_PROMPT, tools: PLAN_TOOLS };
       return { ...asked, context, planning: true, callTool: executor.call, idle: executor.idle };
@@ -282,12 +288,13 @@ export function createDungeonMaster({ storeFor, provider, model, planModel = mod
       }
     }
     log(`Planned ${words.task}`);
-    return insist(() => store.saveNarration(turn.id, words.planned));
+    const wished = await insist(() => store.wishedMaps());
+    return insist(() => store.saveNarration(turn.id, wished ? `${words.planned}\n\n${MAPS_WANTED}` : words.planned));
   }
 
   /** The reply to post, stored. */
   async function compose(store: GameStore, turn: Turn, command: RunCommand, fightNow: () => Promise<Fight | null>, companions: () => string[] | undefined): Promise<string> {
-    const table: Table = { turn, store, maps, command, signal: stop, timing };
+    const table: Table = { turn, store, maps: mapsOf(store), command, signal: stop, timing };
     /** Finishes what an attempt left in the middle, so that the next one can be told of it. */
     const settle = () => insist(() => settleSteps(table));
     const pause = backoff(timing, stop);

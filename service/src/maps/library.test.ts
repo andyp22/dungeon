@@ -285,3 +285,51 @@ describe('the scene of a map', () => {
     expect(log.mock.calls.join()).not.toContain('TRAITOR');
   });
 });
+
+describe('painted maps', () => {
+  const FORD = { name: 'a'.repeat(32), picture: 'A ford at dusk, seen from above', painted: { file: `${'a'.repeat(32)}.png`, columns: 30, rows: 20 } };
+  const UNPAINTED = { name: 'b'.repeat(32), picture: 'A tor under snow', painted: null };
+  const ID = `painted:${'a'.repeat(32)}`;
+  const library = (options: { files?: Record<string, Buffer>; data?: string; own?: Record<string, object | Buffer> } = {}) => createMaps({
+    folder: folder(options.own),
+    paintedFolder: folder(options.files ?? { [FORD.painted.file]: png(1_536, 1_024, [pngChunk('tEXt', 'prompt\0A ford at dusk')]) }),
+    foundryData: options.data,
+  }).withPainted(() => Promise.resolve([FORD, UNPAINTED]));
+
+  it('are found among the others, by what they show, and have no walls', async () => {
+    const maps = library({ own: { 'cellar.dd2vtt': uvtt() } });
+    expect(await maps.search('', 1)).toMatchObject({ total: 2, maps: [{ map: 'cellar.dd2vtt' }, { map: ID, description: FORD.picture, squares: '30 x 20', walls: false }] });
+    expect((await maps.search('dusk', 1)).maps.map(({ map }) => map)).toEqual([ID]);
+    expect(await maps.has(ID)).toBe(true);
+  });
+
+  it('are shown like the others, without what the painter wrote into them', async () => {
+    const data = foundry();
+    const scene = await library({ data }).scene(ID, names());
+    expect(mapSceneSchema.parse(scene)).toMatchObject({ width: 1_530, height: 1_020, gridSize: 51, walls: [], lights: [], lit: true });
+    const [copy = ''] = copies(data);
+    expect(readFileSync(join(data, 'Data', 'assets', 'claude-dungeon-master', 'maps', copy)).toString('latin1')).not.toContain('dusk');
+  });
+
+  it('are not there before they are painted, or without their file', async () => {
+    expect(await library().has(`painted:${UNPAINTED.name}`)).toBe(false);
+    const maps = library({ files: {} });
+    expect(await maps.has(ID)).toBe(false);
+    expect((await maps.search('', 1)).maps).toEqual([]);
+    await expect(maps.scene(ID, names())).rejects.toThrow(MapProblem);
+  });
+
+  it('are those of the game alone: the library without them has none', async () => {
+    const maps = createMaps({ folder: folder(), paintedFolder: folder({ [FORD.painted.file]: png() }) });
+    expect(await maps.has(ID)).toBe(false);
+  });
+
+  it('are never opened by a name that leads elsewhere', async () => {
+    // The picture is there, so only the check of its name keeps it from being opened.
+    const root = folder({ 'escape.png': png(1_536, 1_024), 'painted/other': 'x' });
+    const maps = createMaps({ folder: folder(), paintedFolder: join(root, 'painted') })
+      .withPainted(() => Promise.resolve([{ ...FORD, painted: { ...FORD.painted, file: '../escape.png' } }]));
+    expect(await maps.has(ID)).toBe(false);
+    expect((await maps.search('', 1)).maps).toEqual([]);
+  });
+});

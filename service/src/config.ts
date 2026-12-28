@@ -57,6 +57,20 @@ export type Config = ReturnType<typeof loadConfig>;
 /** Only the database, for tools that need nothing else. */
 export const loadDatabaseUrl = (source: Source) => parse(databaseSchema, source).DATABASE_URL;
 
+/** Host names, separated by commas. */
+const hostList = z
+  .string()
+  .transform((list) => list.split(',').map((host) => host.trim().toLowerCase()).filter(Boolean))
+  .pipe(z.array(z.string().regex(/^([a-z0-9-]+\.)+[a-z]{2,}$/, 'must be host names such as files.example.net, separated by commas')));
+
+const paintSchema = databaseSchema.extend({ OPENART_HOSTS: hostList.optional() });
+
+/** For the command that keeps the painted maps: the database, and where else than from OpenArt a picture may come. */
+export function loadPaintConfig(source: Source) {
+  const env = parse(paintSchema, source);
+  return { databaseUrl: env.DATABASE_URL, hosts: env.OPENART_HOSTS ?? [] };
+}
+
 /**
  * The database a URL names. The driver would guess a name missing from the path, and lets a
  * `dbname` or `database` parameter override it, so those are refused.
