@@ -1,5 +1,6 @@
 import { beforeEach, describe, expect, it, vi } from 'vitest';
-import { ANN, D20, MIALEE, MIRA, TORDEK, memory, module } from './fakes';
+import { MapProblem } from '../maps/library';
+import { ANN, D20, MAP_SCENE, MIALEE, MIRA, SCENE, TORDEK, mapLibrary, memory, module } from './fakes';
 import { createCommander } from './foundry';
 import type { SavedPlan } from '../db/store';
 import { MAX_CALLS, createToolExecutor, settleSteps } from './executor';
@@ -9,10 +10,12 @@ let store: ReturnType<typeof memory>;
 let foundry: ReturnType<typeof module>;
 let stop: AbortController;
 let privateTo: string | null;
+let maps: ReturnType<typeof mapLibrary>;
 const onFatal = vi.fn();
 const table = () => ({
   turn: { id: 't', privateTo, fight: null },
   store,
+  maps,
   command: createCommander({ execute: foundry.execute, game: { worldId: 'w', userId: 'u' }, signal: stop.signal, timing: { retryMs: 1, maxRetryMs: 1 }, log: () => {} }),
   signal: stop.signal,
   timing: { pollMs: 1, rollMs: 600_000, remindMs: 60_000, resendMs: 0 },
@@ -24,6 +27,7 @@ beforeEach(() => {
   foundry = module();
   stop = new AbortController();
   privateTo = null;
+  maps = mapLibrary();
   onFatal.mockClear();
 });
 const note = (text: unknown) => ['add_gm_note', { text }] as const;
@@ -33,7 +37,7 @@ const json = ({ content }: { content: string }) => JSON.parse(content) as Record
 it('offers the tools of this phase', () => {
   expect(TOOLS.map(({ name }) => name).sort()).toEqual([
     'activate_scene', 'add_gm_note', 'apply_damage', 'complete_chapter', 'create_companion', 'end_combat', 'find_clue', 'grant_reward', 'heal', 'list_compendiums', 'move_token', 'next_turn',
-    'pause_fight', 'plan_campaign', 'read_characters', 'read_compendium', 'read_creature', 'read_encounter', 'read_scene', 'remove_monsters', 'request_roll', 'rest_companion', 'reveal_secret_door', 'roll_npc', 'search_compendium', 'set_condition',
+    'pause_fight', 'plan_campaign', 'read_characters', 'read_compendium', 'read_creature', 'read_encounter', 'read_scene', 'remove_monsters', 'request_roll', 'rest_companion', 'reveal_secret_door', 'roll_npc', 'search_compendium', 'search_maps', 'set_condition',
     'spawn_tokens', 'start_campaign', 'start_combat', 'update_npc', 'use_item',
   ]);
 });
@@ -623,7 +627,7 @@ describe('a rest of a companion', () => {
 
 describe('the tools of a planned campaign', () => {
   const encounter = (chapter: number, name: string) => ({
-    chapter, name, monsters: [{ entry: 'Compendium.x.y.Actor.rat', name: 'Rat', count: 3, cr: 0, xp: 10 }], ground: 'Wet', want: 'Grain', giveUp: 'At half', map: 'A cellar', rating: 'easy', adjustedXp: 60,
+    chapter, name, monsters: [{ entry: 'Compendium.x.y.Actor.rat', name: 'Rat', count: 3, cr: 0, xp: 10 }], ground: 'Wet', want: 'Grain', giveUp: 'At half', map: 'A cellar', mapId: 'cellar.dd2vtt', rating: 'easy', adjustedXp: 60,
   });
   const chapter = (number: number, ending: string | null) => ({ number, title: 't', purpose: 'p', place: 'p', leadsToGoal: 'l', detail: null, ending });
   const plan = (): SavedPlan => ({
@@ -635,7 +639,7 @@ describe('the tools of a planned campaign', () => {
     store.saved = plan();
     const read = await executor().call('read_encounter', { name: ' cellar ' });
     expect(json(read)).toEqual({
-      name: 'Cellar', monsters: [{ entry: 'Compendium.x.y.Actor.rat', name: 'Rat', count: 3, cr: 0 }], ground: 'Wet', want: 'Grain', giveUp: 'At half', map: 'A cellar', rating: 'easy',
+      name: 'Cellar', monsters: [{ entry: 'Compendium.x.y.Actor.rat', name: 'Rat', count: 3, cr: 0 }], ground: 'Wet', want: 'Grain', giveUp: 'At half', map: 'A cellar', mapId: 'cellar.dd2vtt', rating: 'easy',
     });
     expect(store.rows).toEqual([]);
   });
@@ -665,5 +669,68 @@ describe('the tools of a planned campaign', () => {
   it('say when the campaign is over, and why a chapter cannot be ended', async () => {
     expect(json(await executor().call('complete_chapter', { chapter: 2, happened: 'x' }))).toMatch(/campaign is over/i);
     expect((await executor().call('complete_chapter', { chapter: 3, happened: 'x' })).content).toMatch(/chapter now is 1/);
+  });
+});
+
+describe('a map from the library', () => {
+  const FILE = `${'0'.repeat(32)}.png`;
+  const show = ['activate_scene', { map: 'cellar.dd2vtt' }] as const;
+  beforeEach(() => {
+    foundry.answers.activate_scene = () => ({ id: SCENE, name: 'Map 000000' });
+  });
+
+  it('is found with search_maps', async () => {
+    expect(json(await executor().call('search_maps', { query: 'cellar' }))).toEqual({ maps: [{ map: 'cellar.dd2vtt', squares: '4 x 2', walls: true }], total: 1, pages: 1 });
+    expect(maps.search).toHaveBeenCalledWith('cellar', 1);
+    expect(foundry.execute).not.toHaveBeenCalled();
+  });
+
+  it("is searched without taking from the model's time, as the files are large", async () => {
+    let held = 0;
+    const counting = createToolExecutor({ ...table(), earlier: [], hold: (work) => (held++, work()), onFatal });
+    await counting.call('search_maps', {});
+    expect(held).toBe(1);
+  });
+
+  it('is put on the table with activate_scene, and which it was is kept from the players', async () => {
+    expect(json(await executor().call(...show))).toEqual({ shown: 'Map 000000', map: 'cellar.dd2vtt' });
+    expect(foundry.sent('activate_scene')).toEqual([{ id: 'turn-t-1', name: 'activate_scene', args: { map: { file: FILE, ...MAP_SCENE } } }]);
+    expect(store.events).toEqual([{ kind: 'scene', data: { scene: 'Map 000000' }, secret: { map: 'cellar.dd2vtt' }, hidden: false }]);
+    // What the model is told of a step again holds no walls.
+    expect(JSON.stringify(store.rows.map(({ input }) => input))).not.toContain('walls');
+  });
+
+  it('is shown once when the turn is tried again', async () => {
+    await executor().call(...show);
+    await executor().call(...show);
+    expect(foundry.sent('activate_scene')).toHaveLength(1);
+  });
+
+  it('is put on the table after all when the step was cut off', async () => {
+    store.rows.push({ key: 'k', name: 'activate_scene', input: { map: 'cellar.dd2vtt', prepared: { map: 'cellar.dd2vtt' } }, seq: 1 });
+    await settleSteps(table());
+    expect(foundry.sent('activate_scene')).toMatchObject([{ args: { map: { file: FILE } } }]);
+    expect(store.done()).toHaveLength(1);
+  });
+
+  it('that cannot be shown is refused with why, and nothing is changed', async () => {
+    maps.scene.mockRejectedValueOnce(new MapProblem('FOUNDRY_DATA_PATH is not set in .env, so no map can be shown'));
+    const { content, isError } = await executor().call(...show);
+    expect(isError).toBe(true);
+    expect(content).toMatch(/FOUNDRY_DATA_PATH/);
+    expect(store.rows).toEqual([]);
+    expect(foundry.execute).not.toHaveBeenCalled();
+    expect(onFatal).not.toHaveBeenCalled();
+  });
+
+  it('is refused when there is no library', async () => {
+    const without = createToolExecutor({ ...table(), maps: undefined, earlier: [], hold: (work) => work(), onFatal });
+    expect((await without.call(...show)).isError).toBe(true);
+    expect(json(await without.call('search_maps', {}))).toMatchObject({ total: 0 });
+    expect(onFatal).not.toHaveBeenCalled();
+  });
+
+  it.each([{}, { map: 'cellar.dd2vtt', scene: 'Cave' }])('is one way of saying which scene, and not two: %o', async (input) => {
+    expect((await executor().call('activate_scene', input)).content).toMatch(/either/);
   });
 });

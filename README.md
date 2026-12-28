@@ -89,7 +89,22 @@ The DM shows scenes that are already in the world, or from compendiums you have 
 
 - The DM puts the party and the monsters on the scene itself. Do not prepare hidden tokens: a player's browser is sent those too.
 - Of a scene from a compendium the DM copies the map, walls, lights and sounds. Tokens, notes, drawings, regions and everything hidden stay behind, as they could give the adventure away. Secret doors stay secret doors. Foundry draws them as walls for players and only a Game Master can open them, but a player with the browser's developer tools could find them. When your characters discover one, the DM turns it into an ordinary door that you can open. If it is locked, only a Game Master can unlock it. In scenes that an earlier version copied, secret doors are plain walls: change them with your Game Master user, or delete the scene and let the DM copy it again.
-- Without a fitting scene the DM describes who is where, and fights work without a map.
+- Without a fitting scene or map the DM describes who is where, and fights work without a map.
+
+### 7. Your own maps (optional)
+
+Put maps in `data/maps/` in this repository (make the folder; it is not committed). Folders inside it are read too. The DM searches them by file name, tags and description, both while it plans and while it plays, and makes the scene in Foundry only when the map is put on the table.
+
+- **Dungeondraft and other Universal VTT exports** (`.dd2vtt`, `.uvtt`): export the map and copy the file in. The picture, grid, walls, doors, windows and lights come with it. A map without a light, or with a bright ambient light, is lit all over. A small file beside it is optional and helps the DM find it: for `cellar.dd2vtt`, a `cellar.json` such as `{"description": "A wine cellar under an inn", "tags": ["indoor", "inn"]}`.
+- **Plain pictures** (`.png`, `.jpg`, `.webp`) need that file, with their size in squares: `{"description": "A ford in a forest", "tags": ["outdoor", "river"], "columns": 30, "rows": 20}`. The size must have the shape of the picture. They have no walls.
+
+Set `FOUNDRY_DATA_PATH` in `.env` to the user data folder of the Foundry you play in, and restart the service. When a map is first shown, its picture is copied into `Data/assets/claude-dungeon-master/maps/` there, under a random name. The copy leaves behind what was written into the picture (EXIF, XMP, comments and text, such as the prompt it was painted from), without encoding the pixels again; your own file is not changed. The scene is called `Map` and a few characters of that name, so that it gives nothing away. It is made once: showing the map again, also after a restart, shows the same scene. A map that you change becomes a new scene. Scenes you made are not touched.
+
+Check the folder with:
+
+    npm run maps:check
+
+It says how many maps can be used and what is wrong with the others, by file name only, so it gives nothing away. Descriptions and tags can hold the story: whoever writes them for you should not show them to you.
 
 ## Play
 
@@ -208,13 +223,15 @@ Restart Foundry, then `npm start`, which also brings the database up to date. Do
 ### What is kept where
 
 - **Postgres** (127.0.0.1:5434, a Docker volume): the conversation, rolls and changes to characters, what you did in Foundry during fights, the DM's secret notes, what it knows of its characters and companions, summaries of older turns, the campaign and its plan, and the tokens used, kept apart per world and DM user. The notes never reach Foundry. A reply is stored before it is posted, so a restart neither loses it nor posts it twice.
+- **`data/maps`**: your maps. The service only reads it.
+- **`Data/assets/claude-dungeon-master/maps`** in the Foundry user data folder: copies of the pictures of the maps that were shown. Their scenes in Foundry need them.
 - **`data/keeper`**: the hidden browser's profile. It records which commands were applied and which messages were passed on, so do not delete it during a campaign. The record belongs to the address in `FOUNDRY_URL`: changing that starts a new one.
 - **`data/claude-config`**: the DM's own Claude Code settings folder, if you set `CLAUDE_CONFIG_DIR` to it.
 - **`%ProgramData%`** (`/tmp` on Linux): with `agent-sdk`, an empty working folder for each reply, removed afterwards. This keeps your user name out of requests.
 
 ## Environment variables
 
-Set these in `.env`. A variable already set in your terminal wins over the file. An empty value counts as not set. `npm start`, `module:install`, `db:migrate`, `test:integration` and `test:e2e` read `.env`.
+Set these in `.env`. A variable already set in your terminal wins over the file. An empty value counts as not set. `npm start`, `module:install`, `db:migrate`, `test:integration` and `test:e2e` read `.env`. `maps:check` needs none.
 
 Never commit or share the values marked secret.
 
@@ -231,6 +248,7 @@ Never commit or share the values marked secret.
 | `GM_PROVIDER` | No | `agent-sdk` (your Claude sign-in), `anthropic-api` (API key) or `fake` (one fixed reply, no model and no tools) | `agent-sdk` |
 | `GM_MODEL` | No | A Claude model id, which plays the game | `claude-opus-5-6` |
 | `PLAN_MODEL` | No | A Claude model id, which plans a campaign in secret | `claude-opus-5-6` |
+| `FOUNDRY_DATA_PATH` | To show maps from `data/maps` | The Foundry user data folder, which holds `Data` and `Config`, such as `E:/Foundry/UserData` | none |
 | `ANTHROPIC_API_KEY` | With `anthropic-api` | **Secret.** An API key from the Anthropic console. `agent-sdk` never passes it on | none |
 | `CLAUDE_CODE_OAUTH_TOKEN` | No | **Secret.** The token from `claude setup-token`, for `agent-sdk` | your normal sign-in |
 | `CLAUDE_CONFIG_DIR` | No | Full path of the settings folder for `agent-sdk`, such as `<repository>/data/claude-config` | `~/.claude` |
@@ -239,7 +257,7 @@ Never commit or share the values marked secret.
 
 | Variable | Needed by | Value |
 |---|---|---|
-| `FOUNDRY_DATA_PATH` | `module:install` without a folder argument, `test:e2e` | The Foundry user data folder, which holds `Data` and `Config`, such as `E:/Foundry/UserData` |
+| `FOUNDRY_DATA_PATH` | `module:install` without a folder argument, `test:e2e`, and the service (above) | The Foundry user data folder, which holds `Data` and `Config`, such as `E:/Foundry/UserData` |
 | `FOUNDRY_APP_PATH` | `test:e2e` | The folder Foundry is installed in, such as `E:/Foundry/Foundry Virtual Tabletop` |
 | `TEST_DATABASE_URL` | `test:integration` | Postgres URL of a database whose name ends in `_test` and differs from the one in `DATABASE_URL`. **It is emptied on every run.** With `docker-compose.yml`: `postgres://dungeon:dungeon@127.0.0.1:5434/dungeon_test` |
 
@@ -255,6 +273,7 @@ The phase 0 spikes read three of their own: `FOUNDRY_APP_DIR`, `FOUNDRY_DATA_DIR
 |---|---|---|
 | `npm start` | Runs the service until Ctrl+C | `.env`, `db:up`, `browser:install`, Foundry with a launched world |
 | `npm run module:install` | Builds the module and copies it into `Data/modules/claude-dungeon-master`. Nothing else in Foundry's folder is written. Give the folder with `-- <user data folder>`, or set `FOUNDRY_DATA_PATH` | Restart Foundry afterwards |
+| `npm run maps:check` | Says how many maps in `data/maps` can be used and what is wrong with the others, by file name only | |
 | `npm run browser:install` | Downloads the hidden browser (Chromium) into `node_modules` | After every `npm ci` |
 
 ### Database
@@ -294,7 +313,7 @@ You do not normally run these yourself.
 ## Layout
 
 - `shared/`: the messages between service and module, as Zod schemas. To add a command, add an entry to `shared/src/commands.ts`.
-- `service/`: the Node service: the keeper that holds the DM's browser (`keeper/`), the DM's turns, prompt, tools and model providers (`dm/`), and the database (`db/`).
+- `service/`: the Node service: the keeper that holds the DM's browser (`keeper/`), the DM's turns, prompt, tools and model providers (`dm/`), the map library (`maps/`), and the database (`db/`).
 - `module/`: the Foundry module.
 - `e2e/`: tests that drive the real Foundry.
 - `scripts/`: helpers for the npm scripts.

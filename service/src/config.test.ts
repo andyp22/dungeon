@@ -14,6 +14,7 @@ describe('loadConfig', () => {
       databaseUrl: 'postgres://dungeon:dungeon@127.0.0.1:5434/dungeon',
       gm: { provider: 'agent-sdk', model: 'claude-opus-5-6', planModel: 'claude-opus-5-6', apiKey: undefined },
       foundry: { url: 'http://127.0.0.1:30000', user: 'Dungeon Master', password: 'dm-secret' },
+      maps: { foundryData: undefined },
       bridge: { host: '127.0.0.1', port: 3100, token: TOKEN },
     });
   });
@@ -55,6 +56,11 @@ describe('loadConfig', () => {
 
   it('takes the model that plans campaigns from PLAN_MODEL', () => {
     expect(loadConfig({ ...env, GM_MODEL: 'a', PLAN_MODEL: 'b' }).gm).toMatchObject({ model: 'a', planModel: 'b' });
+  });
+
+  it('takes the Foundry data folder, which it needs only to show a map of the library', () => {
+    expect(loadConfig(env).maps).toEqual({ foundryData: undefined });
+    expect(loadConfig({ ...env, FOUNDRY_DATA_PATH: 'E:/Foundry/UserData' }).maps).toEqual({ foundryData: 'E:/Foundry/UserData' });
   });
 
   it('needs an API key for the Messages API only', () => {

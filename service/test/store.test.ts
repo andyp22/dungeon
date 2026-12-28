@@ -37,7 +37,7 @@ beforeAll(async () => {
 });
 afterAll(() => connection.close());
 beforeEach(async () => {
-  await connection.db.execute(sql`truncate turns, player_messages, tool_calls, gm_notes, token_usage, roll_requests, events, npcs, summaries, player_actions, campaigns, chapters, encounters, clues`);
+  await connection.db.execute(sql`truncate turns, player_messages, tool_calls, gm_notes, token_usage, roll_requests, events, npcs, summaries, player_actions, campaigns, chapters, encounters, clues, map_files`);
   store = gameStore(connection.db, GAME);
 });
 
@@ -635,7 +635,7 @@ describe('the plan of a campaign', () => {
     chapter: { places: [{ name: 'Mill', description: 'Old' }], ifNothing: 'Rain', onward: 'North', rewards: 'Bread' },
     clues: [{ name: 'Boot', chapter: 2, toGoal: true, conclusion: 'He left', place: 'Mill', clue: 'A boot' }],
     people: [{ name: 'Meg', notes: 'Miller', agenda: 'Flour' }],
-    encounters: [{ name: 'Rats', monsters: [{ entry: 'Compendium.x.y.Actor.z', name: 'Rat', count: 3, cr: 0, xp: 10 }], ground: 'Cellar', want: 'Grain', giveUp: 'At half', map: 'A cellar', rating: 'easy', adjustedXp: 60 }],
+    encounters: [{ name: 'Rats', monsters: [{ entry: 'Compendium.x.y.Actor.z', name: 'Rat', count: 3, cr: 0, xp: 10 }], ground: 'Cellar', want: 'Grain', giveUp: 'At half', map: 'A cellar', mapId: 'cellar.dd2vtt', rating: 'easy', adjustedXp: 60 }],
   };
   /** A campaign that waits to be planned, and the turn that plans it. */
   async function wanted(of = store) {
@@ -1157,5 +1157,21 @@ describe('going on with a fight', () => {
     expect(await next(fight('Goblin', 100))).toBeNull();
     await play('Go on', 'x');
     expect(await next(fight('Goblin', 100))).not.toBeNull();
+  });
+});
+
+describe('the copy of a map', () => {
+  const HASH = 'a'.repeat(64);
+
+  it('has a random name that says nothing, and keeps it', async () => {
+    const name = await store.mapFile(HASH, 'png');
+    expect(name).toMatch(/^[a-f0-9]{32}\.png$/);
+    expect(await gameStore(connection.db, GAME).mapFile(HASH, 'png')).toBe(name);
+    expect(await store.mapFile('b'.repeat(64), 'webp')).not.toBe(name);
+    expect(await rows('map_files')).toBe(2);
+  });
+
+  it.each(OTHERS)('has another name in %s', async (_case, other) => {
+    expect(await gameStore(connection.db, other).mapFile(HASH, 'png')).not.toBe(await store.mapFile(HASH, 'png'));
   });
 });

@@ -1,4 +1,5 @@
 import type { Fight, PlayerAction, RollData, RollLacks } from '@dungeon/shared';
+import { randomBytes } from 'node:crypto';
 import { type SQL, and, asc, desc, eq, gt, gte, inArray, isNotNull, isNull, ne, or, sql } from 'drizzle-orm';
 import type { PgColumn } from 'drizzle-orm/pg-core';
 import type { ModuleClient } from '../bridge/server';
@@ -8,7 +9,7 @@ import type { Agreement } from '../dm/campaign';
 import type { TokenCounts } from '../dm/providers/types';
 import type { AskedRoll, Verdict } from '../dm/rolls';
 import type { Database } from './client';
-import { type TurnKind, campaigns, chapters, clues, encounters, events, gmNotes, npcs, playerActions, playerMessages, rollRequests, summaries, tokenUsage, toolCalls, turns } from './schema';
+import { type TurnKind, campaigns, chapters, clues, encounters, events, gmNotes, mapFiles, npcs, playerActions, playerMessages, rollRequests, summaries, tokenUsage, toolCalls, turns } from './schema';
 
 /** What waits beyond this is left to the next turn. */
 export const MESSAGES_PER_TURN = 20;
@@ -883,15 +884,24 @@ export function gameStore(db: Database, { worldId, userId }: ModuleClient) {
           .from(clues)
           .where(mine(clues))
           .orderBy(asc(clues.seq)),
-        encounters: await db
+        encounters: (await db
           .select({
             chapter: encounters.chapter, name: encounters.name, monsters: encounters.monsters, ground: encounters.ground, want: encounters.want,
-            giveUp: encounters.giveUp, map: encounters.map, rating: encounters.rating, adjustedXp: encounters.adjustedXp,
+            giveUp: encounters.giveUp, map: encounters.map, mapId: encounters.mapId, rating: encounters.rating, adjustedXp: encounters.adjustedXp,
           })
           .from(encounters)
           .where(mine(encounters))
-          .orderBy(asc(encounters.seq)),
+          .orderBy(asc(encounters.seq)))
+          .map(({ mapId, ...encounter }) => ({ ...encounter, ...(mapId !== null && { mapId }) })),
       };
+    },
+
+    /** The name of the copy of a map, made up the first time and the same ever after. */
+    async mapFile(hash: string, kind: string): Promise<string> {
+      await db.insert(mapFiles).values({ ...game, hash, file: `${randomBytes(16).toString('hex')}.${kind}` }).onConflictDoNothing({ target: [mapFiles.worldId, mapFiles.userId, mapFiles.hash] });
+      const [row] = await db.select({ file: mapFiles.file }).from(mapFiles).where(mine(mapFiles, eq(mapFiles.hash, hash)));
+      if (!row) throw new Error('The name of a map was not kept');
+      return row.file;
     },
 
     /** The latest summary for everyone, and for each player who has one. */

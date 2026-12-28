@@ -5,6 +5,7 @@ export * from './html';
 export * from './ids';
 export * from './issues';
 export * from './limits';
+export * from './map';
 export * from './messages';
 export * from './module-id';
 export * from './rules';

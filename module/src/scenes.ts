@@ -1,4 +1,4 @@
-import { type CommandArgs, type CommandData, MODULE_ID, type Square } from '@dungeon/shared';
+import { type CommandArgs, type CommandData, MAPS_FOLDER, MODULE_ID, type MapScene, type Square } from '@dungeon/shared';
 import { DOOR, SECRET_DOOR, activeScene, besideWall, findCreature, flagOf, inParty, named, placeOf, squares, startedCombat, tokenCreatureId } from './creatures';
 import type { Library } from './library';
 import { Rejection } from './rejection';
@@ -28,13 +28,56 @@ function shownScene(): FoundryScene {
 /** Flags can hold notes of whoever made the scene, and code of other modules reads them. */
 const visible = (value: unknown) => (Array.isArray(value) ? (value as { hidden?: boolean }[]).filter(({ hidden }) => !hidden).map((part) => ({ ...part, flags: {} })) : []);
 
-/** The scene to show, copied from a compendium the first time. */
+/** `CONST.WALL_SENSE_TYPES.PROXIMITY`: seen through from close by, as a window is. */
+const PROXIMITY = 30;
+/** Foundry 13.351: a wall that is left as it is stops movement, sight, light and sound. */
+const WALLS: Record<MapScene['walls'][number]['kind'], object> = {
+  wall: {},
+  door: { door: 1 },
+  window: { light: PROXIMITY, sight: PROXIMITY, threshold: { light: 10, sight: 10, attenuation: true } },
+  object: { move: 0 },
+};
+const FEET = 5;
+
+/**
+ * The scene of a map, made when it is first shown and found again by the random name of its picture.
+ * Nothing that players are sent of it says what it is.
+ */
+async function sceneOfMap({ file, width, height, gridSize, walls, lights, lit }: MapScene): Promise<FoundryScene> {
+  const made = [...game.scenes].find((scene) => flagOf(scene, 'map') === file);
+  if (made) return made;
+  const src = `${MAPS_FOLDER}/${file}`;
+  // A service that copies into another folder than this Foundry's would give an empty scene.
+  if (!(await fetch(src, { method: 'HEAD' })).ok) {
+    throw new Rejection('Foundry does not have the picture of that map. Is FOUNDRY_DATA_PATH the user data folder of this Foundry?');
+  }
+  const scene = await Scene.implementation.create({
+    name: `Map ${file.slice(0, 6)}`,
+    active: false,
+    width,
+    height,
+    // So that the places of walls and lights are those in the picture.
+    padding: 0,
+    background: { src },
+    grid: { type: 1, size: gridSize, distance: FEET, units: 'ft' },
+    tokenVision: true,
+    environment: { globalLight: { enabled: lit } },
+    walls: walls.map(({ c, kind }) => ({ c, ...WALLS[kind] })),
+    lights: lights.map(({ x, y, range, color, alpha }) => ({ x, y, config: { dim: range * FEET, bright: (range * FEET) / 2, color, alpha } })),
+    flags: { [MODULE_ID]: { map: file } },
+  });
+  if (!scene) throw new Error('Foundry did not make the scene');
+  return scene;
+}
+
+/** The scene to show, copied from a compendium or made of a map the first time. */
 async function sceneFor(args: CommandArgs<'activate_scene'>, library: Pick<Library, 'entry'>): Promise<FoundryScene> {
   if ('sceneId' in args) {
     const scene = game.scenes.get(args.sceneId);
     if (!scene) throw new Rejection('There is no such scene');
     return scene;
   }
+  if ('map' in args) return sceneOfMap(args.map);
   const { document, entry } = await library.entry(args.entry, 'Scene');
   const copied = [...game.scenes].find((scene) => flagOf(scene, 'copyOf') === entry);
   if (copied) return copied;

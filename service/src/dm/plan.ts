@@ -65,6 +65,7 @@ export const encounterSchema = z.strictObject({
   want: text.describe('What the monsters want'),
   giveUp: text.describe('When they flee, surrender or give up'),
   map: text.describe('What a map for it has to show'),
+  mapId: z.string().min(1).max(200).optional().describe('The id of a map of the library that shows it, as search_maps gave it. Leave it out if none fits'),
 });
 
 export type Goal = z.infer<typeof goalSchema>;

@@ -408,3 +408,8 @@ describe('the context of a planned campaign', () => {
     expect(named.filter((name) => !TOOLS.some((tool) => tool.name === name || name in tool.schema.shape))).toEqual([]);
   });
 });
+
+it('tells the DM to look in the map library before doing without a map', () => {
+  expect(SYSTEM_PROMPT).toMatch(/search_maps/);
+  expect(FROM_PLAN).toMatch(/mapId/);
+});

@@ -5,16 +5,19 @@ import { gameStore } from './db/store';
 import { createDungeonMaster } from './dm/dungeon-master';
 import { createProvider } from './dm/providers';
 import { runKeeper } from './keeper/keeper';
+import { createMaps } from './maps/library';
 import { createSignIn } from './keeper/sign-in';
 
 export interface ServiceOptions {
   /** Where the DM's browser keeps its profile. */
   profileDir: string;
+  /** Where the user's maps are. */
+  mapsDir?: string | undefined;
   log: (message: string) => void;
 }
 
 /** Opens the database, starts the bridge, answers chat and keeps the DM signed in to Foundry. */
-export async function startService({ databaseUrl, gm, foundry, bridge: settings }: Config, { profileDir, log }: ServiceOptions) {
+export async function startService({ databaseUrl, gm, foundry, maps, bridge: settings }: Config, { profileDir, mapsDir, log }: ServiceOptions) {
   const { db, close } = await openDatabase(databaseUrl);
   const provider = createProvider(gm);
   const dm = createDungeonMaster({
@@ -23,6 +26,7 @@ export async function startService({ databaseUrl, gm, foundry, bridge: settings 
     model: gm.model,
     planModel: gm.planModel,
     execute: (command, game) => bridge.execute(command, game),
+    maps: mapsDir === undefined ? undefined : createMaps({ folder: mapsDir, foundryData: maps.foundryData, log }),
     log,
   });
   let bridge: Bridge;

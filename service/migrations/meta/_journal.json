@@ -64,6 +64,13 @@
       "when": 1798493927756,
       "tag": "0008_chapter_progress",
       "breakpoints": true
+    },
+    {
+      "idx": 9,
+      "version": "7",
+      "when": 1798495677503,
+      "tag": "0009_maps",
+      "breakpoints": true
     }
   ]
 }

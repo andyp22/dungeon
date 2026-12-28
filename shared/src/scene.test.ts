@@ -7,7 +7,7 @@ const accepts = (name: string, args: unknown) => parseCommand({ type: 'command',
 const reads = (message: object) => parseModuleMessage(JSON.stringify(message)).ok;
 
 it('has a protocol of its own', () => {
-  expect(PROTOCOL_VERSION).toBe(7);
+  expect(PROTOCOL_VERSION).toBe(8);
 });
 
 it.each([[ACTOR, true], [TOKEN, true], ['Goblin', false], [`${TOKEN}.${ACTOR}`, false], [`${ACTOR}.`, false]])('whether %s names a creature: %s', (id, valid) => {
@@ -91,5 +91,31 @@ describe('what the module tells of a fight', () => {
   it('refuses a roll no honest dice give', () => {
     const forged = { ...roll, dice: [{ faces: 8, results: [{ result: 80, active: true }] }] };
     expect(reads({ ...action, action: { kind: 'roll', roll: 'damage', item: null, rolls: [forged], targets: [] } })).toBe(false);
+  });
+});
+
+describe('a map of the library to make a scene of', () => {
+  const map = {
+    file: `${'0a'.repeat(16)}.png`, width: 2_000, height: 1_500, gridSize: 100, lit: false,
+    walls: [{ c: [0, 0, 100, 0], kind: 'wall' }, { c: [100, 0, 200, 0], kind: 'door' }],
+    lights: [{ x: 50, y: 50, range: 4, color: '#ffaa00', alpha: 0.5 }],
+  };
+  const parse = (changes: object) => parseCommand({ type: 'command', id: 'c1', name: 'activate_scene', args: { map: { ...map, ...changes } } });
+
+  it('is accepted', () => {
+    expect(parse({})).toMatchObject({ ok: true, command: { args: { map } } });
+  });
+
+  it.each([
+    ['a file name of the user', { file: 'Crypt of the traitor.png' }],
+    ['a path', { file: `../${'0a'.repeat(16)}.png` }],
+    ['an address elsewhere', { file: 'https://example.com/a.png' }],
+    ['a kind of file that is no picture', { file: `${'0a'.repeat(16)}.svg` }],
+    ['a grid too fine for Foundry', { gridSize: 10 }],
+    ['more walls than any map has', { walls: Array.from({ length: 20_001 }, () => map.walls[0]) }],
+    ['a wall that is not whole pixels', { walls: [{ c: [0, 0, 0.5, 0], kind: 'wall' }] }],
+    ['words', { name: 'The traitor' }],
+  ])('is refused with %s', (_case, changes) => {
+    expect(parse(changes).ok).toBe(false);
   });
 });

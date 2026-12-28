@@ -22,6 +22,7 @@ const start = () =>
       databaseUrl: loadTestDatabaseUrl(process.env),
       gm: { provider: 'fake', model: 'none', planModel: 'none', apiKey: undefined },
       foundry: { url: 'http://127.0.0.1:9', user: 'DM', password: 'x' },
+      maps: { foundryData: undefined },
       bridge: { host: '127.0.0.1', port: 0, token: TOKEN },
     },
     { profileDir, log },

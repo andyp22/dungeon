@@ -1,6 +1,7 @@
-import type { CommandArgs, CommandData, CommandName, Creature, RollData } from '@dungeon/shared';
+import type { CommandArgs, CommandData, CommandName, Creature, MapScene, RollData } from '@dungeon/shared';
 import { z } from 'zod';
 import type { DoneAction, GameChanges, GameEvent, GameStore, Turn } from '../db/store';
+import type { Maps } from '../maps/library';
 import type { DmTool } from './providers/types';
 import type { AskedRoll } from './rolls';
 
@@ -25,6 +26,8 @@ export interface Acting {
   change: <Name extends CommandName>(id: string, name: Name, args: CommandArgs<Name>) => Promise<CommandData<Name>>;
   /** Puts a roll to the owner of a character and waits for it. A step that asks for several gives each a `part`. */
   ask: (actorId: string, request: AskedRoll & { reason?: string | undefined }, part?: string) => Promise<Asked>;
+  /** Puts the picture of a map of the library into Foundry and gives what its scene is made of. Throws `Refused` when it cannot. */
+  mapScene: (map: string) => Promise<MapScene>;
 }
 
 export type Asked = {
@@ -38,8 +41,8 @@ export type Asked = {
 /** Asks Foundry for something and changes nothing. Throws `Refused` when it cannot be had. */
 export type Look = <Name extends CommandName>(name: Name, args: CommandArgs<Name>) => Promise<CommandData<Name>>;
 
-/** What a tool may read of the records, all of the same game. */
-export type Records = Pick<GameStore, 'plan'>;
+/** What a tool may read of the records, all of the same game, and of the map library. */
+export type Records = Pick<GameStore, 'plan'> & { maps: Pick<Maps, 'search'> };
 
 /** The fields that name creatures, one or a list, and who may be named. They are found before the tool runs. */
 type Refs = Record<string, 'any' | 'party' | 'player'>;

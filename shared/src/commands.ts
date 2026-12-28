@@ -5,6 +5,7 @@ import { foundryIdSchema, requestIdSchema } from './ids';
 import { type CommandEnvelope, type CommandResult, rollSchema } from './messages';
 import { describeIssues, shorten } from './issues';
 import { LIMITS } from './limits';
+import { mapSceneSchema } from './map';
 import { abilitySchema, coinsSchema, conditionSchema, damageTypeSchema, skillSchema } from './rules';
 import { creatureIdSchema, creatureKindSchema, creatureSchema, dispositionSchema, fightSchema, placeSchema, squareSchema } from './scene';
 
@@ -244,9 +245,12 @@ export const commands = {
     args: z.strictObject({ creatureId: creatureIdSchema, page }),
     data: z.strictObject({ name: title, kind: creatureKindSchema, text: z.string().max(LIMITS.pageText), page: z.number(), pages: z.number() }),
   },
-  /** Shows a scene to everyone. One from a compendium is copied first, without what would give it away. */
+  /**
+   * Shows a scene to everyone. One from a compendium is copied first, without what would give it away,
+   * and one of a map is made the first time, from a picture that is in Foundry's data already.
+   */
   activate_scene: {
-    args: z.union([z.strictObject({ sceneId: foundryIdSchema }), z.strictObject({ entry: z.string().max(LIMITS.name) })]),
+    args: z.union([z.strictObject({ sceneId: foundryIdSchema }), z.strictObject({ entry: z.string().max(LIMITS.name) }), z.strictObject({ map: mapSceneSchema })]),
     data: z.strictObject({ id: foundryIdSchema, name: title }),
   },
   /** Makes a secret door an ordinary one, which players see and can open. One that is ordinary already stays so. */

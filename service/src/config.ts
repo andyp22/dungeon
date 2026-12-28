@@ -23,6 +23,8 @@ const configSchema = databaseSchema
     // Without one, any player could pick the DM on the join page and read everything.
     FOUNDRY_DM_PASSWORD: z.string({ error: 'must be set; give the DM user a password in Foundry first' }),
     BRIDGE_TOKEN: z.string({ error: 'must be set; the README says how to make one' }).min(32, 'must have at least 32 characters').max(LIMITS.token, `must have at most ${LIMITS.token} characters`),
+    // Needed only to show a map of the library, whose picture is copied there.
+    FOUNDRY_DATA_PATH: z.string().optional(),
     BRIDGE_PORT: z.coerce.number().int().min(1).max(65535).default(3100),
   })
   .refine((env) => env.GM_PROVIDER !== 'anthropic-api' || env.ANTHROPIC_API_KEY, {
@@ -45,6 +47,7 @@ export function loadConfig(source: Source) {
     databaseUrl: env.DATABASE_URL,
     gm: { provider: env.GM_PROVIDER, model: env.GM_MODEL, planModel: env.PLAN_MODEL, apiKey: env.ANTHROPIC_API_KEY },
     foundry: { url: env.FOUNDRY_URL, user: env.FOUNDRY_DM_USER, password: env.FOUNDRY_DM_PASSWORD },
+    maps: { foundryData: env.FOUNDRY_DATA_PATH },
     bridge: { host: BRIDGE_HOST, port: env.BRIDGE_PORT, token: env.BRIDGE_TOKEN },
   };
 }

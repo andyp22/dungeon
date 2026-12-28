@@ -243,10 +243,24 @@ export const encounters = pgTable('encounters', {
   giveUp: text('give_up').notNull(),
   /** What a map for it has to show. */
   map: text('map').notNull(),
+  /** The map of the library that the planner chose for it, if any. */
+  mapId: text('map_id'),
   rating: text('rating').notNull(),
   /** Not whole when one monster counts one and a half times. */
   adjustedXp: doublePrecision('adjusted_xp').notNull(),
 }, (t) => [unique('encounters_once').on(t.worldId, t.userId, t.chapter, t.key), ofCampaign('encounters_campaign', t)]);
+
+/**
+ * The random name under which the picture of a map was copied into Foundry's data folder. It is
+ * kept so that the map has one copy, and so one scene, however often it is shown.
+ */
+export const mapFiles = pgTable('map_files', {
+  seq: seq(),
+  ...game(),
+  /** Of what the scene is made of, the picture included. */
+  hash: text('hash').notNull(),
+  file: text('file').notNull(),
+}, (t) => [unique('map_files_once').on(t.worldId, t.userId, t.hash)]);
 
 /**
  * The story of the older turns. What everyone saw and what one player saw in private are kept

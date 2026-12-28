@@ -11,7 +11,7 @@ export const PLAN_PLAY_TOOLS: readonly ToolDefinition[] = [
   recall({
     name: 'read_encounter',
     description:
-      'Reads one planned encounter of the chapter now: its monsters with their compendium entries and numbers, the ground, what they want, when they give up and what a map for it shows. It is secret. Read it when the encounter is near, and bring the monsters in only when the players meet them.',
+      'Reads one planned encounter of the chapter now: its monsters with their compendium entries and numbers, the ground, what they want, when they give up, what a map for it shows and, as mapId, the map of the library that was chosen for it, if one was. It is secret. Read it when the encounter is near, and bring the monsters in only when the players meet them.',
     schema: z.strictObject({ name: name.describe('The name of the encounter, as the plan gives it') }),
     run: async (records, { name: wanted }) => {
       const plan = await records.plan();
@@ -19,8 +19,8 @@ export const PLAN_PLAY_TOOLS: readonly ToolDefinition[] = [
       const here = plan?.encounters.filter(({ chapter }) => chapter === now) ?? [];
       const found = here.find((encounter) => nameKey(encounter.name) === nameKey(wanted));
       if (!found) throw new Refused(`This chapter has no encounter of that name. It has: ${here.map((encounter) => encounter.name).join(', ') || 'none'}`);
-      const { ground, want, giveUp, map, rating, monsters } = found;
-      return { name: found.name, monsters: monsters.map(({ entry, name: what, count, cr }) => ({ entry, name: what, count, cr })), ground, want, giveUp, map, rating };
+      const { ground, want, giveUp, map, mapId, rating, monsters } = found;
+      return { name: found.name, monsters: monsters.map(({ entry, name: what, count, cr }) => ({ entry, name: what, count, cr })), ground, want, giveUp, map, ...(mapId != null && { mapId }), rating };
     },
   }),
   save({

@@ -11,6 +11,7 @@ import { NEXT_PLAN_PROMPT, NEXT_PLAN_TOOLS, PLAN_PROMPT, PLAN_TOOLS } from '../s
 import { FROM_PLAN, NO_PLAN, SESSION_ZERO, SYSTEM_PROMPT } from '../src/dm/prompt';
 import type { DmProvider } from '../src/dm/providers/types';
 import { openEmptyTestDatabase } from './database';
+import { mapLibrary } from '../src/dm/fakes';
 
 const DM = 'dmUser0000000001';
 const GAME = { worldId: 'my-world', userId: DM };
@@ -70,6 +71,8 @@ function fakeTable() {
       case 'post_chat':
         posts.push({ game, id: command.id, text: command.args.text, to: command.args.to });
         return { messageId: 'posted0000000001' };
+      case 'activate_scene':
+        return { id: 'scene00000000001', name: 'Map 000000' };
       case 'read_scene':
         return { scene: null, scenes: [], creatures: CREATURES, leftOut: 0, fight };
       case 'use_item':
@@ -124,7 +127,7 @@ beforeAll(async () => {
 });
 afterAll(() => connection.close());
 beforeEach(async () => {
-  await connection.db.execute(sql`truncate turns, player_messages, tool_calls, gm_notes, token_usage, roll_requests, player_actions, events, npcs, summaries, campaigns, chapters, encounters, clues`);
+  await connection.db.execute(sql`truncate turns, player_messages, tool_calls, gm_notes, token_usage, roll_requests, player_actions, events, npcs, summaries, campaigns, chapters, encounters, clues, map_files`);
   table = fakeTable();
   log.mockClear();
 });
@@ -136,10 +139,10 @@ afterEach(async () => {
 /** Starts the service's DM, as after a restart when one ran before. */
 function start(
   script: FakeStep[][] | DmProvider = [],
-  { storeFor = (game: ModuleClient) => gameStore(connection.db, game), timing = {}, memory }: { storeFor?: (game: ModuleClient) => GameStore; timing?: Partial<typeof TIMING>; memory?: MemoryLimits } = {},
+  { storeFor = (game: ModuleClient) => gameStore(connection.db, game), timing = {}, memory, maps }: { storeFor?: (game: ModuleClient) => GameStore; timing?: Partial<typeof TIMING>; memory?: MemoryLimits; maps?: ReturnType<typeof mapLibrary> } = {},
 ) {
   const provider = Array.isArray(script) ? createFakeProvider(script) : script;
-  const dm = createDungeonMaster({ storeFor, provider, model: 'some-model', planModel: 'plan-model', execute: table.execute, log, timing: { ...TIMING, ...timing }, memory });
+  const dm = createDungeonMaster({ storeFor, provider, model: 'some-model', planModel: 'plan-model', execute: table.execute, log, timing: { ...TIMING, ...timing }, memory, maps });
   running.push(dm);
   return { dm, requests: 'requests' in provider ? (provider as ReturnType<typeof createFakeProvider>).requests : [] };
 }
@@ -345,6 +348,16 @@ describe('a world with no campaign', () => {
     expect(requests[1]?.context).toMatch(/Already done in this turn[\s\S]*start_campaign/);
     expect(requests[1] && offered(requests[1])).toBe(false);
     expect(await campaign()).toEqual({ agreement, planRequested: false, planned: true });
+  });
+
+  it('chooses a map of the library while it plans, and puts it on the table in play', async () => {
+    const maps = mapLibrary();
+    const planning = [...saveStart, ...saveRest.slice(0, 2), { tool: 'search_maps', input: { query: 'cellar' } }, { tool: 'save_encounter', input: { ...ENCOUNTER, mapId: 'cellar.dd2vtt' } }, { tool: 'finish_plan', input: {} }];
+    await begin([planning, [{ tool: 'activate_scene', input: { map: 'cellar.dd2vtt' } }, { text: 'Down you go.' }]], { maps });
+    await posted(4);
+    expect(maps.search).toHaveBeenCalledWith('cellar', 1);
+    expect(await store().plan()).toMatchObject({ encounters: [{ mapId: 'cellar.dd2vtt' }] });
+    expect(table.applied.find(({ name }) => name === 'activate_scene')?.args).toMatchObject({ map: { file: expect.stringMatching(/^[a-f0-9]{32}\.png$/) as string } });
   });
 
   it('plans it right after the reply, with the planning model and tools of its own', async () => {

@@ -8,6 +8,7 @@ import { type Table, createToolExecutor, settleSteps } from './executor';
 import { fightKey } from './fight';
 import { type RunCommand, createCommander } from './foundry';
 import { rolledTwice } from './hits';
+import type { Maps } from '../maps/library';
 import { MEMORY, type MemoryLimits, sumUp } from './memory';
 import { ENDED_ALREADY, PLAN_PLAY_TOOLS } from './campaign-tools';
 import { NEXT_PLAN_PROMPT, NEXT_PLAN_TOOLS, PLAN_PROMPT, PLAN_TOOLS, buildPlanContext, createPlanExecutor, partyOf } from './planner';
@@ -78,6 +79,8 @@ export interface DungeonMasterOptions {
   /** The model that plans campaigns. */
   planModel?: string;
   execute: Bridge['execute'];
+  /** The map library. Without one there are no maps to show. */
+  maps?: Pick<Maps, 'search' | 'has' | 'scene'> | undefined;
   /** Gets no chat, notes or narration: the user is a player too. */
   log: (message: string) => void;
   timing?: typeof TIMING;
@@ -89,7 +92,7 @@ export interface DungeonMasterOptions {
  * database: the messages before they are confirmed, the reply before it is posted. The id of the
  * command that posts it comes from the turn, so the module can tell a repeat.
  */
-export function createDungeonMaster({ storeFor, provider, model, planModel = model, execute, log, timing = TIMING, memory = MEMORY }: DungeonMasterOptions) {
+export function createDungeonMaster({ storeFor, provider, model, planModel = model, execute, maps, log, timing = TIMING, memory = MEMORY }: DungeonMasterOptions) {
   const tokens = createTokenLog(log);
   const stopping = new AbortController();
   const stop = stopping.signal;
@@ -199,7 +202,7 @@ export function createDungeonMaster({ storeFor, provider, model, planModel = mod
         const found = rolledTwice(turns, tool);
         return found.actions.length ? found.steps : [];
       });
-      const executor = createToolExecutor({ turn, store, command, signal, timing, earlier: steps, hold, onFatal: fail });
+      const executor = createToolExecutor({ turn, store, maps, command, signal, timing, earlier: steps, hold, onFatal: fail });
       const built = buildContext({ agreement: campaign?.agreement, plan: saved, planning: campaign?.planRequested, turn, fight, companions, elsewhere, settled, twice, history, notes, npcs, summaries, steps });
       // A tool is paid for only while it can be used: session zero's, the one that asks again for a plan, and those of a plan.
       const without = (...left: { name: string }[]) => TOOLS.filter(({ name }) => !left.some((tool) => tool.name === name));
@@ -239,7 +242,7 @@ export function createDungeonMaster({ storeFor, provider, model, planModel = mod
       if (!answer.ok) throw new Plain('the party could not be read in Foundry');
       const { characters } = answer.data;
       const party = partyOf(characters);
-      const executor = createPlanExecutor({ turnId: turn.id, store, command, party, plan: current, signal, hold, onFatal: fail });
+      const executor = createPlanExecutor({ turnId: turn.id, store, maps, command, party, plan: current, signal, hold, onFatal: fail });
       const context = buildPlanContext({ agreement: campaign.agreement, plan: current, characters, party, companions, history, notes, npcs, summaries, draft });
       const asked = current ? { system: NEXT_PLAN_PROMPT, tools: NEXT_PLAN_TOOLS } : { system: PLAN_PROMPT, tools: PLAN_TOOLS };
       return { ...asked, context, planning: true, callTool: executor.call, idle: executor.idle };
@@ -284,7 +287,7 @@ export function createDungeonMaster({ storeFor, provider, model, planModel = mod
 
   /** The reply to post, stored. */
   async function compose(store: GameStore, turn: Turn, command: RunCommand, fightNow: () => Promise<Fight | null>, companions: () => string[] | undefined): Promise<string> {
-    const table: Table = { turn, store, command, signal: stop, timing };
+    const table: Table = { turn, store, maps, command, signal: stop, timing };
     /** Finishes what an attempt left in the middle, so that the next one can be told of it. */
     const settle = () => insist(() => settleSteps(table));
     const pause = backoff(timing, stop);

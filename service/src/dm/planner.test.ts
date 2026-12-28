@@ -1,7 +1,7 @@
 import { ABILITIES, COINS, type Character, type CommandData, SKILLS } from '@dungeon/shared';
 import { DrizzleQueryError } from 'drizzle-orm/errors';
 import { beforeEach, describe, expect, it, vi } from 'vitest';
-import { module } from './fakes';
+import { mapLibrary, module } from './fakes';
 import { createCommander } from './foundry';
 import type { SavedPlan } from '../db/store';
 import { type ChapterPlan, type Draft, type Plan, emptyDraft } from './plan';
@@ -66,6 +66,7 @@ beforeEach(() => {
 
 const executor = (party = partyOf(PARTY), plan?: SavedPlan) => createPlanExecutor({
   plan,
+  maps: mapLibrary(),
   turnId: 't',
   store,
   command: createCommander({ execute: foundry.execute, game: { worldId: 'w', userId: 'u' }, signal: new AbortController().signal, timing: { retryMs: 1, maxRetryMs: 1 }, log: () => {} }),
@@ -104,7 +105,7 @@ describe('the party an encounter is weighed against', () => {
 describe('the tools of the planner', () => {
   it('are the compendiums and what saves a plan, and nothing that touches the game', () => {
     expect(PLAN_TOOLS.map(({ name }) => name).sort()).toEqual([
-      'finish_plan', 'list_compendiums', 'read_compendium', 'save_chapter', 'save_clues', 'save_encounter', 'save_goal', 'save_outline', 'save_person', 'search_compendium',
+      'finish_plan', 'list_compendiums', 'read_compendium', 'save_chapter', 'save_clues', 'save_encounter', 'save_goal', 'save_outline', 'save_person', 'search_compendium', 'search_maps',
     ]);
   });
 
@@ -344,7 +345,7 @@ describe('planning the next chapter', () => {
 
   it('has tools to save the chapter and revise what comes, and none for the goal or the truth', () => {
     expect(NEXT_PLAN_TOOLS.map(({ name }) => name).sort()).toEqual([
-      'finish_plan', 'list_compendiums', 'read_compendium', 'save_chapter', 'save_clues', 'save_encounter', 'save_later_chapters', 'save_person', 'search_compendium',
+      'finish_plan', 'list_compendiums', 'read_compendium', 'save_chapter', 'save_clues', 'save_encounter', 'save_later_chapters', 'save_person', 'search_compendium', 'search_maps',
     ]);
     const { call } = next();
     return expect(call('save_goal', GOAL)).resolves.toMatchObject({ isError: true });
@@ -429,5 +430,33 @@ describe('planning the next chapter', () => {
 
   it('asks for what the design asks', () => {
     for (const part of [/never (shown|seen)/i, /goal[^\n]*(cannot|never|does not) change/i, /save_chapter/, /save_later_chapters/, /finish_plan/, /three clues/i, /what happened/i, /found/i, /25% (over|above)[^\n]*deadly/i, /2014/]) expect(NEXT_PLAN_PROMPT).toMatch(part);
+  });
+});
+
+describe('the maps of the library', () => {
+  const RATS = encounter([{ entry: RAT, count: 3 }]);
+
+  it('can be searched while planning', async () => {
+    expect(json(await executor().call('search_maps', { query: 'cellar' }))).toMatchObject({ total: 1, maps: [{ map: 'cellar.dd2vtt' }] });
+  });
+
+  it('can be chosen for an encounter', async () => {
+    expect((await executor().call('save_encounter', { ...RATS, mapId: 'cellar.dd2vtt' })).isError).toBe(false);
+    expect(draft.encounters).toMatchObject([{ map: 'A cellar', mapId: 'cellar.dd2vtt' }]);
+  });
+
+  it('are needed for none', async () => {
+    expect((await executor().call('save_encounter', RATS)).isError).toBe(false);
+  });
+
+  it('refuses an encounter on a map that there is not', async () => {
+    const { content, isError } = await executor().call('save_encounter', { ...RATS, mapId: 'attic.dd2vtt' });
+    expect(isError).toBe(true);
+    expect(content).toMatch(/search_maps/);
+    expect(draft.encounters).toEqual([]);
+  });
+
+  it.each([PLAN_PROMPT, NEXT_PLAN_PROMPT])('are told of in the instructions', (prompt) => {
+    expect(prompt).toMatch(/search_maps.*mapId/s);
   });
 });
