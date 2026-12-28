@@ -1,7 +1,7 @@
 import type Anthropic from '@anthropic-ai/sdk';
 import { z } from 'zod';
 import { createNarration } from './narration';
-import type { DmProvider, DmRequest, DmTool, TokenCounts } from './types';
+import { type DmProvider, type DmRequest, type DmTool, type TokenCounts, contextBlocks } from './types';
 
 type Params = Parameters<Anthropic['beta']['messages']['stream']>[0];
 type Message = Anthropic.Beta.BetaMessage;
@@ -75,7 +75,7 @@ export function createAnthropicProvider(client: StreamingClient): DmProvider {
   async function run(request: DmRequest): Promise<string> {
     const narration = createNarration();
     const tools = request.tools.map(toolParam);
-    const messages: Params['messages'] = [{ role: 'user', content: request.context }];
+    const messages: Params['messages'] = [{ role: 'user', content: request.breaks?.length ? contextBlocks(request) : request.context }];
 
     for (let round = 0; round < MAX_ROUNDS; round++) {
       request.signal.throwIfAborted();

@@ -102,6 +102,15 @@ Setup: the same as in section 9, with `npm run module:install` again.
 
 - [x] Ask the DM to remove the two dead kobolds. Both should be gone from the scene, without your signing in as Game Master.
 
+## 11. Token use
+
+Setup: stop the service and run `npm start` again. The module has not changed.
+
+- [ ] Say something. Once the reply is in the chat, the `npm start` window should show a `Tokens for play` line and a `Tokens since the start` line. Neither should name `haiku`, unless that is your `GM_MODEL`.
+- [ ] Say two more things, a minute or so apart. From the second reply on, `cache write` should be clearly lower than on the first (unless that reply took many tool calls), and the totals should keep growing.
+- [ ] The DM should still remember what happened earlier, and what it has kept about the people you have met.
+- [ ] Play a fight. Turns should run as before: rolls asked of you one at a time, and nothing applied twice. The tool calls in a `Tokens for play` line may be the same as before, but `cache read` should be lower for that many calls if the DM groups them.
+
 ## If something goes wrong
 
 Note the section and step, what you typed and what appeared in chat, and copy the output of the `npm start` window. Check it for secrets before you pass it on.

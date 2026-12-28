@@ -243,6 +243,20 @@ describe('a private note', () => {
     expect(table.posts.filter(({ to }) => to?.join() === BOB)).toHaveLength(1);
   });
 
+  it('has the tokens of each reply counted in the log', async () => {
+    const { dm, requests } = start([[{ tool: 'add_gm_note', input: { text: 'x' } }, { text: 'One.' }], [{ text: 'Two.' }]]);
+    await dm.receive(chat('door one'), GAME);
+    await posted(1);
+    await dm.receive(chat('door two'), GAME);
+    await posted(2);
+    const lines = log.mock.calls.flat().filter((line) => line.startsWith('Tokens'));
+    expect(lines).toHaveLength(4);
+    expect(lines[0]).toMatch(/^Tokens for play \(some-model, 1 tool calls\): [\d,]+ input/);
+    expect(lines[3]).toMatch(/^Tokens since the start: /);
+    // The first turn is by then part of what the cache can keep.
+    expect(requests[1]?.context.slice(0, requests[1].breaks?.at(-1))).toMatch(/door one[\s\S]*One\."}\n{"yourNote":"x"}$/);
+  });
+
   it('is not written to the log', async () => {
     const { dm } = start([[{ fail: 'overloaded' }], [{ text: 'my answer' }]]);
     await dm.receive(whisper('my secret'), GAME);
@@ -266,7 +280,7 @@ describe('a turn that fails', () => {
     await dm.receive(chat('Hello'), GAME);
     await posted(1);
     expect(table.said()).toEqual([['A scream.']]);
-    expect(await gameStore(connection.db, GAME).notes(10)).toEqual(['The butler did it']);
+    expect(await gameStore(connection.db, GAME).notes(10)).toMatchObject([{ text: 'The butler did it' }]);
     expect(requests[1]?.context).toMatch(/Already done in this turn/);
   });
 

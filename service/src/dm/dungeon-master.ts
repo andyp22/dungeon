@@ -12,6 +12,7 @@ import { MEMORY, type MemoryLimits, sumUp } from './memory';
 import { CONTEXT_LIMITS, HISTORY_TURNS, NOTES, NPCS, RECAP_PROMPT, SYSTEM_PROMPT, buildContext, buildRetelling, playerStory } from './prompt';
 import type { DmProvider, DmRequest } from './providers/types';
 import { judgeSheetRoll, whyNotAnswer } from './rolls';
+import { createTokenLog } from './tokens';
 import { TOOLS } from './tools';
 
 /** How often a turn is tried before the players are told that there is no answer. */
@@ -60,6 +61,7 @@ export interface DungeonMasterOptions {
  * command that posts it comes from the turn, so the module can tell a repeat.
  */
 export function createDungeonMaster({ storeFor, provider, model, execute, log, timing = TIMING, memory = MEMORY }: DungeonMasterOptions) {
+  const tokens = createTokenLog(log);
   const stopping = new AbortController();
   const stop = stopping.signal;
   /** The games with a loop under way, and whether there may be more to do than it has seen. */
@@ -93,7 +95,7 @@ export function createDungeonMaster({ storeFor, provider, model, execute, log, t
     turn: Turn,
     purpose: 'play' | 'recap' | 'summary',
     use: (limits: { signal: AbortSignal; hold: ReturnType<typeof createClock>['hold']; fail: (error: unknown) => void }) => Promise<
-      Pick<DmRequest, 'system' | 'context'> & Partial<Pick<DmRequest, 'tools' | 'callTool'>> & { idle?: () => Promise<void> }
+      Pick<DmRequest, 'system' | 'context'> & Partial<Pick<DmRequest, 'breaks' | 'tools' | 'callTool'>> & { idle?: () => Promise<void> }
     >,
   ): Promise<string> {
     const broken = new AbortController();
@@ -101,17 +103,26 @@ export function createDungeonMaster({ storeFor, provider, model, execute, log, t
     const signal = AbortSignal.any([stop, broken.signal, clock.signal]);
     const recording: Promise<void>[] = [];
     let idle = () => Promise.resolve();
+    const used = tokens.run(purpose);
     try {
-      const { idle: toolsIdle, ...request } = await use({ signal, hold: clock.hold, fail: (error) => broken.abort(error) });
+      const {
+        idle: toolsIdle,
+        callTool = () => Promise.resolve({ content: '{"error":"There are no tools."}', isError: true }),
+        ...request
+      } = await use({ signal, hold: clock.hold, fail: (error) => broken.abort(error) });
       if (toolsIdle) idle = toolsIdle;
       signal.throwIfAborted();
       const run = provider.run({
         tools: [],
-        callTool: () => Promise.resolve({ content: '{"error":"There are no tools."}', isError: true }),
         ...request,
+        callTool: (name, input) => {
+          used.call();
+          return callTool(name, input);
+        },
         model,
         signal,
         recordUsage: (usage) => {
+          used.add(usage);
           recording.push(
             store
               .recordUsage(turn.id, purpose, provider.name, usage)
@@ -140,6 +151,7 @@ export function createDungeonMaster({ storeFor, provider, model, execute, log, t
       await idle();
       clock.stop();
       await Promise.all(recording);
+      used.done();
     }
   }
 
@@ -156,8 +168,8 @@ export function createDungeonMaster({ storeFor, provider, model, execute, log, t
         return found.actions.length ? found.steps : [];
       });
       const executor = createToolExecutor({ turn, store, command, signal, timing, earlier: steps, hold, onFatal: fail });
-      const context = buildContext({ turn, fight, companions, elsewhere, settled, twice, history, notes, npcs, summaries, steps });
-      return { system: SYSTEM_PROMPT, context, tools: TOOLS, callTool: executor.call, idle: executor.idle };
+      const built = buildContext({ turn, fight, companions, elsewhere, settled, twice, history, notes, npcs, summaries, steps });
+      return { system: SYSTEM_PROMPT, ...built, tools: TOOLS, callTool: executor.call, idle: executor.idle };
     });
 
   /** Tells what has happened, from nothing but what those who read it have seen. */

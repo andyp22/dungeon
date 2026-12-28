@@ -100,6 +100,12 @@ export interface Npc {
   agenda?: string | null | undefined;
 }
 
+/** A note of the DM's, with the turn that saved it. */
+export interface Note {
+  turnId: string;
+  text: string;
+}
+
 /** The story of older turns, for everyone or for one player and the DM. */
 export interface Summary {
   audience: string | null;
@@ -651,9 +657,9 @@ export function gameStore(db: Database, { worldId, userId }: ModuleClient) {
     },
 
     /** The latest of the DM's notes, oldest first. */
-    async notes(limit: number): Promise<string[]> {
-      const rows = await db.select({ text: gmNotes.text }).from(gmNotes).where(mine(gmNotes)).orderBy(desc(gmNotes.seq)).limit(limit);
-      return rows.reverse().map(({ text }) => text);
+    async notes(limit: number): Promise<Note[]> {
+      const rows = await db.select({ turnId: gmNotes.turnId, text: gmNotes.text }).from(gmNotes).where(mine(gmNotes)).orderBy(desc(gmNotes.seq)).limit(limit);
+      return rows.reverse();
     },
 
     /** The first finished turns that are in no summary. */

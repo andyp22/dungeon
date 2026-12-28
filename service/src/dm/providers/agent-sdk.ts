@@ -1,30 +1,37 @@
 import { mkdtemp, rm } from 'node:fs/promises';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
-import { type Options, type SDKMessage, createSdkMcpServer, query as sdkQuery, tool } from '@anthropic-ai/claude-agent-sdk';
+import { Readable } from 'node:stream';
+import { type Options, type SDKMessage, type SDKUserMessage, createSdkMcpServer, query as sdkQuery, tool } from '@anthropic-ai/claude-agent-sdk';
 import { clip } from '@dungeon/shared';
 import { untilAborted } from '../../abort';
-import type { DmProvider, DmRequest, TokenCounts } from './types';
+import { type DmProvider, type DmRequest, type TokenCounts, contextBlocks } from './types';
 
 /** The SDK's `query`, checked against 0.3.358. */
-export type QueryFn = (params: { prompt: string; options: Options }) => AsyncIterable<SDKMessage>;
+export type QueryFn = (params: { prompt: string | AsyncIterable<SDKUserMessage>; options: Options }) => AsyncIterable<SDKMessage>;
 
 const SERVER = 'game';
 const PREFIX = `mcp__${SERVER}__`;
 const MAX_TURNS = 60;
 /** A tool may wait for a player. Given here, as the SDK's own limit can be lowered from outside. */
 const TOOL_TIMEOUT_MS = 24 * 60 * 60_000;
+/**
+ * How long the cache lasts. Set, not left to the SDK: the API refuses a mark that lasts longer than
+ * one before it, so the SDK's marks and the one on the context must agree.
+ */
+const CACHE_TTL = '1h';
 
 /**
  * Never passed on: what would send the run somewhere other than the user's sign-in, such as an API
  * key, another address or a cloud provider, and the service's own secrets.
  */
-const WITHHELD = /^(ANTHROPIC_|CLAUDE_CODE_USE_|CLAUDE_CODE_SKIP_|AWS_BEARER_TOKEN_BEDROCK$|CLAUDECODE$|(TEST_)?DATABASE_URL$|BRIDGE_|FOUNDRY_)/i;
+const WITHHELD = /^(ANTHROPIC_|CLAUDE_CODE_USE_|CLAUDE_CODE_SKIP_|AWS_BEARER_TOKEN_BEDROCK$|CLAUDECODE$|(TEST_)?DATABASE_URL$|BRIDGE_|FOUNDRY_|FORCE_PROMPT_CACHING_5M$)/i;
 
 /** The whole environment of the SDK's process: what is given replaces its own. */
 const sdkEnvironment = (env: Record<string, string | undefined>) => ({
   ...Object.fromEntries(Object.entries(env).filter(([name]) => !WITHHELD.test(name))),
   CLAUDE_CODE_DISABLE_AUTO_MEMORY: '1',
+  CLAUDE_CODE_PROMPT_CACHE_TTL: CACHE_TTL,
   ENABLE_CLAUDEAI_MCP_SERVERS: 'false',
   // Tool search would hide the game tools until the model went looking for them.
   ENABLE_TOOL_SEARCH: 'false',
@@ -50,6 +57,12 @@ const gameServer = ({ tools, callTool }: DmRequest) =>
       }),
     ),
   });
+
+/** A string cannot say where the cache is to be marked: that takes a message of several blocks. */
+function promptOf(request: DmRequest): Parameters<QueryFn>[0]['prompt'] {
+  if (!request.breaks?.length) return request.context;
+  return Readable.from([{ type: 'user', message: { role: 'user', content: contextBlocks(request, CACHE_TTL) }, parent_tool_use_id: null } satisfies SDKUserMessage]);
+}
 
 function checkTools(tools: string[], needed: boolean) {
   const others = tools.filter((name) => !needed || !name.startsWith(PREFIX));
@@ -156,7 +169,7 @@ export function createAgentSdkProvider(
     let messages: AsyncIterator<SDKMessage> | undefined;
     try {
       messages = query({
-        prompt: request.context,
+        prompt: promptOf(request),
         options: {
           model: request.model,
           systemPrompt: request.system,
@@ -169,6 +182,8 @@ export function createAgentSdkProvider(
           skills: [],
           plugins: [],
           persistSession: false,
+          // Given, so that Claude Code does not ask a model for one, with all the DM was given.
+          title: 'Dungeon Master',
           permissionMode: 'dontAsk',
           // A player's text is not to be read as slash commands or file references.
           verbatimPrompts: true,
