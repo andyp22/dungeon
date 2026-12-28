@@ -298,7 +298,11 @@ export const commands = {
    * except those to keep, by name or id. Refused while there is a fight.
    */
   remove_monsters: {
-    args: z.strictObject({ keep: z.array(z.string().min(1).max(LIMITS.name)).max(LIMITS.creatures) }),
+    args: z.strictObject({
+      keep: z.array(z.string().min(1).max(LIMITS.name)).max(LIMITS.creatures),
+      /** Monsters of the DM to take away though they were kept or never fought. */
+      remove: z.array(z.string().min(1).max(LIMITS.name)).max(LIMITS.creatures).optional(),
+    }),
     data: z.strictObject({ removed: z.array(title).max(LIMITS.creatures), kept: z.array(title).max(LIMITS.creatures) }),
   },
   /**

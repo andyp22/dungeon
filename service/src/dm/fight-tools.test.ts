@@ -423,6 +423,12 @@ describe('the fight', () => {
     expect(store.events.at(-1)).toEqual({ kind: 'removed', data: { who: ['Goblin 1'] }, hidden: true });
   });
 
+  it('can take away one that was kept before, by name', async () => {
+    foundry.answers.remove_monsters = () => ({ removed: ['Goblin 2'], kept: [] });
+    expect(json(await executor().call('remove_monsters', { remove: ['Goblin 2'] }))).toEqual({ removed: ['Goblin 2'], kept: [] });
+    expect(args('remove_monsters')).toEqual([{ keep: [], remove: ['Goblin 2'] }]);
+  });
+
   it('can wait for a player', async () => {
     await executor().call('pause_fight', { reason: 'Does Tordek react?' });
     expect(store.paused).toBe(true);

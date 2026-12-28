@@ -56,6 +56,24 @@ describe('after a fight', () => {
     expect(tokens()).toEqual([other?.name]);
   });
 
+  it('takes away one that was kept before, once it is named', async () => {
+    const [goblin, other] = await bring(GOBLIN, { count: 2 });
+    await (await fight(goblin?.id ?? '', other?.id ?? ''))();
+    await removeMonsters({ keep: [goblin?.id ?? '', other?.id ?? ''] });
+    expect(await removeMonsters({ keep: [] })).toEqual({ removed: [], kept: [] });
+    expect(await removeMonsters({ keep: [], remove: ['goblin 1'] })).toEqual({ removed: ['Goblin 1'], kept: [] });
+    expect(tokens()).toEqual(['Goblin 2']);
+    // Again, after a crash: it is gone, and that is no mistake.
+    expect(await removeMonsters({ keep: [], remove: ['goblin 1'] })).toEqual({ removed: [], kept: [] });
+  });
+
+  it('takes away none that the DM did not make, however it is named', async () => {
+    addToken(cave, { actorId: wolf.id, name: 'Wolf of the user' });
+    await expect(removeMonsters({ keep: [], remove: ['Wolf of the user'] })).rejects.toThrow(Rejection);
+    await expect(removeMonsters({ keep: [], remove: [hero.id] })).rejects.toThrow(Rejection);
+    expect(tokens()).toEqual(['Wolf of the user']);
+  });
+
   it('finishes what was cut off after the tokens were gone', async () => {
     const [goblin] = await bring();
     await (await fight(goblin?.id ?? ''))();

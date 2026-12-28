@@ -390,16 +390,19 @@ export const FIGHT_TOOLS: readonly ToolDefinition[] = [
   act({
     name: 'remove_monsters',
     description:
-      'Clears up after a fight: takes everyone you brought in who fought, dead or alive, or who died without one, off the map and out of Foundry, with their sheets. That cannot be undone, so first look at what they carried (read_creature) and give the loot and the experience with grant_reward. Name in keep whoever still matters, such as a prisoner or an enemy who got away. The party, and what the user made, always stays.',
-    schema: z.strictObject({ keep: z.array(z.string().trim().min(1).max(100)).max(LIMITS.creatures).default([]).describe('The names or ids of those who stay') }),
-    same: once,
+      'Clears up after a fight: takes everyone you brought in who fought, dead or alive, or who died without one, off the map and out of Foundry, with their sheets. That cannot be undone, so first look at what they carried (read_creature) and give the loot and the experience with grant_reward. Name in keep whoever still matters, such as a prisoner or an enemy who got away. What you keep stays for good: to take it away later, such as a body once it was searched, name it in remove. The party, and what the user made, always stays.',
+    schema: z.strictObject({
+      keep: z.array(z.string().trim().min(1).max(100)).max(LIMITS.creatures).default([]).describe('The names or ids of those who stay'),
+      remove: z.array(z.string().trim().min(1).max(100)).max(LIMITS.creatures).default([]).describe('The names or ids of monsters you brought in that are to go although you kept them before, or they never fought'),
+    }),
+    same: ({ remove }) => (remove.length ? { remove: remove.map((one) => one.toLowerCase()).sort() } : {}),
     prepare: async (ask) => {
       const { fight } = await ask('read_scene', {});
       if (fight) throw new Refused('The fight is still under way. End it with end_combat first');
       return {};
     },
-    run: async ({ id, change }, { keep }) => {
-      const cleared = await change(id, 'remove_monsters', { keep });
+    run: async ({ id, change }, { keep, remove }) => {
+      const cleared = await change(id, 'remove_monsters', { keep, ...(remove.length && { remove }) });
       return { value: cleared, events: cleared.removed.length ? [{ kind: 'removed', data: { who: cleared.removed }, hidden: true }] : [] };
     },
   }),

@@ -85,16 +85,22 @@ First, as your Game Master user: make a scene named "Forest road" with walls and
 
 Setup: close Foundry, run `npm run module:install -- E:/Foundry/UserData`, start Foundry and the world again, then `npm start`. Join only as your Player user.
 
-- [ ] The game should be unpaused without your signing in as Game Master.
-- [ ] As your Game Master user, untick a companion in Choose companions, save, and tick it again. As your Player user you should see its sheet in the Actors tab.
-- [ ] Untick it, save, then type "who is travelling with me?". The DM should not count it among your companions.
-- [ ] Tick it again. Replies should show quotation marks without backslashes.
-- [ ] In a fight, type an attack two-handed, and answer the card from your sheet **one-handed**. Within a few seconds you should be told that the card asks for Two-Handed. Do it once more: you should be told again.
-- [ ] Roll it two-handed from the sheet. The card should close.
-- [ ] Set **Seconds to wait for a player** to 30. With no roll card open, attack from your sheet and do nothing. The DM should react after about 30 seconds, plus its thinking time. Set it back to 8. If nothing happens, note the time.
-- [ ] Stand behind a wall, out of sight of all enemies. Their turns should not damage you with arrows or aimed spells.
-- [ ] Outside a fight, have a monster that the DM brought in die, then ask the DM to remove it. It should be gone from the scene and the Actors tab.
-- [ ] Ask for a long rest with a hurt companion. The DM should rest the companion and ask you to rest your own character.
+- [x] The game should be unpaused without your signing in as Game Master.
+- [x] As your Game Master user, untick a companion in Choose companions, save, and tick it again. As your Player user you should see its sheet in the Actors tab.
+- [x] Untick it, save, then type "who is travelling with me?". The DM should not count it among your companions.
+- [x] Tick it again. Replies should show quotation marks without backslashes.
+- [x] In a fight, type an attack two-handed, and answer the card from your sheet **one-handed**. Within a few seconds you should be told that the card asks for Two-Handed. Do it once more: you should be told again.
+- [x] Roll it two-handed from the sheet. The card should close.
+- [x] Set **Seconds to wait for a player** to 30. With no roll card open, attack from your sheet and do nothing. The DM should react after about 30 seconds, plus its thinking time. Set it back to 8. If nothing happens, note the time.
+- [x] Stand behind a wall, out of sight of all enemies. Their turns should not damage you with arrows or aimed spells.
+- [x] Outside a fight, have a monster that the DM brought in die, then ask the DM to remove it. It should be gone from the scene and the Actors tab. **Notes:** There were two dead kobolds that the DM was unable to remove. It responded: `(I still can't delete them, but I've moved them out from under you. You were standing on Kobold 1 and Kobold 2, stacked on the same square in the doorway. They now lie 10 and 15 feet inside the tunnel, so Magicus has the square to himself. To get rid of them completely, click each one in Foundry and press Delete. If you aren't allowed to, whoever runs the table can do it.)`
+- [x] Ask for a long rest with a hurt companion. The DM should rest the companion and ask you to rest your own character.
+
+## 10. Removing what was kept
+
+Setup: the same as in section 9, with `npm run module:install` again.
+
+- [ ] Ask the DM to remove the two dead kobolds. Both should be gone from the scene, without your signing in as Game Master.
 
 ## If something goes wrong
 

@@ -162,7 +162,7 @@ The DM starts the fight, puts the enemies on the map and asks you to roll initia
 - **At 0 hit points** monsters die. You and the companions fall unconscious and make death saving throws, you on a card.
 - If you can react in the turn of another, the DM can stop and ask. The fight waits until you answer.
 
-After the fight the DM gives you experience and loot, and then removes the monsters it brought in that took part, from the scene and from the Actors tab. One it brought in that died without a fight is removed the same way. It keeps those that still matter, such as a prisoner or an enemy who got away. It never removes your own actors, companions, or tokens you placed or copied. Monsters from before this version are not marked as the DM's, so delete those with your Game Master user. If the fight ever stands still, type something, and the DM goes on. It also stops by itself after 40 replies in a row without a word from you.
+After the fight the DM gives you experience and loot, and then removes the monsters it brought in that took part, from the scene and from the Actors tab. One it brought in that died without a fight is removed the same way. Ask it in chat to take away one that it kept, such as a body you have searched. It keeps those that still matter, such as a prisoner or an enemy who got away. It never removes your own actors, companions, or tokens you placed or copied. Monsters from before this version are not marked as the DM's, so delete those with your Game Master user. If the fight ever stands still, type something, and the DM goes on. It also stops by itself after 40 replies in a row without a word from you.
 
 ### Stop
 
