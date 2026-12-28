@@ -1,21 +1,24 @@
 import { createHash, randomUUID } from 'node:crypto';
+import type { Creature } from '@dungeon/shared';
 import { z } from 'zod';
 import { sleep } from '../abort';
-import { type GameStore, type Step, type Turn, storableJson } from '../db/store';
+import { type DoneAction, type GameStore, type Step, type Turn, storableJson } from '../db/store';
 import type { RunCommand } from './foundry';
+import { rolledTwice } from './hits';
 import type { ToolOutcome } from './providers/types';
-import { type Acting, type Look, type Outcome, Refused, TOOLS, type ToolDefinition, Uncertain } from './tools';
+import { TOOLS } from './tools';
+import { type Acting, type Look, type Outcome, Refused, type Target, type ToolDefinition, Uncertain, isUse } from './tool';
 
 /** More calls than any honest turn needs. */
-export const MAX_CALLS = 40;
+export const MAX_CALLS = 100;
 
 type ActTool = Extract<ToolDefinition, { kind: 'act' }>;
 
 export interface Table {
-  turn: Pick<Turn, 'id' | 'privateTo'>;
+  turn: Pick<Turn, 'id' | 'privateTo' | 'fight'>;
   store: Pick<
     GameStore,
-    'runStep' | 'openStep' | 'openSteps' | 'closeStep' | 'dropStep' | 'addRollRequest' | 'rollPosted' | 'rollStatus' | 'closeRoll'
+    'runStep' | 'openStep' | 'openSteps' | 'closeStep' | 'dropStep' | 'addRollRequest' | 'rollPosted' | 'rollStatus' | 'closeRoll' | 'takeActions' | 'actionsFor' | 'settledInRound' | 'exchanges'
   >;
   command: RunCommand;
   /** Ends a wait for a player. What is unfinished then goes on when the turn is played again. */
@@ -25,7 +28,7 @@ export interface Table {
     pollMs: number;
     /** How long to wait for a roll. */
     rollMs: number;
-    /** How long after the player wrote something instead they are reminded to roll. */
+    /** How long after the player wrote or did something else instead they are reminded to roll. */
     remindMs: number;
     /** How long to wait at least, so that a roll made while the service was away can come in. */
     resendMs: number;
@@ -34,7 +37,7 @@ export interface Table {
 
 const UNCERTAIN = {
   uncertain: true,
-  note: 'Foundry broke off in the middle, so this may or may not have been applied, in whole or in part. Do not do it again. Look at the character with read_characters, and tell the players what you find if it matters.',
+  note: 'Foundry broke off in the middle, so this may or may not have been applied, in whole or in part. Do not do it again. Look at read_scene or read_characters, and tell the players what you find if it matters.',
 };
 
 /** Runs one step until it has come to an end, and gives the result on record. */
@@ -46,42 +49,44 @@ async function perform({ turn, store, command, signal, timing }: Table, tool: Ac
     throw answer.code === 'rejected' ? new Refused(answer.message) : new Uncertain(answer.message);
   };
 
-  const ask: Acting['ask'] = async (actorId, { reason, ...request }) => {
-    await store.addRollRequest(turn.id, { requestId: id, actorId, ...request });
+  const ask: Acting['ask'] = async (actorId, { reason, ...request }, part = '') => {
+    const requestId = `${id}${part}`;
+    await store.addRollRequest(turn.id, { requestId, actorId, ...request });
     let shown = true;
     try {
-      const { asked } = await change(`${id}-card`, 'post_roll_request', {
-        requestId: id, actorId, ...request, ...(reason !== undefined && { reason }), ...(turn.privateTo !== null && { to: turn.privateTo }),
+      const { asked } = await change(`${requestId}-card`, 'post_roll_request', {
+        requestId, actorId, ...request, ...(reason !== undefined && { reason }), ...(turn.privateTo !== null && { to: turn.privateTo }),
       });
-      await store.rollPosted(id, asked);
+      await store.rollPosted(requestId, asked);
       const since = Date.now();
       let reminded = false;
       for (;;) {
-        const { result, closed, waitedMs, typedMs } = await store.rollStatus(id);
+        const { result, closed, waitedMs, typedMs } = await store.rollStatus(requestId);
         if (result || closed) break;
         if (Date.now() - since >= timing.resendMs) {
           if (waitedMs > timing.rollMs) break;
           if (!reminded && typedMs !== null && typedMs > timing.remindMs) {
             reminded = true;
             // Asked again after a restart, and posted once. The wait does not depend on it.
-            await command(`${id}-reminder`, 'remind_roll', { requestId: id });
+            await command(`${requestId}-reminder`, 'remind_roll', { requestId });
           }
         }
         await sleep(timing.pollMs, signal);
         signal.throwIfAborted();
       }
     } catch (error) {
-      if (error instanceof Refused) await store.closeRoll(id);
+      if (error instanceof Refused) await store.closeRoll(requestId);
       if (!(error instanceof Uncertain)) throw error;
       shown = false;
     }
-    const roll = await store.closeRoll(id);
-    const { typedMs } = await store.rollStatus(id);
+    const rolls = await store.closeRoll(requestId);
+    const { typedMs } = await store.rollStatus(requestId);
     // Only for show: a late click is refused in any case.
-    await command(`${id}-close`, 'close_roll_request', { requestId: id, outcome: roll ? 'rolled' : 'withdrawn' });
-    if (roll) return { rolled: true, roll };
+    await command(`${requestId}-close`, 'close_roll_request', { requestId, outcome: rolls ? 'rolled' : 'withdrawn' });
+    const [roll] = rolls ?? [];
+    if (roll) return { rolled: true, roll, rolls: rolls ?? [] };
     if (!shown) return { rolled: false, why: 'the card may not have been shown' };
-    return { rolled: false, why: typedMs === null ? 'nobody rolled' : 'the player wrote something but did not roll' };
+    return { rolled: false, why: typedMs === null ? 'nobody rolled' : 'the player wrote or did something else but did not roll' };
   };
 
   let outcome: Outcome;
@@ -96,13 +101,27 @@ async function perform({ turn, store, command, signal, timing }: Table, tool: Ac
   return store.closeStep(turn.id, seq, storableJson(outcome.value), outcome.events);
 }
 
+const targetSchema = z.object({ id: z.string(), name: z.string(), kind: z.enum(['player', 'companion', 'other']).optional() });
+
 /** The stored input, if the tool can still use it. A newer version of the service may want another. */
 function readInput(tool: ActTool, stored: unknown): unknown {
-  const input = z.looseObject({ character: z.strictObject({ id: z.string(), name: z.string() }).optional() }).safeParse(stored).data;
+  const input = z.looseObject({ prepared: z.unknown().optional() }).safeParse(stored).data;
   if (!input) return undefined;
-  const { character } = input;
-  const parsed = tool.schema.safeParse({ ...input, ...(character && { character: character.id }) }).data;
-  return parsed && { ...parsed, ...(character && { character }) };
+  const { prepared, ...rest } = input;
+  const found: Record<string, unknown> = {};
+  const asked: Record<string, unknown> = { ...rest };
+  for (const field of Object.keys(tool.refs)) {
+    const value = rest[field];
+    if (value === undefined) continue;
+    const targets = z.array(targetSchema).safeParse(Array.isArray(value) ? value : [value]).data;
+    if (!targets) return undefined;
+    // What was stored before creatures had kinds was about characters of players.
+    const whole = targets.map((target) => ({ kind: 'player' as const, ...target }));
+    found[field] = Array.isArray(value) ? whole : whole[0];
+    asked[field] = Array.isArray(value) ? whole.map(({ id }) => id) : whole[0]?.id;
+  }
+  const parsed = tool.schema.safeParse(asked).data;
+  return parsed && { ...parsed, ...found, ...(prepared !== undefined && { prepared }) };
 }
 
 /**
@@ -122,16 +141,36 @@ export async function settleSteps(table: Table): Promise<void> {
 
 const baseOf = (name: string, identity: unknown) => `${name}:${createHash('sha256').update(JSON.stringify(identity)).digest('hex')}`;
 
-/** Finds the character the model means. */
-async function findCharacter(look: Look, wanted: string) {
-  const { characters } = await look('read_characters', {});
-  const same = (name: string) => name.trim().toLowerCase() === wanted.trim().toLowerCase();
-  const byId = characters.find(({ id }) => id === wanted);
-  const matches = byId ? [byId] : characters.filter(({ name }) => same(name));
-  const [match, another] = matches;
-  if (another) throw new Refused(`Several characters have that name. Use the id: ${matches.map(({ id, name }) => `${id} (${name})`).join(', ')}`);
-  if (!match) throw new Refused(`There is no player character called ${wanted}. There are: ${characters.map(({ name }) => name).join(', ') || 'none'}`);
-  return { id: match.id, name: match.name };
+const WHO = {
+  any: () => true,
+  party: ({ kind }: Creature) => kind !== 'other',
+  player: ({ kind }: Creature) => kind === 'player',
+};
+const NOT_THEM = {
+  any: '',
+  party: 'That can only be done for one of the party.',
+  player: 'That is only for the character of a player. You roll for everyone else, with roll_npc and its character.',
+};
+
+/** Puts those the model means in the place of their names or ids. */
+async function findCreatures(refs: ActTool['refs'], look: Look, input: Record<string, unknown>): Promise<Record<string, unknown>> {
+  const fields = Object.entries(refs).filter(([field]) => input[field] !== undefined);
+  if (!fields.length) return input;
+  const { creatures } = await look('read_scene', {});
+  const find = (wanted: string, who: keyof typeof WHO): Target => {
+    const same = (name: string) => name.trim().toLowerCase() === wanted.trim().toLowerCase();
+    const byId = creatures.find(({ id }) => id === wanted);
+    const matches = byId ? [byId] : creatures.filter(({ name }) => same(name));
+    const [match, another] = matches;
+    if (another) throw new Refused(`Several have that name. Use the id: ${matches.map(({ id, name }) => `${id} (${name})`).join(', ')}`);
+    if (!match) throw new Refused(`There is nobody called ${wanted} here. There are: ${creatures.map(({ name }) => name).join(', ') || 'none'}`);
+    if (!WHO[who](match)) throw new Refused(`${match.name}: ${NOT_THEM[who]}`);
+    return { id: match.id, name: match.name, kind: match.kind };
+  };
+  return { ...input, ...Object.fromEntries(fields.map(([field, who]) => {
+    const value = input[field] as string | string[];
+    return [field, Array.isArray(value) ? value.map((wanted) => find(wanted, who)) : find(value, who)];
+  })) };
 }
 
 /**
@@ -175,15 +214,65 @@ export function createToolExecutor({ onFatal, hold, earlier, ...table }: Table &
     };
   }
 
-  /** The answer to a call that would do again what earlier attempts did to this character, or null. */
-  function doneBefore({ name }: ActTool, { character, further_to }: Record<string, unknown>): object | null {
-    const idOf = (target: unknown) => (target as { id?: string } | undefined)?.id;
-    const before = earlier.filter((step) => step.name === name && idOf((step.input as { character?: unknown }).character) === idOf(character));
-    if (!before.length || further_to === before.length) return null;
+  /**
+   * The answer to a call that would do again what was done already, or null: by an earlier attempt,
+   * by a player in Foundry, or by an earlier turn in the same round of a fight that a player then
+   * did once more in the other way. The code cannot tell a second attack from the same one, so the
+   * model has to say which it is.
+   */
+  async function doneBefore(tool: ActTool, input: Record<string, unknown>): Promise<object | null> {
+    const repeats = new Set(tool.repeats(input));
+    const leavesOne = ({ name, input: stored }: Step, keys: Set<string>) => {
+      const done = TOOLS.find((candidate): candidate is ActTool => candidate.kind === 'act' && candidate.name === name);
+      return done?.leaves(stored as Record<string, unknown>).some((key) => keys.has(key)) ?? false;
+    };
+    const before = earlier.filter((step) => leavesOne(step, repeats));
+
+    // They can have come in since the turn began.
+    const { own, elsewhere } = await store.actionsFor(turn.id);
+    const matches = (action: DoneAction) => tool.sameAction?.(input, action) ?? false;
+    const mine = own.filter(matches);
+    const open = elsewhere.filter((action) => matches(action) || (tool.settles?.(input, action) ?? false));
+
+    const keys = [turn.fight, ...[...own, ...elsewhere].map(({ fight }) => fight)];
+    const settled = await store.settledInRound(turn.id, keys);
+    // Done with cards first, and then with the sheet: the actor is one who has just used the sheet.
+    const actors = new Set([...own, ...elsewhere].filter(({ action }) => isUse(action)).map(({ creatureId }) => `use:${creatureId}`));
+    const byCard = tool.settles ? settled.steps.filter((step) => step.name === 'use_item' && leavesOne(step, actors) && leavesOne(step, repeats)) : [];
+    // Done with the sheet first, and then told in words.
+    const bySheet = tool.name === 'use_item' ? settled.actions.filter(matches) : [];
+
+    // One hit whose damage was rolled with a card and with the sheet.
+    const twice = { steps: [] as Step[], actions: [] as DoneAction[] };
+    if (tool.name === 'apply_damage' || tool.name === 'heal') {
+      const turns = await store.exchanges(turn.id, keys);
+      const now = turns.pop() ?? { actions: [], steps: [] };
+      const found = rolledTwice([...turns, { ...now, actions: own }], tool.name, (input.character as Target).id);
+      const known = new Set(before.map(({ key }) => key));
+      twice.steps = found.steps.filter((step) => !(now.steps.includes(step) && known.has(step.key)));
+      if (twice.steps.length) twice.actions = found.actions.filter((action) => !mine.includes(action));
+    }
+
+    const steps = [...before, ...byCard, ...twice.steps];
+    const theirs = [...mine, ...open, ...bySheet, ...twice.actions];
+    const count = steps.length + theirs.length;
+    if (!count || input.further_to === count) return null;
+    // Only what the model is told of here. The rest waits for the next turn.
+    const heard = [...mine, ...twice.actions];
+    if (heard.length) await store.takeActions(turn.id, heard.map(({ actionId }) => actionId));
     return {
       alreadyDone: true,
-      note: `Earlier attempts at this turn already did this to this character, and it counts. What you asked for now was not applied. Below is what was asked for then and what came of it: go by that. Only for a separate change that comes on top of all of it, call again with further_to ${before.length}.`,
-      earlier: before.map(({ input, result }) => ({ call: input, result })),
+      note: [
+        ...(before.length ? ['Earlier attempts at this turn already did this, and it counts. Below is what was asked for then and what came of it: go by that.'] : []),
+        ...(byCard.length ? ['You already did this with use_item in an earlier reply in this round, for this actor and this target, and its damage was applied then. What the player rolled on the sheet since is most likely the same attack once more: then do nothing about it.'] : []),
+        ...(twice.steps.length ? ['The damage or healing of this hit was rolled twice, with a card you asked for and on the sheet, and it was applied already. Do nothing about the second roll, unless it belongs to another attack that hit and is not settled.'] : []),
+        ...(mine.length ? ['The player has done this in Foundry already, and it counts (inFoundry). Go by what they did, and do with your other tools what follows from it, such as the damage of an attack that hits.'] : []),
+        ...(open.length ? ['A player did this in Foundry in the open (inFoundry). It is settled in your next public reply. Do nothing about it here, and answer the private note.'] : []),
+        ...(bySheet.length ? ['The player did this on the sheet earlier in this round (inFoundry), and you have settled that. Their words are most likely about the same.'] : []),
+        `What you asked for now was not applied. Only for a separate one that comes on top of all of it, call again with further_to ${count}.`,
+      ].join(' '),
+      ...(steps.length && { earlier: steps.map(({ input: call, result }) => ({ call, result })) }),
+      ...(theirs.length && { inFoundry: theirs.map(({ creatureName, action }) => ({ who: creatureName, ...action })) }),
     };
   }
 
@@ -208,17 +297,19 @@ export function createToolExecutor({ onFatal, hold, earlier, ...table }: Table &
       if (tool.kind === 'save') {
         result = await store.runStep(turn.id, { key: count(input), name, input }, (changes) => tool.run(changes, input));
       } else if (tool.kind === 'look') {
-        result = await hold(() => tool.run(look, input));
+        result = await hold(async () => tool.run(look, await findCreatures(tool.refs, look, input)));
       } else {
         result = await hold(async () => {
-          const found = typeof input.character === 'string' ? { ...input, character: await findCharacter(look, input.character) } : input;
-          const repeated = tool.adds ? doneBefore(tool, found) : null;
+          const found = await findCreatures(tool.refs, look, input);
+          const repeated = tool.adds ? await doneBefore(tool, found) : null;
           if (repeated) return repeated;
-          const key = tool.identity(found);
-          if (!tool.adds) return act(tool, { name, input: found }, count(key));
-          // Its place in the whole turn.
-          const { length } = earlier.filter((step) => step.key.startsWith(`${baseOf(name, key)}#`));
-          return act(tool, { name, input: found }, count(key, length));
+          const identity = tool.identity(found);
+          // Of what adds up, its place in the whole turn.
+          const key = count(identity, tool.adds ? earlier.filter((step) => step.key.startsWith(`${baseOf(name, identity)}#`)).length : 0);
+          // What it depends on is settled before it is written down, so that it goes on alike after a crash.
+          const known = earlier.some((step) => step.key === key);
+          const prepared = known ? undefined : await tool.prepare?.(look, found, turn);
+          return act(tool, { name, input: { ...found, ...(prepared !== undefined && { prepared }) } }, key);
         });
       }
       return { content: JSON.stringify(result), isError: false };

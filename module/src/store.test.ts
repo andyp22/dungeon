@@ -31,6 +31,13 @@ describe('the record in the browser of the DM', () => {
     expect(await (await open()).handledMessages([])).toEqual(new Set(['old', 'typed-while-away']));
   });
 
+  it('counts the rolls and cards from before they were passed on as handled, once', async () => {
+    await (await open()).handledMessages(['old']);
+    // A newer version passes on more kinds of messages.
+    expect(await (await open()).handledMessages(['old', 'typed'], ['roll'])).toEqual(new Set(['old', 'roll']));
+    expect(await (await open()).handledMessages([], ['later'])).toEqual(new Set(['old', 'roll']));
+  });
+
   it('does the same for an empty chat log', async () => {
     await (await open()).handledMessages([]);
     expect(await (await open()).handledMessages(['typed-while-away'])).toEqual(new Set());

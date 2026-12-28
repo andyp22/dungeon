@@ -1,0 +1,87 @@
+import { describe, expect, it } from 'vitest';
+import { PROTOCOL_VERSION, creatureIdSchema, parseCommand, parseModuleMessage } from './index';
+
+const ACTOR = 'actor00000000001';
+const TOKEN = 'scene00000000001.token00000000001';
+const accepts = (name: string, args: unknown) => parseCommand({ type: 'command', id: 'c1', name, args }).ok;
+const reads = (message: object) => parseModuleMessage(JSON.stringify(message)).ok;
+
+it('has a protocol of its own', () => {
+  expect(PROTOCOL_VERSION).toBe(5);
+});
+
+it.each([[ACTOR, true], [TOKEN, true], ['Goblin', false], [`${TOKEN}.${ACTOR}`, false], [`${ACTOR}.`, false]])('whether %s names a creature: %s', (id, valid) => {
+  expect(creatureIdSchema.safeParse(id).success).toBe(valid);
+});
+
+describe('the commands of a scene and a fight', () => {
+  it.each([
+    ['apply_damage', { actorId: TOKEN, parts: [{ amount: 3, type: 'fire' }], magical: false }],
+    ['set_condition', { actorId: TOKEN, condition: 'concentrating', active: false }],
+    ['read_scene', {}],
+    ['read_creature', { creatureId: TOKEN, page: 1 }],
+    ['activate_scene', { sceneId: 'scene00000000001' }],
+    ['activate_scene', { entry: 'Compendium.a.b.Scene.abcdefghij123456' }],
+    ['spawn', { entry: 'Compendium.a.b.Actor.abcdefghij123456', count: 3, at: { col: 4, row: 2 }, disposition: 'hostile', onMap: true }],
+    ['spawn', { creatureId: ACTOR, count: 1, disposition: 'friendly', onMap: true }],
+    ['create_companion', { entry: 'Compendium.a.b.Actor.abcdefghij123456', name: 'Mira' }],
+    ['move_token', { creatureId: TOKEN, path: [{ col: 1, row: 0 }] }],
+    ['start_combat', { fighters: [{ creatureId: ACTOR, initiative: 14 }, { creatureId: TOKEN }], surprised: [TOKEN] }],
+    ['next_turn', { fightId: 'fight00000000001', round: 1, combatant: 'combatant0000001' }],
+    ['end_combat', { fightId: 'fight00000000001' }],
+    ['use_item', { creatureId: TOKEN, item: 'Scimitar', targets: [ACTOR], advantage: 'normal', roll: true }],
+    ['use_item', { creatureId: ACTOR, item: 'Fire Bolt', activity: 'attack', targets: [], slotLevel: 2, mode: 'thrown', advantage: 'normal', bonus: '1d4', roll: false }],
+    ['roll_for', { creatureId: TOKEN, roll: { kind: 'save', ability: 'dex' }, advantage: 'normal' }],
+  ])('%s takes %o', (name, args) => {
+    expect(accepts(name, args)).toBe(true);
+  });
+
+  it.each([
+    ['a scene that is neither here nor in a compendium', 'activate_scene', {}],
+    ['a creature from two places', 'spawn', { entry: 'x', creatureId: ACTOR, count: 1, disposition: 'hostile', onMap: true }],
+    ['a crowd', 'spawn', { entry: 'x', count: 500, disposition: 'hostile', onMap: true }],
+    ['a square off the map', 'move_token', { creatureId: TOKEN, path: [{ col: -1, row: 0 }] }],
+    ['a move to nowhere', 'move_token', { creatureId: TOKEN, path: [] }],
+    ['a fight without fighters', 'start_combat', { fighters: [], surprised: [] }],
+    ['a tenth level slot', 'use_item', { creatureId: TOKEN, item: 'Wish', targets: [], slotLevel: 10, advantage: 'normal', roll: true }],
+    ['plain dice for a creature', 'roll_for', { creatureId: TOKEN, roll: { kind: 'dice', formula: '1d4' }, advantage: 'normal' }],
+  ])('%s is refused', (_case, name, args) => {
+    expect(accepts(name, args)).toBe(false);
+  });
+
+  it.each([
+    { kind: 'initiative' },
+    { kind: 'attack', item: 'item000000000001', activity: 'attack0000000001', mode: 'twoHanded' },
+    { kind: 'damage', item: 'item000000000001', activity: 'attack0000000001', critical: true, scaling: 2 },
+  ])('a card can ask for %o', (roll) => {
+    expect(accepts('post_roll_request', { requestId: 'r', actorId: ACTOR, roll, advantage: 'normal' })).toBe(true);
+  });
+});
+
+const fight = {
+  id: 'fight00000000001', round: 1, turn: 'combatant0000001',
+  order: [{ combatant: 'combatant0000001', creature: ACTOR, name: 'Tordek', kind: 'player', initiative: 14, canAct: true, defeated: false }],
+};
+const roll = { formula: '1d8 + 3', total: 8, dice: [{ faces: 8, results: [{ result: 5, active: true }] }], type: 'slashing' };
+const action = {
+  type: 'action', messageId: 'message000000001', author: { userId: 'player0000000001', name: 'Ann', isGm: false },
+  creature: { id: ACTOR, name: 'Tordek' }, private: false,
+};
+
+describe('what the module tells of a fight', () => {
+  it.each([
+    ['a fight', { type: 'fight', fight }],
+    ['no fight', { type: 'fight', fight: null }],
+    ['an item used', { ...action, action: { kind: 'use', item: 'Longsword', activity: 'attack', spellLevel: null, targets: [{ id: TOKEN, name: 'Goblin', ac: 15 }] } }],
+    ['a roll', { ...action, action: { kind: 'roll', roll: 'damage', item: 'Longsword', rolls: [roll], targets: [] } }],
+    ['a move', { ...action, action: { kind: 'move', from: { col: 1, row: 1 }, to: { col: 3, row: 1 }, feet: 10 } }],
+    ['hit points', { ...action, action: { kind: 'hp', before: { value: 9, temp: 0 }, after: { value: 4, temp: 0 } } }],
+  ])('%s is read', (_case, message) => {
+    expect(reads(message)).toBe(true);
+  });
+
+  it('refuses a roll no honest dice give', () => {
+    const forged = { ...roll, dice: [{ faces: 8, results: [{ result: 80, active: true }] }] };
+    expect(reads({ ...action, action: { kind: 'roll', roll: 'damage', item: null, rolls: [forged], targets: [] } })).toBe(false);
+  });
+});

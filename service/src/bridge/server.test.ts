@@ -27,6 +27,8 @@ const applied = { type: 'command-result' as const, id: 'c1', ok: true as const, 
 
 const onChat = vi.fn<(event: unknown, client: unknown) => Promise<void>>();
 const onRoll = vi.fn<(event: unknown, client: unknown) => Promise<void>>();
+const onAction = vi.fn<(event: unknown, client: unknown) => Promise<void>>();
+const onFight = vi.fn();
 const onConnect = vi.fn();
 const log = vi.fn();
 let bridge: Bridge;
@@ -73,12 +75,15 @@ beforeEach(async () => {
   vi.clearAllMocks();
   onChat.mockResolvedValue();
   onRoll.mockResolvedValue();
+  onAction.mockResolvedValue();
   bridge = await startBridge({
     host: '127.0.0.1',
     port: 0,
     token: TOKEN,
     onChat,
     onRoll,
+    onAction,
+    onFight,
     onConnect,
     log,
     timing: { helloMs: 100, pingMs: 20, pongMs: 100, commandMs: 400, chatRetryMs: 10 },
@@ -225,6 +230,17 @@ describe('chat', () => {
   });
 });
 
+it('keeps nothing of what was taken for as long as the connection lasts', async () => {
+  const warned = vi.fn();
+  process.on('warning', warned);
+  const client = await module();
+  for (let i = 0; i < 15; i++) client.send({ ...chat, messageId: `message0000000${String(i).padStart(2, '0')}` });
+  await client.got('chat-received', 15);
+  await new Promise((resolve) => setTimeout(resolve, 10));
+  process.off('warning', warned);
+  expect(warned).not.toHaveBeenCalled();
+});
+
 it('hands over a roll like chat: confirmed once it is taken, and tried again until then', async () => {
   const roll = {
     type: 'roll-result' as const, messageId: 'message000000003', requestId: 'r1', author: chat.author, actor: { id: 'actor00000000001', ownedByAuthor: true },
@@ -321,11 +337,30 @@ describe('a command', () => {
   });
 });
 
+it('hands over what a player did in Foundry until it is kept', async () => {
+  const action = {
+    type: 'action' as const, messageId: 'message000000004', author: chat.author, creature: { id: 'actor00000000001', name: 'Tordek' }, private: false,
+    action: { kind: 'move' as const, from: { col: 0, row: 0 }, to: { col: 1, row: 0 }, feet: 5 },
+  };
+  onAction.mockRejectedValueOnce(new Error('database away'));
+  const client = await module();
+  client.send(action);
+  await client.got('chat-received');
+  expect(onAction.mock.calls).toEqual([[action, GAME], [action, GAME]]);
+});
+
+it('tells how the fight stands, with no answer', async () => {
+  const client = await module();
+  client.send({ type: 'fight', fight: null });
+  await vi.waitFor(() => expect(onFight).toHaveBeenCalledExactlyOnceWith(null, GAME));
+  expect(client.received).toHaveLength(1);
+});
+
 it('listens on the given host only', () => {
   expect(bridge.address).toBe('127.0.0.1');
 });
 
 it('fails to start when the port is taken', async () => {
-  const again = startBridge({ host: '127.0.0.1', port: bridge.port, token: TOKEN, onChat, onRoll, onConnect, log });
+  const again = startBridge({ host: '127.0.0.1', port: bridge.port, token: TOKEN, onChat, onRoll, onAction, onFight, onConnect, log });
   await expect(again).rejects.toThrow(/EADDRINUSE/);
 });

@@ -1,4 +1,4 @@
-import { type ChatEvent, LIMITS, MAX_PAYLOAD_BYTES, type RollData, type RollResultEvent, clip, parseModuleMessage } from '@dungeon/shared';
+import { type ActionEvent, type ChatEvent, LIMITS, MAX_PAYLOAD_BYTES, type RollData, type RollResultEvent, clip, parseModuleMessage } from '@dungeon/shared';
 
 /** What the bridge needs of a chat message. Read from Foundry in `foundry.ts`. */
 export interface ChatLogEntry {
@@ -16,6 +16,8 @@ export interface ChatLogEntry {
   /** The roll request it says it answers. */
   answers: string | null;
   rolls: RollData[];
+  /** What its author did with a sheet, without being asked. */
+  action: ActionEvent | null;
 }
 
 /**

@@ -8,9 +8,10 @@ export interface Store {
   putCommand(id: string, command: StoredCommand): Promise<void>;
   /**
    * Chat messages that need no forwarding any more. The first time in a world, `existing` (the chat
-   * log from before the DM came) is recorded as handled.
+   * log from before the DM came) is recorded as handled. The same goes for `actions`, the rolls and
+   * cards of players, which earlier versions of the module did not pass on.
    */
-  handledMessages(existing: string[]): Promise<Set<string>>;
+  handledMessages(existing: string[], actions?: string[]): Promise<Set<string>>;
   addHandledMessage(id: string): Promise<void>;
 }
 
@@ -48,11 +49,17 @@ export async function openStore(browser: IDBFactory, worldId: string, userId: st
   return {
     getCommand: (id) => settled(read(COMMANDS).get(id) as IDBRequest<StoredCommand | undefined>),
     putCommand: (id, command) => write([COMMANDS], (tx) => void tx.objectStore(COMMANDS).put(command, id)),
-    async handledMessages(existing) {
+    async handledMessages(existing, actions) {
       if (!(await settled(read(META).get('started')))) {
         await write([META, MESSAGES], (tx) => {
           tx.objectStore(META).put(true, 'started');
           for (const id of existing) tx.objectStore(MESSAGES).put(true, id);
+        });
+      }
+      if (actions && !(await settled(read(META).get('actions')))) {
+        await write([META, MESSAGES], (tx) => {
+          tx.objectStore(META).put(true, 'actions');
+          for (const id of actions) tx.objectStore(MESSAGES).put(true, id);
         });
       }
       return new Set((await settled(read(MESSAGES).getAllKeys())) as string[]);

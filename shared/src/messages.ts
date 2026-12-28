@@ -2,9 +2,10 @@ import { z } from 'zod';
 import { foundryIdSchema, requestIdSchema } from './ids';
 import { describeIssues } from './issues';
 import { LIMITS } from './limits';
+import { creatureIdSchema, fightSchema, hpSchema, placeSchema } from './scene';
 
 /** Raise this when a change to these messages or to a command would break the other side. */
-export const PROTOCOL_VERSION = 4;
+export const PROTOCOL_VERSION = 5;
 
 /** The WebSocket close code when a newer DM client takes over. The older one must not come back. */
 export const CLOSE_REPLACED = 4001;
@@ -111,7 +112,13 @@ const rollsDice = (formula: string) => /(?<![a-z])d[\d(]/i.test(formula.replace(
 
 /** An evaluated roll. Flat amounts have no dice: a 2014 unarmed strike does 1 + Strength. */
 export const rollSchema = z
-  .strictObject({ formula: z.string().max(LIMITS.formula), total: z.number(), dice: z.array(dieSchema).max(LIMITS.dice) })
+  .strictObject({
+    formula: z.string().max(LIMITS.formula),
+    total: z.number(),
+    dice: z.array(dieSchema).max(LIMITS.dice),
+    /** Of damage or healing, as `dnd5e` calls it. */
+    type: z.string().max(64).optional(),
+  })
   .refine(({ formula, dice }) => dice.length > 0 || !rollsDice(formula), 'has a total but not the dice in its formula');
 
 /**
@@ -129,7 +136,45 @@ const rollResultSchema = z.strictObject({
   rolls: z.array(rollSchema).min(1).max(LIMITS.rolls),
 });
 
+const title = z.string().max(LIMITS.name);
+const targetSchema = z.strictObject({ id: creatureIdSchema.nullable(), name: title, ac: z.number().nullable() });
+const targets = z.array(targetSchema).max(LIMITS.targets);
+
+/**
+ * Something a person did in Foundry on their own, without being asked: used an item, rolled with a
+ * sheet, moved a token or changed hit points. The first two are read from chat messages, which the
+ * player's client wrote, so they can be forged as a roll result can. Sent again until
+ * `chat-received`; `messageId` is that of the chat message, or one the module made up.
+ */
+const actionSchema = z.strictObject({
+  type: z.literal('action'),
+  messageId: foundryIdSchema,
+  author: authorSchema,
+  /** One that the author owns. */
+  creature: z.strictObject({ id: creatureIdSchema, name: title }),
+  /** The other players have not seen it. */
+  private: z.boolean(),
+  action: z.discriminatedUnion('kind', [
+    z.strictObject({ kind: z.literal('use'), item: title, activity: title.nullable(), spellLevel: z.number().nullable(), targets }),
+    z.strictObject({
+      kind: z.literal('roll'),
+      /** What `dnd5e` calls it: attack, damage, save, skill, ability. */
+      roll: z.string().max(64),
+      item: title.nullable(),
+      rolls: z.array(rollSchema).min(1).max(LIMITS.rolls),
+      targets,
+    }),
+    z.strictObject({ kind: z.literal('move'), from: placeSchema, to: placeSchema, feet: z.number() }),
+    z.strictObject({ kind: z.literal('hp'), before: hpSchema, after: hpSchema }),
+  ]),
+});
+
+/** The fight as it stands. Sent on every connection and after every change; the last one counts. */
+const fightMessageSchema = z.strictObject({ type: z.literal('fight'), fight: fightSchema.nullable() });
+
 const moduleMessageSchema = z.discriminatedUnion('type', [
+  actionSchema,
+  fightMessageSchema,
   helloSchema,
   pongSchema,
   commandResultSchema,
@@ -151,7 +196,7 @@ const refusedSchema = z.strictObject({
 /** An ordinary message because a browser cannot see WebSocket ping frames. */
 const pingSchema = z.strictObject({ type: z.literal('ping'), seq });
 
-/** The service has taken charge of a `chat` or `roll-result` event. The module will not send it again. */
+/** The service has taken charge of a `chat`, `roll-result` or `action` event. The module will not send it again. */
 const chatReceivedSchema = z.strictObject({ type: z.literal('chat-received'), messageId: foundryIdSchema });
 
 /**
@@ -181,6 +226,8 @@ export type CommandEnvelope = z.infer<typeof commandSchema>;
 export type CommandResult = z.infer<typeof commandResultSchema>;
 export type ChatEvent = z.infer<typeof chatSchema>;
 export type RollResultEvent = z.infer<typeof rollResultSchema>;
+export type ActionEvent = z.infer<typeof actionSchema>;
+export type PlayerAction = ActionEvent['action'];
 export type RollData = z.infer<typeof rollSchema>;
 
 export type Parsed<Message> = { ok: true; message: Message } | { ok: false; error: string };

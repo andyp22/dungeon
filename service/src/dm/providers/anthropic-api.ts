@@ -21,7 +21,7 @@ export interface StreamingClient {
 
 const MAX_TOKENS = 32_000;
 /** More requests than any honest turn needs. */
-const MAX_ROUNDS = 30;
+const MAX_ROUNDS = 60;
 
 // The tool executor checks every input against the schema, so the tools need not be strict.
 const toolParam = ({ name, description, schema }: DmTool) => ({

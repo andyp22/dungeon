@@ -106,6 +106,7 @@ describe('the Agent SDK provider', () => {
     expect(options).toMatchObject({
       model: 'some-model',
       systemPrompt: 'the rules',
+      maxTurns: 60,
       tools: [],
       allowedTools: gameTools,
       strictMcpConfig: true,

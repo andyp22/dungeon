@@ -180,6 +180,7 @@ describe('a compendium that is not ticked', () => {
     search: await search('sock', { compendium }),
     read: await outcome(() => library.read({ entry: at, page: 1 })),
     item: await outcome(() => library.item(at)),
+    scene: await outcome(() => library.entry(at, 'Scene')),
   });
 
   it('is the same as one that does not exist, from the moment it is unticked', async () => {
@@ -199,6 +200,17 @@ describe('a compendium that is not ticked', () => {
     unticked = ['adv.book', 'adv.adventure'];
     await search('');
     for (const each of [packs[2], packs[4]]) for (const method of [each?.getDocuments, each?.getIndex, each?.getDocument]) expect(method).not.toHaveBeenCalled();
+  });
+});
+
+describe('a creature or a scene to bring in', () => {
+  it('is taken from an allowed compendium only, and must be what was asked for', async () => {
+    const at = await entry('gobbo chief');
+    expect((await library.entry(at, 'Actor')).entry).toBe(at);
+    await expect(library.entry(at, 'Scene')).rejects.toThrow(/not a scene/);
+    await expect(library.entry(await entry('magic sock'), 'Actor')).rejects.toThrow(/not a creature/);
+    unticked = ['sys.monsters'];
+    await expect(library.entry(at, 'Actor')).rejects.toThrow(Rejection);
   });
 });
 

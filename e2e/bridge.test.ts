@@ -3,7 +3,7 @@ import { mkdtempSync, rmSync } from 'node:fs';
 import { networkInterfaces, tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { fileURLToPath } from 'node:url';
-import { type ChatEvent, MODULE_ID } from '@dungeon/shared';
+import { type ChatEvent, type CommandData, type Creature, type Fight, MODULE_ID } from '@dungeon/shared';
 import type { Browser, Page } from 'playwright';
 import { afterAll, beforeAll, describe, expect, it, vi } from 'vitest';
 import { installModule } from '../module/build/install.ts';
@@ -11,6 +11,7 @@ import { type Bridge, type ModuleClient, startBridge } from '../service/src/brid
 import { gameStore } from '../service/src/db/store';
 import { migrateDatabase } from '../service/src/db/migrate';
 import { TIMING, createDungeonMaster } from '../service/src/dm/dungeon-master';
+import type { DmProvider } from '../service/src/dm/providers/types';
 import { CANNED, type FakeStep, createFakeProvider } from '../service/src/dm/providers/fake';
 import { runKeeper } from '../service/src/keeper/keeper';
 import { createSignIn } from '../service/src/keeper/sign-in';
@@ -39,18 +40,18 @@ let connected: ModuleClient | null = null;
 let stopKeeper = async () => {};
 
 /** Has the fake DM answer chat from now on, as GM_PROVIDER=fake does, or by a script. */
-function startDm(script?: FakeStep[][], timing = TIMING) {
+function startDm(script?: FakeStep[][] | DmProvider, timing = TIMING) {
   if (!database || !connected) throw new Error('not ready');
   const { db } = database;
   dm = createDungeonMaster({
     storeFor: (game) => gameStore(db, game),
-    provider: createFakeProvider(script),
+    provider: script && 'run' in script ? script : createFakeProvider(script),
     model: 'none',
     execute: (command, game) => (bridge ? bridge.execute(command, game) : Promise.reject(new Error('no bridge'))),
     log,
     timing,
   });
-  dm.wake(connected);
+  dm.receiveFight(lastFight, connected);
 }
 async function stopDm() {
   await dm?.stop();
@@ -64,6 +65,8 @@ const signIn = (who: { user: string; password: string } = DM) =>
     profileDir,
   })(new AbortController().signal);
 
+let lastFight: Fight | null = null;
+let actionsHeard = 0;
 async function openBridge() {
   bridge = await startBridge({
     host: '127.0.0.1',
@@ -74,6 +77,15 @@ async function openBridge() {
       chats.push(event);
     },
     onRoll: (event, game) => (dm ? dm.receiveRoll(event, game) : Promise.reject(new Error('no DM'))),
+    onAction: async (event, game) => {
+      if (!dm) throw new Error('no DM');
+      await dm.receiveAction(event, game);
+      actionsHeard++;
+    },
+    onFight: (fight, game) => {
+      lastFight = fight;
+      dm?.receiveFight(fight, game);
+    },
     onConnect: (game) => {
       connected = game;
       dm?.wake(game);
@@ -320,16 +332,17 @@ describe('the fake DM', () => {
   });
 });
 
+/** Runs in the browser of a Game Master of their own, never the DM's. */
+async function asGamemaster<Result>(work: (page: Page) => Promise<Result>) {
+  const page = await visit(GAMEMASTER);
+  try {
+    return await work(page);
+  } finally {
+    await page.context().close();
+  }
+}
+
 describe('rolls, state and compendiums', () => {
-  /** Runs in the browser of a Game Master of their own, never the DM's. */
-  const asGamemaster = async <Result>(work: (page: Page) => Promise<Result>) => {
-    const page = await visit(GAMEMASTER);
-    try {
-      return await work(page);
-    } finally {
-      await page.context().close();
-    }
-  };
   const hitPoints = () =>
     player.evaluate(() => {
       const { actors } = game as unknown as { actors: { getName: (name: string) => { system: { attributes: { hp: { value: number } } } } | undefined } };
@@ -423,6 +436,284 @@ describe('rolls, state and compendiums', () => {
       await tick(true);
       await vi.waitFor(async () => expect(await search()).toBeGreaterThan(0));
     });
+  });
+});
+
+describe('a fight', () => {
+  type Tool = (name: string, input: object) => Promise<Record<string, unknown>>;
+  type Scene = CommandData<'read_scene'>;
+  const calls: { name: string; result: Record<string, unknown> }[] = [];
+  const contexts: string[] = [];
+  let goblin = '';
+  /** Runs once the DM has been told of an attack from the sheet, and before it settles that: no tool tells it of what comes in then. */
+  let during: () => Promise<unknown> = () => Promise.resolve();
+
+  /** Whether the DM asks for the damage of an attack on the sheet with a card, which it is told not to. */
+  let asksForDamage = false;
+
+  const near = ({ at }: Creature) => [-1, 0, 1].flatMap((col) => [-1, 0, 1].map((row) => ({ col: (at?.col ?? 0) + col, row: (at?.row ?? 0) + row }))).filter(({ col, row }) => col !== at?.col || row !== at?.row);
+  const foe = ({ creatures }: Scene) => creatures.find(({ name, conditions }) => name.startsWith('Goblin') && !conditions.includes('dead')) as Creature;
+  async function closeIn(tool: Tool, who: string) {
+    const scene = (await tool('read_scene', {})) as unknown as Scene;
+    const { at } = scene.creatures.find(({ name }) => name === who) as Creature;
+    const target = foe(scene);
+    if (near(target).some(({ col, row }) => col === at?.col && row === at.row)) return target;
+    for (const square of near(target)) if (!(await tool('move_token', { character: who, path: [square] })).error) return target;
+    throw new Error('no way to the goblin');
+  }
+  /** Plays everyone but the player, until it is the turn of the player. */
+  async function playOn(tool: Tool) {
+    for (;;) {
+      const { fight } = (await tool('read_scene', {})) as unknown as Scene;
+      const fighter = fight?.order.find(({ combatant }) => combatant === fight.turn);
+      if (!fight || !fighter || fighter.kind === 'player') return;
+      if (fighter.kind === 'companion') await tool('use_item', { character: 'Test Mira', item: 'Longsword', targets: [(await closeIn(tool, 'Test Mira')).name] });
+      else await tool('use_item', { character: fighter.name, item: 'Shortbow', targets: ['Test Dwarf'] });
+      await tool('next_turn', { ends: fighter.name, round: fight.round });
+    }
+  }
+  /** Plays by the rules, as far as this fight needs them, and by what it is told. */
+  const fighterDm: DmProvider = {
+    name: 'fake',
+    run: async ({ context, callTool }) => {
+      contexts.push(context);
+      const now = context.split('## To answer now')[1] ?? '';
+      const tool: Tool = async (name, input) => {
+        const result = JSON.parse((await callTool(name, input)).content) as Record<string, unknown>;
+        calls.push({ name, result });
+        return result;
+      };
+      if (now.includes('We enter the cave')) {
+        await tool('activate_scene', { scene: 'Test Cave' });
+        await tool('spawn_tokens', { character: 'Test Dwarf', at: { col: 2, row: 2 } });
+        await tool('spawn_tokens', { character: 'Test Mira', at: { col: 2, row: 4 } });
+        await tool('spawn_tokens', { entry: goblin, count: 2, at: { col: 6, row: 3 } });
+        for (const character of ['Goblin 1', 'Goblin 2']) await tool('heal', { character, amount: 200, temporary: true });
+        await tool('start_combat', { fighters: ['Test Dwarf', 'Test Mira', 'Goblin 1', 'Goblin 2'] });
+        await playOn(tool);
+        return 'Goblins! Your turn.';
+      }
+      if (now.includes('I strike again')) {
+        await tool('use_item', { character: 'Test Dwarf', item: 'Longsword', targets: [(await closeIn(tool, 'Test Dwarf')).name] });
+        return 'You swing your sword.';
+      }
+      if (now.includes('We win')) {
+        await tool('end_combat', { outcome: 'The goblins ran away.' });
+        return 'It is quiet.';
+      }
+      if (asksForDamage && /"rolled":"(attack|damage)"/.test(now)) {
+        const again = !now.includes('"rolled":"attack"');
+        const amount = again ? 3 : Number((await tool('request_roll', { character: 'Test Dwarf', roll: { kind: 'dice', formula: '1d8' } })).total);
+        await tool('apply_damage', { character: 'Goblin 1', damage: [{ amount, type: 'slashing' }] });
+        return again ? 'That was the same hit.' : 'Your card hits home.';
+      }
+      if (now.includes('"rolled":"damage"')) {
+        await tool('use_item', { character: 'Test Dwarf', item: 'Longsword', targets: ['Goblin 1'] });
+        await during();
+        during = () => Promise.resolve();
+        await tool('apply_damage', { character: 'Goblin 1', damage: [{ amount: 6, type: 'slashing' }] });
+        await playOn(tool);
+        return 'You hit the goblin.';
+      }
+      if (now.includes('"rolled":"attack"')) return 'You swing once more.';
+      await playOn(tool);
+      return 'The others fight on. Your turn.';
+    },
+  };
+  const said = (text: string) => vi.waitFor(async () => expect(await countInChat(text)).toBeGreaterThan(0), { timeout: 90_000, interval: 200 });
+  const state = async () => {
+    if (!bridge || !connected) throw new Error('no bridge');
+    const answer = await bridge.execute({ id: `look-${randomBytes(8).toString('hex')}`, name: 'read_scene', args: {} }, connected);
+    if (!answer.ok) throw new Error(answer.error.message);
+    return answer.data as Scene;
+  };
+  const turnOf = async (name: string) => {
+    await vi.waitFor(async () => {
+      const { fight } = await state();
+      expect(fight?.order.find(({ combatant }) => combatant === fight.turn)?.name).toBe(name);
+    }, { timeout: 60_000, interval: 300 });
+  };
+  /** What a player does with the token and the sheet, against the first goblin. */
+  const useSheet = (what: { move?: boolean; attack?: boolean; damage: boolean }) =>
+    player.evaluate(async ({ move, attack: swing = true, damage }) => {
+      const { canvas: map, game: world } = globalThis as unknown as {
+        canvas: { ready: boolean; tokens: { placeables: { name: string; document: { x: number; y: number; move: (to: object) => Promise<unknown> }; setTarget: (on: boolean, options: object) => void }[] } };
+        game: { actors: { getName: (name: string) => { items: { getName: (name: string) => { system: { activities: { getByType: (type: string) => { rollAttack: (...args: object[]) => Promise<unknown>; rollDamage: (...args: object[]) => Promise<unknown> }[] } } } } } } };
+      };
+      const token = (name: string) => {
+        const found = map.tokens.placeables.find((placeable) => placeable.name === name);
+        if (!found) throw new Error(`no ${name} on the map`);
+        return found;
+      };
+      const { x, y } = token('Test Dwarf').document;
+      if (move) await token('Test Dwarf').document.move({ x, y: y - 100 });
+      token('Goblin 1').setTarget(true, { releaseOthers: true });
+      const [attack] = world.actors.getName('Test Dwarf').items.getName('Longsword').system.activities.getByType('attack');
+      if (swing) await attack?.rollAttack({}, { configure: false }, {});
+      if (damage) await attack?.rollDamage({}, { configure: false }, {});
+    }, what);
+  /** Presses the button of every card that comes until `done`. */
+  const rollCardsUntil = async (done: () => Promise<boolean>) => {
+    const until = Date.now() + 90_000;
+    while (!(await done())) {
+      if (Date.now() > until) throw new Error('it did not come to an end');
+      const button = player.locator('#chat [data-dungeon-roll]:not([disabled])').last();
+      if (await button.count()) await button.click({ timeout: 2_000 }).catch(() => {});
+      await new Promise((resolve) => setTimeout(resolve, 300));
+    }
+  };
+
+  it('is set up: a scene, a sword, and a companion that the user marks in the settings', async () => {
+    if (!bridge || !connected) throw new Error('no bridge');
+    await asGamemaster(async (page) => {
+      await page.evaluate(async () => {
+        const { Actor, Scene: Scenes, game: world } = globalThis as unknown as {
+          Actor: { create: (data: object) => Promise<unknown> };
+          Scene: { create: (data: object) => Promise<unknown> };
+          game: {
+            actors: { getName: (name: string) => { update: (data: object) => Promise<unknown>; createEmbeddedDocuments: (type: string, data: object[]) => Promise<unknown> } };
+            packs: { get: (id: string) => { getDocuments: () => Promise<{ name: string; toObject: () => object }[]> } };
+          };
+        };
+        const sword = (await world.packs.get('dnd5e.items').getDocuments()).find(({ name }) => name === 'Longsword')?.toObject();
+        if (!sword) throw new Error('there is no longsword');
+        await Actor.create({ name: 'Test Mira', type: 'character', system: { attributes: { hp: { value: 200, max: 200 } } } });
+        await world.actors.getName('Test Dwarf').update({ 'system.attributes.hp': { value: 200, max: 200 } });
+        for (const name of ['Test Dwarf', 'Test Mira']) await world.actors.getName(name).createEmbeddedDocuments('Item', [sword]);
+        await Scenes.create({ name: 'Test Cave', width: 2000, height: 1500, padding: 0.25, grid: { type: 1, size: 100, distance: 5, units: 'ft' } });
+      });
+      await page.evaluate(async (key) => {
+        const { settings } = game as unknown as { settings: { menus: Map<string, { type: new () => { render: (options: object) => Promise<unknown> } }> } };
+        const Menu = settings.menus.get(key)?.type;
+        if (!Menu) throw new Error('there is no such menu');
+        await new Menu().render({ force: true });
+      }, `${MODULE_ID}.companions`);
+      const form = page.locator(`#${MODULE_ID}-companions`);
+      await form.locator('label', { hasText: 'Test Mira' }).locator('input').check();
+      await form.locator('button[type="submit"]').click();
+      await form.waitFor({ state: 'detached' });
+    });
+    const { creatures } = await state();
+    expect(creatures.map(({ name, kind }) => [name, kind])).toEqual([['Test Dwarf', 'player'], ['Test Mira', 'companion']]);
+    const found = await bridge.execute({ id: 'find-goblin', name: 'search_compendium', args: { query: 'goblin', compendium: 'dnd5e.monsters', page: 1 } }, connected);
+    if (!found.ok) throw new Error(found.error.message);
+    goblin = (found.data as CommandData<'search_compendium'>).hits.find(({ name }) => name === 'Goblin')?.entry ?? '';
+    expect(goblin).not.toBe('');
+  });
+
+  it('starts on the map, with the initiative the player rolls, and comes to the turn of the player by itself', async () => {
+    startDm(fighterDm, { ...TIMING, settleMs: 2_000 });
+    await type('We enter the cave');
+    await rollCardsUntil(async () => (await countInChat('Goblins! Your turn.')) > 0);
+    await turnOf('Test Dwarf');
+    const { creatures, scene } = await state();
+    expect(scene?.name).toBe('Test Cave');
+    expect(creatures.filter(({ at }) => at).map(({ name }) => name).sort()).toEqual(['Goblin 1', 'Goblin 2', 'Test Dwarf', 'Test Mira']);
+    expect(calls.filter(({ result }) => result.uncertain)).toEqual([]);
+  });
+
+  it('takes what the player does in Foundry once, and plays the companion and the monsters after that', async () => {
+    const before = (await state()).creatures;
+    const round = (await state()).fight?.round ?? 0;
+    const seen = calls.length;
+    await useSheet({ move: true, damage: true });
+    // Once more while the DM is still busy with the first.
+    during = async () => {
+      const heard = actionsHeard;
+      await useSheet({ damage: false });
+      await vi.waitFor(() => expect(actionsHeard).toBeGreaterThan(heard), { timeout: 20_000 });
+    };
+    await said('You hit the goblin.');
+    const mine = calls.slice(seen);
+    expect(contexts.find((context) => context.split('## To answer now')[1]?.includes('"rolled":"damage"'))).toMatch(/"moved"[\s\S]*"rolled":"attack","item":"Longsword"[\s\S]*"name":"Goblin 1"/);
+    // The DM's own attempt to make the same attack is stopped, and what follows from it is not.
+    expect(mine.find(({ name }) => name === 'use_item')?.result).toMatchObject({ alreadyDone: true });
+    const after = (await state()).creatures;
+    const temporary = (list: Creature[]) => list.find(({ name }) => name === 'Goblin 1')?.hp.temp ?? 0;
+    expect(temporary(before) - temporary(after)).toBe(6);
+    await said('You swing once more.');
+    expect(contexts.at(-1)?.split('## To answer now')[1]?.match(/"rolled":"attack"/g)).toHaveLength(1);
+    await turnOf('Test Dwarf');
+
+    await player.evaluate(() => (game as unknown as { combat: { nextTurn: () => Promise<unknown> } }).combat.nextTurn());
+    await said('The others fight on. Your turn.');
+    await turnOf('Test Dwarf');
+    expect((await state()).fight?.round).toBe(round + 1);
+    const actors = calls.slice(seen).filter(({ name, result }) => name === 'use_item' && !result.alreadyDone).map(({ result }) => result.who);
+    expect(actors.sort()).toEqual(['Goblin 1', 'Goblin 2', 'Test Mira']);
+  });
+
+  it('applies one hit once when its damage is rolled on a card and on the sheet', async () => {
+    const temporary = async () => (await state()).creatures.find(({ name }) => name === 'Goblin 1')?.hp.temp ?? 0;
+    const before = await temporary();
+    const seen = calls.length;
+    asksForDamage = true;
+    await useSheet({ damage: false });
+    const button = player.locator('#chat [data-dungeon-roll]:not([disabled])').last();
+    await button.waitFor({ timeout: 60_000 });
+    const heard = actionsHeard;
+    await useSheet({ attack: false, damage: true });
+    await vi.waitFor(() => expect(actionsHeard).toBeGreaterThan(heard), { timeout: 20_000 });
+    await button.click();
+    await said('Your card hits home.');
+    await said('That was the same hit.');
+    asksForDamage = false;
+    const mine = calls.slice(seen);
+    const rolled = Number(mine.find(({ name }) => name === 'request_roll')?.result.total);
+    expect(mine.filter(({ name }) => name === 'apply_damage').map(({ result }) => result.alreadyDone)).toEqual([undefined, true]);
+    expect(before - (await temporary())).toBe(rolled);
+
+    // On to the next round.
+    const { fight } = await state();
+    await player.evaluate(() => (game as unknown as { combat: { nextTurn: () => Promise<unknown> } }).combat.nextTurn());
+    await vi.waitFor(async () => expect((await state()).fight?.round).toBe((fight?.round ?? 0) + 1), { timeout: 60_000, interval: 300 });
+    await vi.waitFor(async () => expect(await countInChat('The others fight on. Your turn.')).toBe(2), { timeout: 60_000, interval: 300 });
+    await turnOf('Test Dwarf');
+  });
+
+  it('carries out what the player types, with cards for the dice, and ends', async () => {
+    const seen = calls.length;
+    await type('I strike again');
+    await rollCardsUntil(async () => (await countInChat('You swing your sword.')) > 0);
+    const used = calls.slice(seen).find(({ name }) => name === 'use_item')?.result as { who: string; targets: { hit?: boolean; took?: number; rolled?: boolean }[] };
+    expect(used).toMatchObject({ who: 'Test Dwarf', targets: [{ hit: expect.any(Boolean) as boolean }] });
+    expect(used.targets[0]?.rolled).toBeUndefined();
+    if (used.targets[0]?.hit) expect(used.targets[0].took).toBeGreaterThan(0);
+
+    // The same attack once more, on the sheet: what the cards did is not applied again.
+    const temporary = async () => (await state()).creatures.find(({ name }) => name === 'Goblin 1')?.hp.temp;
+    const before = await temporary();
+    const since = calls.length;
+    await useSheet({ damage: true });
+    await vi.waitFor(async () => expect(await countInChat('You hit the goblin.')).toBe(2), { timeout: 60_000, interval: 200 });
+    expect(calls.slice(since).filter(({ name }) => name === 'use_item' || name === 'apply_damage').map(({ result }) => result.alreadyDone)).toEqual([true, true]);
+    expect(await temporary()).toBe(before);
+
+    await type('We win');
+    await said('It is quiet.');
+    expect((await state()).fight).toBeNull();
+    await stopDm();
+
+    if (!database || !connected) throw new Error('not ready');
+    const events = (await gameStore(database.db, connected).history(60)).flatMap((turn) => turn.events);
+    const taken = events.filter(({ kind }) => kind === 'use').flatMap(({ data }) => data.targets as { name: string; took?: number }[]).filter(({ name }) => name === 'Test Dwarf').reduce((sum, { took = 0 }) => sum + took, 0);
+    expect((await state()).creatures.find(({ name }) => name === 'Test Dwarf')?.hp.value).toBe(200 - taken);
+    // What monsters roll stays with the DM.
+    const known = await player.evaluate(() => JSON.stringify([...game.messages].filter(({ content }) => content.includes('Shortbow'))));
+    expect(known).toBe('[]');
+  });
+
+  it('gives the party a companion from a compendium, whose sheet has nothing for the Game Master', async () => {
+    if (!bridge || !connected) throw new Error('no bridge');
+    const made = await bridge.execute({ id: 'make-companion', name: 'create_companion', args: { entry: goblin, name: 'Test Pip' } }, connected);
+    if (!made.ok) throw new Error(made.error.message);
+    expect((await state()).creatures).toEqual(expect.arrayContaining([expect.objectContaining({ name: 'Test Pip', kind: 'companion' })]));
+    const sheet = await player.evaluate(() => {
+      const pip = (game as unknown as { actors: { getName: (name: string) => { items: { size: number }; toObject: () => { system: { details: { biography: unknown } } } } | undefined } }).actors.getName('Test Pip');
+      return { items: pip?.items.size, biography: pip?.toObject().system.details.biography };
+    });
+    expect(sheet.items).toBeGreaterThan(0);
+    expect(sheet.biography).toEqual({ value: '', public: '' });
   });
 });
 

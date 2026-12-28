@@ -19,7 +19,7 @@ function element<Tag extends keyof HTMLElementTagNameMap>(page: Document, tag: T
 export function compendiumForm(page: Document, packs: Iterable<FoundryPack>, unticked: string[]): HTMLElement {
   const form = element(page, 'div', '', { class: 'standard-form scrollable', style: 'max-height: 70vh; overflow-y: auto' });
   form.append(
-    element(page, 'p', 'The Dungeon Master can search and read the ticked compendiums, and give items from them. Players see none of this.', { class: 'hint' }),
+    element(page, 'p', 'The Dungeon Master can search and read the ticked compendiums, and bring items, monsters, companions and scenes from them into the game. Players see none of this.', { class: 'hint' }),
   );
   const groups = Map.groupBy([...packs], ({ metadata }) => metadata.packageName);
   for (const [name, group] of [...groups].sort(([a], [b]) => a.localeCompare(b, 'en'))) {
@@ -81,6 +81,67 @@ export function compendiumMenu() {
   };
 }
 
+/** A checkbox for each actor that could join the party. Those the DM made as monsters are left out, and one it made as a companion stays when it is let go. */
+export function companionForm(page: Document, actors: Iterable<FoundryActor>): HTMLElement {
+  const form = element(page, 'div', '', { class: 'standard-form scrollable', style: 'max-height: 70vh; overflow-y: auto' });
+  form.append(element(
+    page, 'p',
+    'The Dungeon Master plays the ticked actors as members of the party: they act, talk and fight on their own. Leave your own character unticked.', { class: 'hint' },
+  ));
+  const own = [...actors].filter((actor) => {
+    const { kindOf, spawn, companion } = actor.flags?.[MODULE_ID] ?? {};
+    return (actor.type === 'character' || actor.type === 'npc') && (companion !== undefined || (kindOf === undefined && spawn === undefined));
+  });
+  for (const actor of own.sort((a, b) => a.name.localeCompare(b.name, 'en'))) {
+    const label = element(page, 'label', '', { style: 'display: flex; gap: 0.5em; align-items: center' });
+    const box = element(page, 'input', '', { type: 'checkbox', name: actor.id });
+    box.checked = actor.flags?.[MODULE_ID]?.companion === true;
+    label.append(box, element(page, 'span', actor.name), element(page, 'small', `(${actor.type})`));
+    form.append(label);
+  }
+  if (!own.length) form.append(element(page, 'p', 'There are no actors in this world yet.'));
+  const footer = element(page, 'footer', '', { class: 'form-footer' });
+  footer.append(element(page, 'button', 'Save', { type: 'submit' }));
+  form.append(footer);
+  return form;
+}
+
+/** Marks and unmarks the actors as the form has them. A companion has one sheet, so its tokens must not have copies of it. */
+export async function companionsAfter(form: HTMLElement): Promise<void> {
+  const boxes = new Map([...form.querySelectorAll<HTMLInputElement>('input[type="checkbox"]')].map(({ name, checked }) => [name, checked]));
+  for (const actor of game.actors) {
+    const companion = boxes.get(actor.id);
+    if (companion === undefined || companion === (actor.flags?.[MODULE_ID]?.companion === true)) continue;
+    await actor.update({ [`flags.${MODULE_ID}.companion`]: companion, ...(companion && { 'prototypeToken.actorLink': true }) });
+    if (!companion) continue;
+    for (const scene of game.scenes) {
+      for (const token of scene.tokens) if (token.actorId === actor.id && !token.actorLink) await token.update({ actorLink: true });
+    }
+  }
+}
+
+/** The window behind the other button. Made late, as `compendiumMenu` is. */
+export function companionMenu() {
+  return class CompanionMenu extends foundry.applications.api.ApplicationV2 {
+    static override DEFAULT_OPTIONS = {
+      id: `${MODULE_ID}-companions`,
+      tag: 'form',
+      window: { title: 'Companions' },
+      position: { width: 420 },
+      form: { closeOnSubmit: true, handler: (_event: Event, form: HTMLElement) => companionsAfter(form) },
+    };
+    override _canRender() {
+      return game.user.isGM;
+    }
+    override _renderHTML() {
+      return Promise.resolve(companionForm(document, game.actors));
+    }
+    override _replaceHTML(result: HTMLElement, content: HTMLElement) {
+      content.replaceChildren(result);
+    }
+  };
+}
+
 /** Call it at `init`. */
 export function registerSettings() {
   // Client scope stays in this browser. A world setting would be sent to every player.
@@ -90,9 +151,17 @@ export function registerSettings() {
   game.settings.registerMenu(MODULE_ID, 'compendiums', {
     name: "The Dungeon Master's compendiums",
     label: 'Choose compendiums',
-    hint: 'Which compendiums the Dungeon Master may search, read and give items from.',
+    hint: 'Which compendiums the Dungeon Master may search, read and take things from.',
     icon: 'fa-solid fa-book-atlas',
     type: compendiumMenu(),
+    restricted: true,
+  });
+  game.settings.registerMenu(MODULE_ID, 'companions', {
+    name: 'Companions',
+    label: 'Choose companions',
+    hint: 'Which actors the Dungeon Master plays as members of the party.',
+    icon: 'fa-solid fa-people-group',
+    type: companionMenu(),
     restricted: true,
   });
 }

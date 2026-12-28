@@ -25,6 +25,15 @@ export const LIMITS = {
   /** The text of a compendium entry in one answer. */
   pageText: 8_000,
   sections: 100,
+  /** Tokens and characters in one answer. */
+  creatures: 100,
+  fighters: 100,
+  /** Creatures one item is used on. */
+  targets: 30,
+  /** Corners of a move. */
+  path: 40,
+  /** Creatures put on the map at once. */
+  spawn: 20,
 } as const;
 
 /**

@@ -1,4 +1,4 @@
-import { CLOSE_REPLACED, type ModuleMessage, PROTOCOL_VERSION, type ServiceMessage, parseModuleMessage } from '@dungeon/shared';
+import { type ActionEvent, CLOSE_REPLACED, type Fight, type ModuleMessage, PROTOCOL_VERSION, type ServiceMessage, parseModuleMessage } from '@dungeon/shared';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import { MAX_RETRY_MS, SILENCE_MS, startBridge } from './bridge';
 import type { ChatLogEntry } from './chat';
@@ -48,6 +48,7 @@ const typed = (id: string): ChatLogEntry => ({
   typed: true,
   answers: null,
   rolls: [],
+  action: null,
 });
 
 let foundry: ReturnType<typeof fakeFoundry>;
@@ -164,7 +165,7 @@ describe('once welcome', () => {
     await latest().receive({ type: 'ping', seq: 7 });
     foundry.online = false;
     await latest().receive({ type: 'ping', seq: 8 });
-    expect(latest().sent.slice(1)).toEqual([
+    expect(latest().sent.filter(({ type }) => type === 'pong')).toEqual([
       { type: 'pong', seq: 7, foundryConnected: true },
       { type: 'pong', seq: 8, foundryConnected: false },
     ]);
@@ -191,8 +192,9 @@ describe('once welcome', () => {
   });
 
   it('ignores garbage', async () => {
+    const { length } = latest().sent;
     await latest().receive('{');
-    expect(latest().sent).toHaveLength(1);
+    expect(latest().sent).toHaveLength(length);
     expect(log.error).toHaveBeenCalled();
   });
 });
@@ -272,5 +274,56 @@ describe('a roll the DM asked for', () => {
     await start();
     await latest().welcome();
     expect(results()).toEqual([]);
+  });
+});
+
+describe('what a player did in Foundry', () => {
+  const action = (id: string): ActionEvent => ({
+    type: 'action', messageId: id.padEnd(16, '0'), author: { userId: 'player0000000001', name: 'Ann', isGm: false }, creature: { id: 'actor00000000001', name: 'Tordek' }, private: false,
+    action: { kind: 'move', from: { col: 0, row: 0 }, to: { col: 1, row: 0 }, feet: 5 },
+  });
+  const actions = () => latest().sent.filter((message) => message.type === 'action').map((message) => message.messageId);
+
+  it('is passed on until the service has it, from the chat and from the map', async () => {
+    await latest().welcome();
+    foundry.log.push({ ...typed('use'), typed: false, action: action('use') });
+    foundry.waiting.push(action('move'));
+    bridge.chatChanged();
+    bridge.chatChanged();
+    expect(actions()).toEqual([action('use').messageId, action('move').messageId]);
+    for (const id of ['use', 'move']) await latest().receive({ type: 'chat-received', messageId: id.padEnd(16, '0') });
+    expect(foundry.actionReceived).toHaveBeenCalledWith(action('move').messageId);
+    await start();
+    await latest().welcome();
+    expect(actions()).toEqual([]);
+  });
+
+  it('before the first run of this version is left alone', async () => {
+    store = memoryStore();
+    await store.handledMessages([]);
+    foundry.log.push({ ...typed('old'), typed: false, action: action('old') });
+    bridge = await start();
+    await latest().welcome();
+    expect(actions()).toEqual([]);
+  });
+});
+
+describe('the fight', () => {
+  const fight = (round: number): Fight => ({ id: 'fight00000000001', round, turn: null, order: [] });
+  const told = () => latest().sent.filter((message) => message.type === 'fight').map((message) => message.fight?.round ?? null);
+
+  it('is told on every connection and whenever it has changed', async () => {
+    await latest().welcome();
+    expect(told()).toEqual([null]);
+    foundry.fight.mockReturnValue(fight(1));
+    bridge.chatChanged();
+    bridge.chatChanged();
+    foundry.fight.mockReturnValue(fight(2));
+    bridge.chatChanged();
+    expect(told()).toEqual([null, 1, 2]);
+    latest().close(1006);
+    await vi.advanceTimersByTimeAsync(1000);
+    await latest().welcome();
+    expect(told()).toEqual([2]);
   });
 });

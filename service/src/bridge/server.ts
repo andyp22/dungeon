@@ -2,9 +2,11 @@ import { createHash, timingSafeEqual } from 'node:crypto';
 import type { AddressInfo } from 'node:net';
 import {
   CLOSE_REPLACED,
+  type ActionEvent,
   type ChatEvent,
   type Command,
   type CommandResult,
+  type Fight,
   type RollResultEvent,
   MAX_PAYLOAD_BYTES,
   PROTOCOL_VERSION,
@@ -45,6 +47,10 @@ export interface BridgeOptions {
   onChat: (event: ChatEvent, client: ModuleClient) => Promise<void>;
   /** The same for a roll that answers a request. */
   onRoll: (event: RollResultEvent, client: ModuleClient) => Promise<void>;
+  /** The same for something a player did in Foundry on their own. */
+  onAction: (event: ActionEvent, client: ModuleClient) => Promise<void>;
+  /** Called on every connection and after every change, with the fight under way. */
+  onFight: (fight: Fight | null, client: ModuleClient) => void;
   /** Called each time a module has been let in. */
   onConnect: (client: ModuleClient) => void;
   log: (message: string) => void;
@@ -71,7 +77,7 @@ const digest = (text: string) => createHash('sha256').update(text).digest();
 const sameToken = (a: string, b: string) => timingSafeEqual(digest(a), digest(b));
 
 /** The WebSocket server the module connects to. Has one authenticated client at a time. */
-export async function startBridge({ host, port, token, onChat, onRoll, onConnect, log, timing = TIMING }: BridgeOptions): Promise<Bridge> {
+export async function startBridge({ host, port, token, onChat, onRoll, onAction, onFight, onConnect, log, timing = TIMING }: BridgeOptions): Promise<Bridge> {
   let active: { socket: WebSocket; client: ModuleClient } | null = null;
   let healthyAt = 0;
   let blocked: string | null = null;
@@ -109,26 +115,32 @@ export async function startBridge({ host, port, token, onChat, onRoll, onConnect
   }
 
   /**
-   * Gets a chat message or a roll handled, trying until it works or the connection closes. The connection stays
+   * Gives a function that gets a chat message, a roll or an action handled, trying until it works or the connection closes. The connection stays
    * open: commands and the heartbeat do not depend on whatever is wrong with this one message.
    */
-  function take(socket: WebSocket, messageId: string, handle: () => Promise<void>) {
-    let retry: ReturnType<typeof setTimeout> | undefined;
-    let retryMs = timing.chatRetryMs;
-    socket.once('close', () => clearTimeout(retry));
-    const attempt = () => {
-      handle().then(
-        () => send(socket, { type: 'chat-received', messageId }),
-        (error: unknown) => {
-          // The module sends it again on its next connection.
-          if (socket.readyState !== socket.OPEN) return;
-          if (!retry) log(`Could not handle chat message ${messageId}, and keeps trying: ${String(error)}`);
-          retry = setTimeout(attempt, retryMs);
-          retryMs = Math.min(retryMs * 2, MAX_CHAT_RETRY_MS);
-        },
-      );
+  function taker(socket: WebSocket) {
+    const retries = new Set<ReturnType<typeof setTimeout>>();
+    socket.once('close', () => retries.forEach(clearTimeout));
+    return (messageId: string, handle: () => Promise<void>) => {
+      let retryMs = timing.chatRetryMs;
+      const attempt = () => {
+        handle().then(
+          () => send(socket, { type: 'chat-received', messageId }),
+          (error: unknown) => {
+            // The module sends it again on its next connection.
+            if (socket.readyState !== socket.OPEN) return;
+            if (retryMs === timing.chatRetryMs) log(`Could not handle chat message ${messageId}, and keeps trying: ${String(error)}`);
+            const retry = setTimeout(() => {
+              retries.delete(retry);
+              attempt();
+            }, retryMs);
+            retries.add(retry);
+            retryMs = Math.min(retryMs * 2, MAX_CHAT_RETRY_MS);
+          },
+        );
+      };
+      attempt();
     };
-    attempt();
   }
 
   function welcome(socket: WebSocket, client: ModuleClient) {
@@ -136,6 +148,7 @@ export async function startBridge({ host, port, token, onChat, onRoll, onConnect
     active = { socket, client };
     send(socket, { type: 'welcome', protocol: PROTOCOL_VERSION });
     const pong = heartbeat(socket);
+    const take = taker(socket);
     for (const { command, game } of pending.values()) sendCommand(command, game);
     onConnect(client);
 
@@ -149,9 +162,13 @@ export async function startBridge({ host, port, token, onChat, onRoll, onConnect
         case 'command-result':
           return pending.get(message.id)?.settle(message);
         case 'chat':
-          return take(socket, message.messageId, () => onChat(message, client));
+          return take(message.messageId, () => onChat(message, client));
         case 'roll-result':
-          return take(socket, message.messageId, () => onRoll(message, client));
+          return take(message.messageId, () => onRoll(message, client));
+        case 'action':
+          return take(message.messageId, () => onAction(message, client));
+        case 'fight':
+          return onFight(message.fight, client);
         default:
           log(`Ignored an unexpected ${message.type} from the module`);
       }

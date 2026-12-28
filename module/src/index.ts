@@ -27,10 +27,13 @@ Hooks.once('ready', async () => {
   if (!game.user.isGM || !url || !token) return;
 
   try {
-    const foundry = currentFoundry();
+    let changed = () => {};
+    const foundry = currentFoundry(() => changed());
     const store = await openStore(indexedDB, foundry.worldId, foundry.userId);
     const bridge = await startBridge({ url, token, foundry, store, log, openSocket: (to) => new WebSocket(to) });
-    Hooks.on('createChatMessage', () => bridge.chatChanged());
+    changed = bridge.chatChanged;
+    Hooks.on('createChatMessage', changed);
+    changed();
   } catch (error) {
     log.error(`Could not start: ${String(error)}`);
   }

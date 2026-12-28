@@ -1,13 +1,27 @@
-import { type Command, type CommandArgs, type CommandData, MODULE_ID, type RollData, type RollSpec } from '@dungeon/shared';
+import { type ActionEvent, type Command, type CommandArgs, type CommandData, type Fight, LIMITS, MODULE_ID, type RollData, type RollSpec } from '@dungeon/shared';
+import { claimedAction, watchActions } from './actions';
 import { applyDamage, giveReward, heal, playerCharacter, readCharacters, setCondition, setExhaustion } from './actors';
 import { type RollRequest, answerOf, cardContent, renderRollCard, requestOf, rollFor } from './cards';
 import { type ChatLogEntry, isTyped, toChatHtml } from './chat';
+import { endCombat, nextTurn, passDefeated, startCombat } from './combat';
+import { describe, paginate } from './compendium-text';
+import { findCreature, named, readFight, readScene } from './creatures';
+import { rollForCreature, useItem } from './items';
 import { type Library, createLibrary } from './library';
 import { Rejection } from './rejection';
+import { rollData } from './rolls';
+import { activateScene, createCompanion, moveToken, spawn } from './scenes';
 import { readUnticked } from './settings';
 
-/** The commands that change a player's character. */
+/** The commands that change the sheet of a creature. */
 export type CharacterCommand = Extract<Command, { name: 'apply_damage' | 'heal' | 'set_condition' | 'set_exhaustion' | 'give_reward' }>;
+
+type ReadCommand = Extract<Command, { name: 'read_scene' | 'read_creature' }>;
+/** The commands of scenes, fights and those the DM plays. */
+type TableCommand = Extract<
+  Command,
+  { name: 'activate_scene' | 'spawn' | 'create_companion' | 'move_token' | 'start_combat' | 'next_turn' | 'end_combat' | 'use_item' | 'roll_for' }
+>;
 
 /** Everything the bridge needs from Foundry, so that unit tests can replace it. */
 export interface Foundry {
@@ -30,16 +44,16 @@ export interface Foundry {
   readCharacters(): CommandData<'read_characters'>;
   changeCharacter(command: CharacterCommand): Promise<CommandData<CharacterCommand['name']>>;
   library: Pick<Library, 'list' | 'search' | 'read'>;
+  table: {
+    read(command: ReadCommand): CommandData<ReadCommand['name']>;
+    run(command: TableCommand): Promise<CommandData<TableCommand['name']>>;
+  };
+  /** The fight that is under way. */
+  fight(): Fight | null;
+  /** What people did on the map and the service does not have yet. What they did in the chat is in the chat log. */
+  waitingActions(): ActionEvent[];
+  actionReceived(id: string): void;
 }
-
-const rollData = ({ formula, total, dice }: FoundryRoll): RollData => ({
-  formula,
-  total,
-  dice: dice.map(({ faces, results }) => ({
-    faces,
-    results: results.map(({ result, active, count }) => ({ result, active: active ?? true, ...(count !== undefined && { count }) })),
-  })),
-});
 
 /** The rolls of a message by a player, whose client wrote them: they can hold anything. What is no roll gives none. */
 function claimedRolls({ rolls }: FoundryChatMessage): RollData[] {
@@ -66,6 +80,10 @@ function logEntry(message: FoundryChatMessage): ChatLogEntry | null {
       typed: isTyped({ type, style, whisper, rolls: rolls.length, sound }, CONFIG.sounds.notification),
       answers,
       rolls: answers ? claimedRolls(message) : [],
+      // Only when asked for: the log is long, and most of it was handled.
+      get action() {
+        return claimedAction(message, game.user.id);
+      },
     };
   } catch {
     return null;
@@ -76,10 +94,16 @@ const dmMessage = (message: { flags: FoundryFlags }, key: string) => message.fla
 const ownMessages = () => [...game.messages].filter(({ author }) => author?.id === game.user.id);
 
 /** What a roll is called on the card, in the language of this client. */
-function rollName(roll: RollSpec): string {
+function rollName(roll: RollSpec, actor: FoundryActor | undefined): string {
   const { abilities, skills } = CONFIG.DND5E;
   const ability = (key: string) => abilities[key]?.label ?? key;
   switch (roll.kind) {
+    case 'initiative':
+      return 'Initiative';
+    case 'attack':
+      return `Attack with ${actor?.items.get(roll.item)?.name ?? 'the weapon'}`;
+    case 'damage':
+      return `${roll.critical ? 'Critical damage' : 'Damage'} of ${actor?.items.get(roll.item)?.name ?? 'the weapon'}`;
     case 'check':
       return `${ability(roll.ability)} check`;
     case 'save':
@@ -113,7 +137,7 @@ async function postRollRequest({ requestId, actorId, roll, advantage, bonus, rea
   const asked = owners.map(({ id }) => id);
   const request: RollRequest = { id: requestId, actorId, roll, advantage, ...(bonus && { bonus }), asked, private: to !== undefined };
   const message = await ChatMessage.implementation.create({
-    content: cardContent({ name: actor.name, what: rollName(roll), advantage, bonus, reason }),
+    content: cardContent({ name: actor.name, what: rollName(roll, actor), advantage, bonus, reason }),
     speaker: { alias: game.user.name },
     whisper: to === undefined ? [] : [to],
     flags: { [MODULE_ID]: { rollRequest: request } },
@@ -130,9 +154,10 @@ async function remindRoll({ requestId }: CommandArgs<'remind_roll'>) {
   // The roll may be on its way to the service.
   const rolled = [...game.messages].some((message) => !!message.author && request.asked.includes(message.author.id) && answerOf(message) === requestId);
   if (rolled) return { posted: false };
-  const name = game.actors.get(request.actorId)?.name ?? 'Your character';
+  const actor = game.actors.get(request.actorId);
+  const name = actor?.name ?? 'Your character';
   const message = await ChatMessage.implementation.create({
-    content: toChatHtml(`${name}: a roll is still waiting for you (${rollName(request.roll)}). Press the Roll button on the card to go on.`),
+    content: toChatHtml(`${name}: a roll is still waiting for you (${rollName(request.roll, actor)}). Press the Roll button on the card to go on.`),
     speaker: { alias: game.user.name },
     whisper: card.whisper,
     flags: { [MODULE_ID]: { rollReminder: requestId } },
@@ -156,10 +181,35 @@ async function rollDice(id: string, { formula, show }: CommandArgs<'roll_dice'>)
   return { roll: rollData(roll) };
 }
 
-/** Foundry as this client sees it. Use it once the game is ready. */
-export function currentFoundry(): Foundry {
+/** The sheet of a creature, with what it can use and how often. */
+function readCreature({ creatureId, page }: CommandArgs<'read_creature'>): CommandData<'read_creature'> {
+  const { actor, name, kind } = findCreature(creatureId);
+  const slots = Object.values(actor.system.spells ?? {}).filter(({ max }) => max > 0).map(({ level, value, max }) => `level ${level}: ${value} of ${max}`);
+  const usable = [...actor.items].flatMap(({ name: item, system }) => {
+    const can = [...(system.activities ?? [])].map((activity) => `${activity.name} (${activity.type})`);
+    if (!can.length) return [];
+    const { uses, quantity } = system;
+    const left = uses?.max ? [`${uses.value ?? 0} of ${uses.max} uses left`] : [];
+    return [`- ${item}: ${[can.join(', '), ...left, ...(quantity !== undefined && quantity !== 1 ? [`${quantity} of them`] : [])].join('; ')}`];
+  });
+  const front = [...(usable.length ? ['Can use, with use_item:', ...usable] : []), ...(slots.length ? [`Spell slots left: ${slots.join(', ')}`] : [])].join('\n');
+  const { pages } = paginate([{ name: null, text: front }, ...describe(actor as unknown as FoundryDocument, 'Actor', '')], LIMITS.pageText);
+  const text = pages[page - 1];
+  if (text === undefined) throw new Rejection(`That sheet has ${pages.length} pages`);
+  return { name: named(name), kind, text, page, pages: pages.length };
+}
+
+/** Foundry as this client sees it. Use it once the game is ready. `changed` is called when the service may need to hear of something. */
+export function currentFoundry(changed: () => void = () => {}): Foundry {
   const library = createLibrary({ packs: () => game.packs, unticked: readUnticked });
   Hooks.on('updateCompendium', ({ collection }) => library.changed(collection));
+  const actions = watchActions(game.user.id, changed);
+  for (const name of ['createCombat', 'deleteCombat', 'createCombatant', 'updateCombatant', 'deleteCombatant', 'createActiveEffect', 'deleteActiveEffect'] as const) Hooks.on(name, changed);
+  Hooks.on('updateActor', changed);
+  Hooks.on('updateCombat', () => {
+    changed();
+    passDefeated().catch((error: unknown) => console.error(`${MODULE_ID} | could not pass over a defeated fighter`, error));
+  });
 
   /** The data of an item for a character, with what is in it if it is a container. */
   async function itemData(entry: string, quantity: number) {
@@ -202,21 +252,59 @@ export function currentFoundry(): Foundry {
     rollDice,
     readCharacters: () => readCharacters(game.actors, game.users),
     async changeCharacter({ name, args }) {
-      const actor = playerCharacter(game.actors, args.actorId);
+      const found = findCreature(args.actorId);
+      const { actor } = found;
       switch (name) {
         case 'apply_damage':
-          return applyDamage(actor, args.parts, args.magical);
+          return applyDamage(found, args.parts, args.magical, args.critical);
         case 'heal':
-          return heal(actor, args.amount, args.temporary);
+          return heal(found, args.amount, args.temporary);
         case 'set_condition':
           return setCondition(actor, args.condition, args.active);
         case 'set_exhaustion':
           return setExhaustion(actor, args.level);
         case 'give_reward':
+          if (found.kind === 'other') throw new Rejection(`${found.name} is not of the party`);
           return giveReward(actor, args, { xpInUse: game.settings.get('dnd5e', 'levelingMode') !== 'noxp', itemData });
       }
     },
     library,
+    table: {
+      read: (command) => (command.name === 'read_scene' ? readScene() : readCreature(command.args)),
+       
+      run: async ({ id, name, args }) => {
+        switch (name) {
+          case 'activate_scene':
+            return activateScene(args, library);
+          case 'spawn':
+            return spawn(id, args, library);
+          case 'create_companion':
+            return createCompanion(id, args, library);
+          case 'move_token':
+            return moveToken(args);
+          case 'start_combat':
+            return startCombat(id, args);
+          case 'next_turn':
+            return nextTurn(args);
+          case 'end_combat':
+            return endCombat(args);
+          case 'use_item':
+            return useItem(args);
+          case 'roll_for':
+            return rollForCreature(args);
+        }
+      },
+    },
+    fight() {
+      try {
+        return readFight();
+      } catch {
+        // A fight that somebody broke must not hold up the chat.
+        return null;
+      }
+    },
+    waitingActions: actions.waiting,
+    actionReceived: actions.received,
   };
 }
 

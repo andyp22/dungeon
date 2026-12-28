@@ -173,6 +173,13 @@ export function createLibrary({ packs, unticked }: { packs: () => Iterable<Found
       return document;
     },
 
+    /** A creature or a scene to bring into the world. */
+    async entry(entry: string, wanted: 'Actor' | 'Scene'): Promise<{ document: FoundryDocument; entry: string }> {
+      const { document, kind, entry: at } = await find(entry);
+      if (kind !== wanted) throw new Rejection(`That entry is not ${wanted === 'Actor' ? 'a creature' : 'a scene'}`);
+      return { document, entry: at };
+    },
+
     /** Call it when a compendium has changed. */
     changed: (collection: string) => void deep.delete(collection),
   };

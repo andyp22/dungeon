@@ -1,4 +1,4 @@
-import { ABILITIES, type ChatEvent, type Command, type CommandResult, LIMITS, type RollResultEvent, SKILLS } from '@dungeon/shared';
+import { type ActionEvent, type ChatEvent, type Command, type CommandResult, type Creature, type Fight, LIMITS, type RollResultEvent } from '@dungeon/shared';
 import { sql } from 'drizzle-orm';
 import { afterAll, afterEach, beforeAll, beforeEach, describe, expect, it, vi } from 'vitest';
 import type { ModuleClient } from '../src/bridge/server';
@@ -14,8 +14,11 @@ const DM = 'dmUser0000000001';
 const GAME = { worldId: 'my-world', userId: DM };
 const ANN = 'player0000000001';
 const BOB = 'player0000000002';
-const TIMING = { turnMs: 5_000, retryMs: 5, maxRetryMs: 20, graceMs: 50, pollMs: 10, rollMs: 60_000, remindMs: 60_000, resendMs: 0 };
+const TIMING = { turnMs: 5_000, retryMs: 5, maxRetryMs: 20, graceMs: 50, pollMs: 10, rollMs: 60_000, remindMs: 60_000, resendMs: 0, settleMs: 0 };
 const ACTOR = 'actor00000000001';
+
+/** For what happens at once, unless the computer is busy. */
+const WAIT = { timeout: 5_000 };
 
 let count = 0;
 const chat = (content: string, changes: Partial<ChatEvent> = {}): ChatEvent => ({
@@ -31,12 +34,18 @@ const whisper = (content: string, changes: Partial<ChatEvent> = {}) => chat(cont
 const bob = { author: { userId: BOB, name: 'Bob', isGm: false } };
 
 const D20 = (result: number) => ({ formula: '1d20 + 3', total: result + 3, dice: [{ faces: 20, results: [{ result, active: true }] }] });
-const TORDEK = {
-  id: ACTOR, name: 'Tordek', players: ['Ann'], race: 'Dwarf', classes: [], level: 1, xp: 0, hp: { value: 12, max: 12, temp: 0 }, ac: 16,
-  abilities: Object.fromEntries(ABILITIES.map((ability) => [ability, { score: 10, modifier: 0, save: 0 }])),
-  skills: Object.fromEntries(SKILLS.map((skill) => [skill, 0])),
-  passivePerception: 10, inspiration: false, conditions: [], exhaustion: 0, deathSaves: { success: 0, failure: 0 }, spellSlots: [], spells: [],
-  items: [], leftOut: 0, currency: { pp: 0, gp: 0, ep: 0, sp: 0, cp: 0 },
+const creature = (id: string, name: string, kind: Creature['kind']): Creature => ({
+  id, name, kind, hp: { value: 12, max: 12, temp: 0 }, ac: 16, speed: 30, conditions: [], canAct: true, at: null, size: 1, disposition: 'friendly', hidden: false,
+});
+const CREATURES = [creature(ACTOR, 'Tordek', 'player'), creature('actor00000000002', 'Mira', 'companion'), creature('actor00000000003', 'Goblin', 'other')];
+const USED = {
+  name: 'Mira', item: { id: 'item000000000001', name: 'Bow' }, activity: { id: 'activity00000001', name: 'x', type: 'utility' }, others: [], scaling: 0, magical: false, healing: false,
+  criticalAt: null, save: null, targets: [], damage: null, hasDamage: false,
+};
+/** Tordek, Mira and the goblin take turns. */
+const fightAt = (index: number, round = 1): Fight => {
+  const order = CREATURES.map(({ id, name, kind }, i) => ({ combatant: `combatant000000${i}`, creature: id, name, kind, initiative: 20 - i, canAct: true, defeated: false }));
+  return { id: 'fight00000000001', round, turn: order[index]?.combatant ?? null, order };
 };
 
 /** Stands in for the bridge and the module, which applies an id once and answers a repeat with the first result. */
@@ -46,13 +55,21 @@ function fakeTable() {
   const applied: Command[] = [];
   const results = new Map<string, unknown>();
   let hp = 12;
+  let fight: Fight | null = null;
   const apply = (command: Command, game: ModuleClient): unknown => {
     switch (command.name) {
       case 'post_chat':
         posts.push({ game, id: command.id, text: command.args.text, to: command.args.to });
         return { messageId: 'posted0000000001' };
-      case 'read_characters':
-        return { characters: [TORDEK], leftOut: 0 };
+      case 'read_scene':
+        return { scene: null, scenes: [], creatures: CREATURES, leftOut: 0, fight };
+      case 'use_item':
+        return USED;
+      case 'next_turn': {
+        const index = fight?.order.findIndex(({ combatant }) => combatant === fight?.turn) ?? -1;
+        fight = index === 2 ? fightAt(0, (fight?.round ?? 0) + 1) : fightAt(index + 1, fight?.round);
+        return { moved: true, fight };
+      }
       case 'post_roll_request':
         return { name: 'Tordek', asked: [ANN] };
       case 'remind_roll':
@@ -64,7 +81,7 @@ function fakeTable() {
       case 'apply_damage': {
         const before = { value: hp, temp: 0 };
         hp -= command.args.parts[0]?.amount ?? 0;
-        return { name: 'Tordek', amount: before.value - hp, before, after: { value: hp, temp: 0 }, max: 12 };
+        return { name: 'Tordek', kind: 'player', amount: before.value - hp, before, after: { value: hp, temp: 0 }, max: 12 };
       }
       default:
         throw new Error(`not faked: ${command.name}`);
@@ -74,13 +91,13 @@ function fakeTable() {
     const { id, name } = command;
     if (!results.has(id)) {
       results.set(id, apply(command, game));
-      if (name !== 'read_characters') applied.push(command);
+      if (name !== 'read_scene') applied.push(command);
     }
     return Promise.resolve({ type: 'command-result', id, ok: true, data: results.get(id) });
   });
   const refuse = (code: 'unavailable' | 'rejected' | 'failed') => (command: Command) =>
     Promise.resolve({ type: 'command-result' as const, id: command.id, ok: false as const, error: { code, message: 'no' } });
-  return { posts, applied, execute, refuse, hp: () => hp, names: () => applied.map(({ name }) => name), said: () => posts.map(({ text, to }) => (to ? [text, to] : [text])) };
+  return { setFight: (now: Fight | null) => (fight = now), posts, applied, execute, refuse, hp: () => hp, names: () => applied.map(({ name }) => name), said: () => posts.map(({ text, to }) => (to ? [text, to] : [text])) };
 }
 
 let connection: Awaited<ReturnType<typeof openEmptyTestDatabase>>;
@@ -94,7 +111,7 @@ beforeAll(async () => {
 });
 afterAll(() => connection.close());
 beforeEach(async () => {
-  await connection.db.execute(sql`truncate turns, player_messages, tool_calls, gm_notes, token_usage, roll_requests, events, npcs, summaries`);
+  await connection.db.execute(sql`truncate turns, player_messages, tool_calls, gm_notes, token_usage, roll_requests, player_actions, events, npcs, summaries`);
   table = fakeTable();
   log.mockClear();
 });
@@ -113,7 +130,7 @@ function start(
   running.push(dm);
   return { dm, requests: 'requests' in provider ? (provider as ReturnType<typeof createFakeProvider>).requests : [] };
 }
-const posted = (n: number) => vi.waitFor(() => expect(table.posts).toHaveLength(n), { timeout: 5_000 });
+const posted = (n: number) => vi.waitFor(() => expect(table.posts).toHaveLength(n), WAIT);
 const quiet = () => new Promise((resolve) => setTimeout(resolve, 150));
 const finished = async () =>
   Number((await connection.db.execute(sql`select count(*) as n from turns where finished_at is not null`))[0]?.n);
@@ -181,7 +198,7 @@ describe('chat', () => {
       },
     });
     await dm.receive(chat('one'), GAME);
-    await vi.waitFor(() => expect(contexts).toHaveLength(1));
+    await vi.waitFor(() => expect(contexts).toHaveLength(1), WAIT);
     await dm.receive(chat('two'), GAME);
     await dm.receive(chat('three', bob), GAME);
     await quiet();
@@ -215,7 +232,7 @@ describe('a private note', () => {
     const { dm, requests } = start([[{ text: 'first' }]]);
     await dm.receive(chat('hello'), GAME);
     await Promise.all([dm.receive(whisper('ann secret'), GAME), dm.receive(whisper('bob secret', bob), GAME), dm.receive(chat('bye'), GAME)]);
-    await vi.waitFor(async () => expect(await finished()).toBeGreaterThanOrEqual(3));
+    await vi.waitFor(async () => expect(await finished()).toBeGreaterThanOrEqual(3), WAIT);
     await quiet();
     for (const { context } of requests) {
       const now = context.split('## To answer now')[1] ?? '';
@@ -319,14 +336,14 @@ describe('posting', () => {
     await dm.receive(whisper('Hello'), GAME);
     await posted(1);
     expect(table.said()).toEqual([[LOST, [ANN]]]);
-    await vi.waitFor(async () => expect(await finished()).toBe(1));
+    await vi.waitFor(async () => expect(await finished()).toBe(1), WAIT);
   });
 
   it('that Foundry refuses for good does not hold up the game', async () => {
     table.execute.mockImplementationOnce(table.refuse('rejected'));
     const { dm } = start([[{ text: 'Lost.' }], [{ text: 'Here.' }]]);
     await dm.receive(chat('Hello'), GAME);
-    await vi.waitFor(async () => expect(await finished()).toBe(1));
+    await vi.waitFor(async () => expect(await finished()).toBe(1), WAIT);
     await dm.receive(chat('Hello?'), GAME);
     await posted(1);
     expect(table.said()).toEqual([['Here.']]);
@@ -354,7 +371,7 @@ describe('what a turn does in Foundry', () => {
     });
     const first = start([[HIT, { text: 'never' }]]);
     await first.dm.receive(chat('Hello'), GAME);
-    await vi.waitFor(() => expect(table.hp()).toBe(7));
+    await vi.waitFor(() => expect(table.hp()).toBe(7), WAIT);
     await first.dm.stop();
     if (usual) table.execute.mockImplementation(usual);
 
@@ -415,7 +432,7 @@ describe('a roll that a player is asked for', () => {
     };
   };
   const cards = () => table.names().filter((name) => name === 'post_roll_request').length;
-  const carded = () => vi.waitFor(() => expect(cards()).toBe(1));
+  const carded = () => vi.waitFor(() => expect(cards()).toBe(1), WAIT);
 
   it('is waited for longer than the model may take, and comes back to the turn', async () => {
     const { dm, requests } = start([[ASK, { text: 'You hear steps.' }]], { timing: { turnMs: 300 } });
@@ -437,7 +454,7 @@ describe('a roll that a player is asked for', () => {
     await dm.receiveRoll(rolled(20, { requestId: 'made-up' }), GAME);
     await quiet();
     expect(table.posts).toEqual([]);
-    await vi.waitFor(() => dm.receiveRoll(rolled(3), GAME));
+    await vi.waitFor(() => dm.receiveRoll(rolled(3), GAME), WAIT);
     await dm.receiveRoll(rolled(20), GAME);
     await posted(1);
     expect((await gameStore(connection.db, GAME).history(5))[0]?.events).toMatchObject([{ data: { total: 6 } }]);
@@ -468,7 +485,7 @@ describe('a roll that a player is asked for', () => {
     await quiet();
     expect(reminders()).toBe(0);
     await first.dm.receive(chat('Which button?'), GAME);
-    await vi.waitFor(() => expect(reminders()).toBe(1));
+    await vi.waitFor(() => expect(reminders()).toBe(1), WAIT);
     await first.dm.receive(chat('Hello?'), GAME);
     await quiet();
     await first.dm.stop();
@@ -575,7 +592,7 @@ describe('a long story', () => {
     const { dm } = start(provider, { memory });
     for (const event of [chat('door one'), whisper('the ring'), chat('door two'), chat('door three')]) {
       await dm.receive(event, GAME);
-      await vi.waitFor(async () => expect(await waiting()).toBe(0));
+      await vi.waitFor(async () => expect(await waiting()).toBe(0), WAIT);
     }
     await quiet();
     return dm;
@@ -591,7 +608,7 @@ describe('a long story', () => {
     expect(asked[0]?.context).not.toMatch(/ring|door three/);
     expect(asked[1]?.context).toMatch(/ring/);
     await dm.receive(chat('door four'), GAME);
-    await vi.waitFor(() => expect(played.requests.at(-1)?.context).toContain('door four'));
+    await vi.waitFor(() => expect(played.requests.at(-1)?.context).toContain('door four'), WAIT);
     const last = played.requests.at(-1)?.context ?? '';
     expect(last).toContain('{"story":"They opened doors."}');
     expect(last).toContain('{"privateTo":"Ann","story":"Ann has a ring."}');
@@ -604,8 +621,142 @@ describe('a long story', () => {
     const played = model(true);
     const dm = await play(played);
     await dm.receive(chat('door four'), GAME);
-    await vi.waitFor(() => expect(played.requests.some(({ context, system }) => !system.startsWith('You keep') && context.includes('door four') && context.includes('door one'))).toBe(true));
+    await vi.waitFor(() => expect(played.requests.some(({ context, system }) => !system.startsWith('You keep') && context.includes('door four') && context.includes('door one'))).toBe(true), WAIT);
     expect(log.mock.calls.join()).toContain('Could not sum up');
+  });
+});
+
+describe('a fight', () => {
+  const next = (ends: string, round = 1): FakeStep => ({ tool: 'next_turn', input: { ends, round } });
+  const turns = () => table.names().filter((name) => name === 'next_turn').length;
+  const action = (done: ActionEvent['action'], changes: Partial<ActionEvent> = {}): ActionEvent => ({
+    type: 'action', messageId: `a${String(++count).padStart(15, '0')}`, author: { userId: ANN, name: 'Ann', isGm: false }, creature: { id: ACTOR, name: 'Tordek' }, private: false, action: done, ...changes,
+  });
+  const attack = (result = 15) => action({ kind: 'roll', roll: 'attack', item: 'Longsword', rolls: [D20(result)], targets: [{ id: 'actor00000000003', name: 'Goblin', ac: 13 }] });
+  const begin = (dm: ReturnType<typeof createDungeonMaster>, fight: Fight | null) => {
+    table.setFight(fight);
+    dm.receiveFight(fight, GAME);
+  };
+
+  it('goes on by itself through the turns of companions and monsters, and stops at that of a player', async () => {
+    const { dm, requests } = start([[next('Mira'), { text: 'Mira shoots.' }], [next('Goblin'), { text: 'The goblin bites. Your turn.' }]]);
+    begin(dm, fightAt(1));
+    await posted(2);
+    await quiet();
+    expect(table.said()).toEqual([['Mira shoots.'], ['The goblin bites. Your turn.']]);
+    expect(requests).toHaveLength(2);
+    expect(requests[0]?.context).toMatch(/The fight now[\s\S]*Mira/);
+    expect(turns()).toBe(2);
+  });
+
+  it('waits on the turn of a player, and when there is none', async () => {
+    const { dm, requests } = start();
+    begin(dm, fightAt(0));
+    begin(dm, null);
+    await quiet();
+    expect(requests).toEqual([]);
+  });
+
+  it('goes on when the player has ended their turn in Foundry, and hears what they did there', async () => {
+    const { dm, requests } = start([[next('Mira'), next('Goblin'), { text: 'Clang.' }]], { timing: { settleMs: 60_000 } });
+    begin(dm, fightAt(0));
+    await dm.receiveAction(attack(), GAME);
+    await quiet();
+    expect(requests).toEqual([]);
+    begin(dm, fightAt(1));
+    await posted(1);
+    expect(requests[0]?.context.split('## To answer now')[1]).toMatch(/"Longsword"[\s\S]*"total":18/);
+  });
+
+  it('answers what the player did in Foundry once they are done with it', async () => {
+    const { dm, requests } = start([[{ text: 'You hit.' }]], { timing: { settleMs: 300 } });
+    begin(dm, fightAt(0));
+    const event = attack();
+    await dm.receiveAction(event, GAME);
+    await dm.receiveAction(event, GAME);
+    expect(requests).toEqual([]);
+    await posted(1);
+    await new Promise((resolve) => setTimeout(resolve, 400));
+    expect(requests).toHaveLength(1);
+    expect(requests[0]?.context.match(/Longsword/g)).toHaveLength(1);
+  });
+
+  it('hears in the next turn of an attack that was made while it answered', async () => {
+    const { dm, requests } = start([[{ tool: 'use_item', input: { character: 'Mira', item: 'Bow', targets: ['Goblin'] } }, ASK, { text: 'You hit.' }], [{ text: 'And again.' }]], { timing: { settleMs: 50 } });
+    begin(dm, fightAt(0));
+    await dm.receiveAction(attack(), GAME);
+    await vi.waitFor(() => expect(table.names()).toContain('post_roll_request'), WAIT);
+    await dm.receiveAction(attack(7), GAME);
+    const card = table.applied.findLast((command) => command.name === 'post_roll_request');
+    await dm.receiveRoll({ type: 'roll-result', messageId: 'r000000000000001', requestId: card?.args.requestId ?? '', author: { userId: ANN, name: 'Ann', isGm: false }, actor: { id: ACTOR, ownedByAuthor: true }, rolls: [D20(12)] }, GAME);
+    await posted(2);
+    expect(requests[1]?.context.split('## To answer now')[1]).toContain('"total":10');
+  });
+
+  it('applies one hit once whose damage is rolled with the card and on the sheet', async () => {
+    const take = { tool: 'apply_damage', input: { character: 'Goblin', damage: [{ amount: 3, type: 'slashing' }] } };
+    const { dm, requests } = start([[{ tool: 'request_roll', input: { character: 'Tordek', roll: { kind: 'dice', formula: '1d8 + 3' } } }, take, { text: 'You hit.' }], [take, { text: 'It bleeds.' }]], { timing: { settleMs: 50 } });
+    begin(dm, fightAt(0));
+    await dm.receiveAction(attack(), GAME);
+    await vi.waitFor(() => expect(table.names()).toContain('post_roll_request'), WAIT);
+    await dm.receiveAction(action({ kind: 'roll', roll: 'damage', item: 'Longsword', rolls: [{ formula: '1d8 + 3', total: 3, dice: [], type: 'slashing' }], targets: [{ id: 'actor00000000003', name: 'Goblin', ac: 13 }] }), GAME);
+    const card = table.applied.findLast((command) => command.name === 'post_roll_request');
+    await dm.receiveRoll({ type: 'roll-result', messageId: 'r000000000000002', requestId: card?.args.requestId ?? '', author: { userId: ANN, name: 'Ann', isGm: false }, actor: { id: ACTOR, ownedByAuthor: true }, rolls: [{ formula: '1d8 + 3', total: 6, dice: [{ faces: 8, results: [{ result: 3, active: true }] }] }] }, GAME);
+    await posted(2);
+    expect(table.names().filter((name) => name === 'apply_damage')).toHaveLength(1);
+    expect(requests[1]?.context).toMatch(/with a card[\s\S]*apply_damage \{/);
+  });
+
+  it('lets a private turn know of an attack in the open, which a public turn then settles', async () => {
+    const { dm, requests } = start([[HIT, { text: 'Noted.' }], [{ text: 'You hit.' }]], { timing: { settleMs: 300 } });
+    begin(dm, fightAt(0));
+    const swing = attack();
+    await dm.receiveAction({ ...swing, action: { ...swing.action, targets: [] } as ActionEvent['action'] }, GAME);
+    await dm.receive(whisper('I attack the goblin'), GAME);
+    await posted(2);
+    expect(table.said()).toEqual([['Noted.', [ANN]], ['You hit.']]);
+    expect(table.hp()).toBe(12);
+    expect(requests[0]?.context).toMatch(/Done in the open[\s\S]*Longsword/);
+    expect(requests[1]?.context.split('## To answer now')[1]).toContain('Longsword');
+  });
+
+  it('goes by where the fight really is, not by the last it was told', async () => {
+    const { dm, requests } = start();
+    table.setFight(fightAt(0));
+    dm.receiveFight(fightAt(1), GAME);
+    await quiet();
+    expect(requests).toEqual([]);
+  });
+
+  it('waits when the DM asks it to, until a player answers', async () => {
+    const { dm, requests } = start([[{ tool: 'pause_fight', input: { reason: 'Shield?' } }, { text: 'Do you react?' }], [next('Goblin'), { text: 'It misses.' }]]);
+    begin(dm, fightAt(2));
+    await posted(1);
+    dm.wake(GAME);
+    await quiet();
+    expect(requests).toHaveLength(1);
+    await dm.receive(chat('I cast Shield'), GAME);
+    await posted(2);
+    expect(table.said()[1]).toEqual(['It misses.']);
+  });
+
+  it('does not repeat a turn that was ended before the service stopped', async () => {
+    const first = start([[next('Mira'), { stall: true }]]);
+    begin(first.dm, fightAt(1));
+    await vi.waitFor(() => expect(turns()).toBe(1), WAIT);
+    await quiet();
+    await first.dm.stop();
+    const second = start([[next('Mira'), next('Goblin'), { text: 'Your turn.' }]]);
+    second.dm.receiveFight(fightAt(2), GAME);
+    await posted(1);
+    expect(turns()).toBe(2);
+  });
+
+  it('takes what cannot be stored out of an action, and never fails on one', async () => {
+    const { dm } = start([[{ text: 'Yes.' }]]);
+    begin(dm, fightAt(0));
+    await dm.receiveAction(action({ kind: 'use', item: 'A\0B\ud800', activity: null, spellLevel: null, targets: [] }), GAME);
+    await posted(1);
   });
 });
 
@@ -627,7 +778,7 @@ describe('after a restart', () => {
       const { dm, requests } = start([[{ stall: true }]]);
       if (i === 0) await dm.receive(chat('Hello'), GAME);
       dm.wake(GAME);
-      await vi.waitFor(() => expect(requests).toHaveLength(1));
+      await vi.waitFor(() => expect(requests).toHaveLength(1), WAIT);
       await dm.stop();
     }
     start([[{ text: 'Yes.' }]]).dm.wake(GAME);
@@ -649,7 +800,7 @@ describe('after a restart', () => {
 
     const second = start([[{ text: 'Twice.' }]]);
     second.dm.wake(GAME);
-    await vi.waitFor(async () => expect(await finished()).toBe(1));
+    await vi.waitFor(async () => expect(await finished()).toBe(1), WAIT);
     expect(second.requests).toEqual([]);
     expect(table.said()).toEqual([['Once.']]);
   });
@@ -696,7 +847,7 @@ it('goes on when the database was away, without playing the turn again', async (
   const { dm, requests } = start([[{ text: 'Yes.' }]], { storeFor });
   await dm.receive(chat('Hello'), GAME);
   await posted(1);
-  await vi.waitFor(async () => expect(await finished()).toBe(1));
+  await vi.waitFor(async () => expect(await finished()).toBe(1), WAIT);
   expect(requests).toHaveLength(1);
   expect(log.mock.calls.join()).toContain('database down');
 });
@@ -705,7 +856,7 @@ it('stops at once, even while it waits for Foundry', async () => {
   table.execute.mockReturnValue(new Promise(() => {}));
   const { dm } = start([[{ text: 'Yes.' }]]);
   await dm.receive(chat('Hello'), GAME);
-  await vi.waitFor(() => expect(table.execute).toHaveBeenCalled());
+  await vi.waitFor(() => expect(table.execute).toHaveBeenCalled(), WAIT);
   const started = Date.now();
   await dm.stop();
   expect(Date.now() - started).toBeLessThan(500);

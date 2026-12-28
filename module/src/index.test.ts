@@ -53,6 +53,7 @@ function stubFoundry({ isGM = true, bridge = { url: 'ws://127.0.0.1:3100', token
       socket: { connected: true, io: { on: (name: string, run: Hook) => name === 'reconnect' && reconnect.push(run) } },
       messages,
       actors: new Map([['actor00000000001', actor]]),
+      combats: [],
     },
   })) {
     vi.stubGlobal(name, value);
@@ -125,7 +126,8 @@ it('connects the DM, relays chat and posts as the DM', async () => {
     flags: {},
   });
   hooks.get('createChatMessage')?.();
-  expect(parsed(socket.sent)[1]).toEqual({
+  expect(parsed(socket.sent)[1]).toEqual({ type: 'fight', fight: null });
+  expect(parsed(socket.sent)[2]).toEqual({
     type: 'chat',
     messageId: 'message000000001',
     author: { userId: 'player0000000001', name: 'Ann', isGm: false },
@@ -137,19 +139,19 @@ it('connects the DM, relays chat and posts as the DM', async () => {
   const post = (id: string) =>
     socket.emit('message', { data: JSON.stringify({ type: 'command', id, name: 'post_chat', args: { text: '<Hi>' } }) });
   post('c1');
-  await vi.waitFor(() => expect(parsed(socket.sent)[2]).toMatchObject({ ok: true, data: { messageId: 'posted0000000001' } }));
+  await vi.waitFor(() => expect(parsed(socket.sent)[3]).toMatchObject({ ok: true, data: { messageId: 'posted0000000001' } }));
   expect(create).toHaveBeenCalledWith({ content: '&lt;Hi&gt;', speaker: { alias: 'Dungeon Master' }, whisper: [] });
 
   socket.emit('message', {
     data: JSON.stringify({ type: 'command', id: 'private', name: 'post_chat', args: { text: 'Psst', to: ['player0000000001'] } }),
   });
   await vi.waitFor(() => expect(create).toHaveBeenLastCalledWith(expect.objectContaining({ whisper: ['player0000000001'] })));
-  await vi.waitFor(() => expect(parsed(socket.sent)).toHaveLength(4));
+  await vi.waitFor(() => expect(parsed(socket.sent)).toHaveLength(5));
 
   // Another module may cancel the creation; Foundry then gives nothing.
   create.mockResolvedValueOnce(undefined);
   post('c2');
-  await vi.waitFor(() => expect(parsed(socket.sent)[4]).toMatchObject({ ok: false, error: { code: 'failed' } }));
+  await vi.waitFor(() => expect(parsed(socket.sent)[5]).toMatchObject({ ok: false, error: { code: 'failed' } }));
 });
 
 it('loads the page again when Foundry reconnects, even while the game is still loading', async () => {

@@ -83,3 +83,28 @@ it('names a roll in words', () => {
   expect(describeRoll({ kind: 'save', ability: 'dex' })).toBe('Dexterity saving throw');
   expect(describeRoll({ kind: 'tool', tool: 'thief', ability: 'dex' })).toBe('thief tool (Dexterity) check');
 });
+
+describe('the rolls of a fight', () => {
+  const [item, activity] = ['item000000000001', 'activity00000001'];
+  const attack: AskedRoll = { roll: { kind: 'attack', item, activity }, advantage: 'normal' };
+  const damage: AskedRoll = { roll: { kind: 'damage', item, activity, critical: false }, advantage: 'normal' };
+
+  it('are one d20 for an attack, and for initiative, which can also be a fixed number', () => {
+    expect(whyNotAnswer(open(attack), answer())).toBeNull();
+    expect(whyNotAnswer(open(attack), answer({ rolls: [roll('15', 15)] }))).not.toBeNull();
+    const initiative: AskedRoll = { roll: { kind: 'initiative' }, advantage: 'normal' };
+    expect(whyNotAnswer(open(initiative), answer({ rolls: [roll('1d20 + 2 + 0.14', 9.14, die(20, 7))] }))).toBeNull();
+    expect(whyNotAnswer(open(initiative), answer({ rolls: [roll('12', 12)] }))).toBeNull();
+    expect(whyNotAnswer(open(initiative), answer({ rolls: [roll('99', 99)] }))).not.toBeNull();
+  });
+
+  it('can be several for damage, or none of dice', () => {
+    expect(whyNotAnswer(open(damage), answer({ rolls: [roll('1d8 + 3', 8, die(8, 5)), roll('1d6[fire]', 2, die(6, 2))] }))).toBeNull();
+    expect(whyNotAnswer(open(damage), answer({ rolls: [roll('1 + 3', 4)] }))).toBeNull();
+  });
+
+  it('must add up', () => {
+    expect(whyNotAnswer(open(damage), answer({ rolls: [roll('1d8 + 3', 30, die(8, 5))] }))).not.toBeNull();
+    expect(whyNotAnswer(open(damage), answer({ rolls: [roll('9999', 9999)] }))).not.toBeNull();
+  });
+});

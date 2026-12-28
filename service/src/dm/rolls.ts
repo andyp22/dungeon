@@ -24,6 +24,12 @@ export function describeRoll(roll: RollSpec): string {
       return 'death saving throw';
     case 'dice':
       return roll.formula;
+    case 'initiative':
+      return 'initiative';
+    case 'attack':
+      return 'attack';
+    case 'damage':
+      return roll.critical ? 'critical damage' : 'damage';
   }
 }
 
@@ -52,6 +58,12 @@ function recount(formula: string, dice: Die[]): number | null {
   }
   return next === dice.length ? total : null;
 }
+
+/** Far above what one blow or spell does. */
+const MAX_DAMAGE = 1_000;
+
+const whyNotDamage = (rolls: RollData[]): string | null =>
+  rolls.some(({ formula, dice, total }) => total > MAX_DAMAGE || ![null, total].includes(recount(formula, dice))) ? 'the damage does not add up' : null;
 
 /** Whether a d20 roll is one that `dnd5e` can have made: advantage, rerolls and minimums come from the sheet too. */
 function whyNotD20({ formula, total, dice }: RollData, bonus: string | undefined): string | null {
@@ -94,6 +106,17 @@ function whyNotDice({ total, dice }: RollData, terms: NonNullable<ReturnType<typ
   return expected === total ? null : 'the total is not the sum of the dice';
 }
 
+/** The kinds of roll that `dnd5e` 5.2.5 names in its chat messages. */
+const D20_ROLLS = new Set(['attack', 'ability', 'save', 'skill', 'tool', 'death']);
+const OTHER_ROLLS = new Set(['damage', 'healing', 'generic', 'hitDie', 'hitPoints']);
+
+/** Why the numbers of a roll that a player made on their own could not be honest, or null. */
+export function whyDoubt(kind: string, rolls: RollData[]): string | null {
+  if (D20_ROLLS.has(kind)) return rolls.map((roll) => whyNotD20(roll, undefined)).find((why) => why !== null) ?? null;
+  // The player's client writes the kind, so one that is misspelt is no mistake of dnd5e.
+  return OTHER_ROLLS.has(kind) ? whyNotDamage(rolls) : 'dnd5e makes no such roll';
+}
+
 /**
  * Why a roll does not answer a request, or null if it does. The player's client writes the roll, so
  * it can be made up: this makes sure of who and what, and that the numbers could be honest. The
@@ -106,8 +129,11 @@ export function whyNotAnswer(
   if (!asked.includes(author.userId)) return 'its author was not asked';
   if (actor.id !== actorId) return 'it is for another character';
   if (!actor.ownedByAuthor) return 'its author does not own the character';
+  if (request.roll.kind === 'damage') return whyNotDamage(rolls);
   const [roll, ...more] = rolls;
   if (!roll || more.length) return 'it is not one roll';
+  // Some tables give everyone a fixed initiative.
+  if (request.roll.kind === 'initiative' && !roll.dice.length) return Math.abs(roll.total) > MAX_MODIFIER ? 'the number is too large' : null;
   if (request.roll.kind !== 'dice') return whyNotD20(roll, request.bonus);
   return whyNotDice(roll, [...(diceTerms(request.roll.formula) ?? []), ...(diceTerms(request.bonus ?? '') ?? [])]);
 }
