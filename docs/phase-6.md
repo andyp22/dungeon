@@ -42,7 +42,7 @@ The plan is a guide, not a script: the DM follows you where you go. It records w
 
 Opus picks the monsters; code adds up the experience points, applies the 2014 adjustment for their number, and compares the result with the party, companions included. The saving tool refuses an encounter above deadly and tells the model the rating of every other.
 
-The thresholds by level are in the Basic Rules and the Dungeon Master's Guide, not in the SRD. The first task of the build is to find out whether the installed `dnd5e` system provides them. If it does, the module reads them from there. If it does not, I will ask you before putting the numbers in the code.
+The thresholds by level are in the Basic Rules and the Dungeon Master's Guide, not in the SRD. Checked on 2026-12-28: `dnd5e` 5.2.5 has only the 2024 experience budgets (`CONFIG.DND5E.ENCOUNTER_DIFFICULTY`), so you approved putting the 2014 thresholds by character level in the code.
 
 ## 5. Maps
 

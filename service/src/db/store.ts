@@ -3,10 +3,11 @@ import { type SQL, and, asc, desc, eq, gt, inArray, isNotNull, isNull, ne, or, s
 import type { PgColumn } from 'drizzle-orm/pg-core';
 import type { ModuleClient } from '../bridge/server';
 import { current, fightKey, roundBefore, roundOf, waitsForPlayer } from '../dm/fight';
+import type { Agreement } from '../dm/campaign';
 import type { TokenCounts } from '../dm/providers/types';
 import type { AskedRoll, Verdict } from '../dm/rolls';
 import type { Database } from './client';
-import { type TurnKind, events, gmNotes, npcs, playerActions, playerMessages, rollRequests, summaries, tokenUsage, toolCalls, turns } from './schema';
+import { type TurnKind, campaigns, events, gmNotes, npcs, playerActions, playerMessages, rollRequests, summaries, tokenUsage, toolCalls, turns } from './schema';
 
 /** What waits beyond this is left to the next turn. */
 export const MESSAGES_PER_TURN = 20;
@@ -113,11 +114,19 @@ export interface Summary {
   text: string;
 }
 
+export interface Campaign {
+  agreement: Agreement;
+  /** A plan is wanted and not made yet. */
+  planRequested: boolean;
+}
+
 /** What a tool may change, all in the transaction that records its call. */
 export interface GameChanges {
   addNote: (text: string) => Promise<void>;
   /** Makes a person known, or changes what is given of one. */
   saveNpc: (npc: Npc) => Promise<void>;
+  /** Starts the campaign of this game and asks for its plan. False, and nothing changes, if there is one. */
+  startCampaign: (agreement: Agreement) => Promise<boolean>;
   /** Has the fight wait for a player after this turn. */
   pauseFight: () => Promise<void>;
 }
@@ -440,6 +449,14 @@ export function gameStore(db: Database, { worldId, userId }: ModuleClient) {
           .where(mine(toolCalls, eq(toolCalls.turnId, turnId), eq(toolCalls.key, step.key)));
         if (done?.result) return done.result.value;
         const value = await change({
+          startCampaign: async (agreement) => {
+            const started = await tx
+              .insert(campaigns)
+              .values({ ...game, agreement, planRequestedAt: sql`now()` })
+              .onConflictDoNothing({ target: [campaigns.worldId, campaigns.userId] })
+              .returning({ seq: campaigns.seq });
+            return started.length > 0;
+          },
           addNote: async (text) => {
             await tx.insert(gmNotes).values({ ...game, turnId, text });
           },
@@ -674,6 +691,11 @@ export function gameStore(db: Database, { worldId, userId }: ModuleClient) {
         .orderBy(desc(npcs.updatedAt), desc(npcs.seq))
         .limit(limit);
       return rows.reverse();
+    },
+
+    async campaign(): Promise<Campaign | null> {
+      const [row] = await db.select({ agreement: campaigns.agreement, planRequestedAt: campaigns.planRequestedAt }).from(campaigns).where(mine(campaigns));
+      return row ? { agreement: row.agreement, planRequested: row.planRequestedAt !== null } : null;
     },
 
     /** The latest summary for everyone, and for each player who has one. */

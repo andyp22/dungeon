@@ -33,7 +33,7 @@ it('offers the tools of this phase', () => {
   expect(TOOLS.map(({ name }) => name).sort()).toEqual([
     'activate_scene', 'add_gm_note', 'apply_damage', 'create_companion', 'end_combat', 'grant_reward', 'heal', 'list_compendiums', 'move_token', 'next_turn',
     'pause_fight', 'read_characters', 'read_compendium', 'read_creature', 'read_scene', 'remove_monsters', 'request_roll', 'rest_companion', 'reveal_secret_door', 'roll_npc', 'search_compendium', 'set_condition',
-    'spawn_tokens', 'start_combat', 'update_npc', 'use_item',
+    'spawn_tokens', 'start_campaign', 'start_combat', 'update_npc', 'use_item',
   ]);
 });
 
@@ -125,6 +125,41 @@ describe('a tool call', () => {
     await executor().call('update_npc', { name: 'Meg', agenda: 'Sell the ring' });
     expect(store.people).toEqual([{ name: 'Meg', agenda: 'Sell the ring' }]);
     expect(foundry.execute).not.toHaveBeenCalled();
+  });
+});
+
+describe('starting a campaign', () => {
+  const agreement = { setting: 'Marsh, grim', play: 'Puzzles', leaveOut: 'nothing', length: 'Short', character: 'Tordek, a dwarf', companions: 'One' };
+
+  it('keeps what was agreed, and promises no plan', async () => {
+    const { content, isError } = await executor().call('start_campaign', agreement);
+    expect(isError).toBe(false);
+    expect(store.agreed).toEqual(agreement);
+    expect(content).toMatch(/stored/i);
+    expect(content).toMatch(/nothing plans it yet/i);
+    expect(foundry.execute).not.toHaveBeenCalled();
+  });
+
+  it('is done once when the turn is tried again, and says the same', async () => {
+    const first = await executor().call('start_campaign', agreement);
+    expect(await executor().call('start_campaign', agreement)).toEqual(first);
+    expect(store.runStep).toHaveBeenCalledTimes(2);
+    expect(store.rows).toHaveLength(1);
+  });
+
+  it('leaves the one there is, when asked again in other words', async () => {
+    await executor().call('start_campaign', agreement);
+    const { content, isError } = await executor().call('start_campaign', { ...agreement, setting: 'Desert' });
+    expect(isError).toBe(false);
+    expect(content).toMatch(/already has a campaign/i);
+    expect(store.agreed).toEqual(agreement);
+  });
+
+  it('needs all of the agreement', async () => {
+    const { content, isError } = await executor().call('start_campaign', { ...agreement, leaveOut: undefined });
+    expect(isError).toBe(true);
+    expect(content).toMatch(/leaveOut/);
+    expect(store.agreed).toBeNull();
   });
 });
 

@@ -4,6 +4,7 @@ import {
 } from '@dungeon/shared';
 import { z } from 'zod';
 import type { DoneAction, GameEvent } from '../db/store';
+import { agreementSchema } from './campaign';
 import { FIGHT_TOOLS, comeOf } from './fight-tools';
 import { describeRoll } from './rolls';
 import { type Target, type ToolDefinition, act, character, further_to, isUse, look, reason, save, shared, why } from './tool';
@@ -55,6 +56,16 @@ export const TOOLS: readonly ToolDefinition[] = [
       await saveNpc(npc);
       return 'saved';
     },
+  }),
+  save({
+    name: 'start_campaign',
+    description:
+      'Starts the campaign of this world with what was agreed in session zero. Call it only after you have summed the agreement up in the chat and a player has said yes to it. A world has one campaign, and the agreement cannot be changed. Give each part as agreed; it is not secret, so put no plans of your own in it.',
+    schema: agreementSchema,
+    run: async ({ startCampaign }, agreement) =>
+      (await startCampaign(agreement))
+        ? 'The campaign is stored. Nothing plans it yet, so do not tell the players to wait for a plan: say that it is agreed, and begin, or go on with the story under way, by what was agreed.'
+        : 'This world already has a campaign, and it stays as it was agreed. Nothing was changed.',
   }),
   look({
     name: 'read_characters',

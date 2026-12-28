@@ -7,6 +7,7 @@ import { type GameStore, gameStore } from '../src/db/store';
 import { GAVE_UP, LOST, NOTHING_YET, createDungeonMaster } from '../src/dm/dungeon-master';
 import { type FakeStep, createFakeProvider } from '../src/dm/providers/fake';
 import type { MemoryLimits } from '../src/dm/memory';
+import { SESSION_ZERO, SYSTEM_PROMPT } from '../src/dm/prompt';
 import type { DmProvider } from '../src/dm/providers/types';
 import { openEmptyTestDatabase } from './database';
 
@@ -111,7 +112,7 @@ beforeAll(async () => {
 });
 afterAll(() => connection.close());
 beforeEach(async () => {
-  await connection.db.execute(sql`truncate turns, player_messages, tool_calls, gm_notes, token_usage, roll_requests, player_actions, events, npcs, summaries`);
+  await connection.db.execute(sql`truncate turns, player_messages, tool_calls, gm_notes, token_usage, roll_requests, player_actions, events, npcs, summaries, campaigns`);
   table = fakeTable();
   log.mockClear();
 });
@@ -270,6 +271,53 @@ describe('a private note', () => {
     await dm.receive(whisper('psst'), GAME);
     await posted(1);
     expect(table.said()).toEqual([[GAVE_UP, [ANN]]]);
+  });
+});
+
+describe('a world with no campaign', () => {
+  const agreement = { setting: 'Marsh, grim', play: 'Puzzles', leaveOut: 'Spiders', length: 'Short', character: 'Tordek, a dwarf', companions: 'One' };
+  const startIt = { tool: 'start_campaign', input: agreement };
+  const offered = ({ tools }: { tools: readonly { name: string }[] }) => tools.some(({ name }) => name === 'start_campaign');
+  const campaign = () => gameStore(connection.db, GAME).campaign();
+
+  it('has session zero, also when it was played in, until a campaign is started', async () => {
+    const { dm, requests } = start([[{ text: 'The door creaks.' }], [startIt, { text: 'Agreed.' }], [{ text: 'On we go.' }]]);
+    await dm.receive(chat('I open the door'), GAME);
+    await posted(1);
+    expect(await campaign()).toBeNull();
+    await dm.receive(chat('Yes, that is it'), GAME);
+    await posted(2);
+    await dm.receive(chat('Onwards'), GAME);
+    await posted(3);
+    for (const request of requests.slice(0, 2)) {
+      expect(request.system).toContain(SESSION_ZERO);
+      expect(offered(request)).toBe(true);
+    }
+    expect(requests[2]?.system).toBe(SYSTEM_PROMPT);
+    expect(requests[2] && offered(requests[2])).toBe(false);
+    expect(requests[2]?.context).toContain('"leaveOut":"Spiders"');
+  });
+
+  it('keeps one campaign when the turn that starts it is tried again', async () => {
+    const { dm, requests } = start([[startIt, { fail: 'overloaded' }], [startIt, { text: 'Agreed.' }]]);
+    await dm.receive(chat('Yes'), GAME);
+    await posted(1);
+    expect(table.said()).toEqual([['Agreed.']]);
+    expect(requests[1]?.context).toMatch(/Already done in this turn[\s\S]*start_campaign/);
+    expect(await campaign()).toEqual({ agreement, planRequested: true });
+  });
+
+  it('leaves the request for a plan waiting, and plays no turn for it, also after a restart', async () => {
+    const first = start([[startIt, { text: 'Agreed.' }]]);
+    await first.dm.receive(chat('Yes'), GAME);
+    await posted(1);
+    await first.dm.stop();
+    const { dm, requests } = start();
+    dm.wake(GAME);
+    await quiet();
+    expect(requests).toEqual([]);
+    expect(table.posts).toHaveLength(1);
+    expect(await campaign()).toMatchObject({ planRequested: true });
   });
 });
 

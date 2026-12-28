@@ -43,6 +43,13 @@
       "when": 1798429142298,
       "tag": "0005_simple_spyke",
       "breakpoints": true
+    },
+    {
+      "idx": 6,
+      "version": "7",
+      "when": 1798491566165,
+      "tag": "0006_campaigns",
+      "breakpoints": true
     }
   ]
 }

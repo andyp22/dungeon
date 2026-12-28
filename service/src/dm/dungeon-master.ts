@@ -9,7 +9,7 @@ import { fightKey } from './fight';
 import { type RunCommand, createCommander } from './foundry';
 import { rolledTwice } from './hits';
 import { MEMORY, type MemoryLimits, sumUp } from './memory';
-import { CONTEXT_LIMITS, HISTORY_TURNS, NOTES, NPCS, RECAP_PROMPT, SYSTEM_PROMPT, buildContext, buildRetelling, playerStory } from './prompt';
+import { CONTEXT_LIMITS, HISTORY_TURNS, NOTES, NPCS, RECAP_PROMPT, SESSION_ZERO, SYSTEM_PROMPT, buildContext, buildRetelling, playerStory } from './prompt';
 import type { DmProvider, DmRequest } from './providers/types';
 import { judgeSheetRoll, whyNotAnswer } from './rolls';
 import { createTokenLog } from './tokens';
@@ -158,8 +158,8 @@ export function createDungeonMaster({ storeFor, provider, model, execute, log, t
   /** Has the model play the turn once. */
   const attempt = (store: GameStore, turn: Turn, command: RunCommand, fight: Fight | null, companions: string[] | undefined) =>
     write(store, turn, 'play', async ({ signal, hold, fail }) => {
-      const [history, notes, npcs, summaries, steps, { elsewhere }] = await Promise.all([
-        store.history(HISTORY_TURNS), store.notes(NOTES), store.npcs(NPCS), store.summaries(), store.steps(turn.id), store.actionsFor(turn.id),
+      const [campaign, history, notes, npcs, summaries, steps, { elsewhere }] = await Promise.all([
+        store.campaign(), store.history(HISTORY_TURNS), store.notes(NOTES), store.npcs(NPCS), store.summaries(), store.steps(turn.id), store.actionsFor(turn.id),
       ]);
       const keys = [turn.fight, ...[...turn.actions, ...elsewhere].map(({ fight: when }) => when)];
       const [{ steps: settled }, turns] = await Promise.all([store.settledInRound(turn.id, keys), store.exchanges(turn.id, keys)]);
@@ -168,8 +168,12 @@ export function createDungeonMaster({ storeFor, provider, model, execute, log, t
         return found.actions.length ? found.steps : [];
       });
       const executor = createToolExecutor({ turn, store, command, signal, timing, earlier: steps, hold, onFatal: fail });
-      const built = buildContext({ turn, fight, companions, elsewhere, settled, twice, history, notes, npcs, summaries, steps });
-      return { system: SYSTEM_PROMPT, ...built, tools: TOOLS, callTool: executor.call, idle: executor.idle };
+      const built = buildContext({ agreement: campaign?.agreement, turn, fight, companions, elsewhere, settled, twice, history, notes, npcs, summaries, steps });
+      // Session zero and its tool are paid for only while they can be used.
+      const offered = campaign
+        ? { system: SYSTEM_PROMPT, tools: TOOLS.filter(({ name }) => name !== 'start_campaign') }
+        : { system: `${SYSTEM_PROMPT}\n\n${SESSION_ZERO}`, tools: TOOLS };
+      return { ...offered, ...built, callTool: executor.call, idle: executor.idle };
     });
 
   /** Tells what has happened, from nothing but what those who read it have seen. */

@@ -36,7 +36,7 @@ beforeAll(async () => {
 });
 afterAll(() => connection.close());
 beforeEach(async () => {
-  await connection.db.execute(sql`truncate turns, player_messages, tool_calls, gm_notes, token_usage, roll_requests, events, npcs, summaries, player_actions`);
+  await connection.db.execute(sql`truncate turns, player_messages, tool_calls, gm_notes, token_usage, roll_requests, events, npcs, summaries, player_actions, campaigns`);
   store = gameStore(connection.db, GAME);
 });
 
@@ -581,6 +581,48 @@ describe('the people of the world', () => {
   it.each(OTHERS)('are not those of %s', async (_case, other) => {
     await save({ name: 'Old Meg', notes: 'x' }, 'a');
     expect(await gameStore(connection.db, other).npcs(10)).toEqual([]);
+  });
+});
+
+describe('a campaign', () => {
+  const agreement = { setting: 'Marsh, grim', play: 'Puzzles', leaveOut: 'Spiders', length: 'Short', character: 'Tordek, a dwarf', companions: 'One' };
+  const start = async (key: string, what = agreement) => {
+    if (!(await store.openTurn())) await store.addMessage(said('one'));
+    return store.runStep((await open()).id, { key, name: 'start_campaign', input: what }, ({ startCampaign }) => startCampaign(what));
+  };
+
+  it('is not there until it is started, and then asks to be planned', async () => {
+    expect(await store.campaign()).toBeNull();
+    expect(await start('a')).toBe(true);
+    expect(await gameStore(connection.db, GAME).campaign()).toEqual({ agreement, planRequested: true });
+  });
+
+  it('is the only one: a second changes nothing', async () => {
+    await start('a');
+    expect(await start('b', { ...agreement, setting: 'Desert' })).toBe(false);
+    expect(await store.campaign()).toEqual({ agreement, planRequested: true });
+    expect(await rows('campaigns')).toBe(1);
+  });
+
+  it('is not kept when its step fails', async () => {
+    await store.addMessage(said('one'));
+    const { id } = await open();
+    const change = async ({ startCampaign }: GameChanges) => {
+      await startCampaign(agreement);
+      throw new Error('no');
+    };
+    await expect(store.runStep(id, { key: 'a', name: 'start_campaign', input: agreement }, change)).rejects.toThrow('no');
+    expect(await store.campaign()).toBeNull();
+  });
+
+  it.each(OTHERS)('is not that of %s, which can have its own', async (_case, other) => {
+    await start('a');
+    const theirs = gameStore(connection.db, other);
+    expect(await theirs.campaign()).toBeNull();
+    await theirs.addMessage(said('one'));
+    const { id } = await open(theirs);
+    expect(await theirs.runStep(id, { key: 'a', name: 'start_campaign', input: {} }, ({ startCampaign }) => startCampaign({ ...agreement, setting: 'Desert' }))).toBe(true);
+    expect((await store.campaign())?.agreement.setting).toBe('Marsh, grim');
   });
 });
 

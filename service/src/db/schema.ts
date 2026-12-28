@@ -5,6 +5,7 @@
  */
 import type { PlayerAction, RollData, RollLacks } from '@dungeon/shared';
 import { sql } from 'drizzle-orm';
+import type { Agreement } from '../dm/campaign';
 import type { AskedRoll } from '../dm/rolls';
 import { bigint, boolean, foreignKey, index, integer, jsonb, pgTable, text, timestamp, unique, uniqueIndex, uuid } from 'drizzle-orm/pg-core';
 
@@ -175,6 +176,17 @@ export const npcs = pgTable('npcs', {
   agenda: text('agenda'),
   updatedAt: timestamp('updated_at', { withTimezone: true }).notNull().defaultNow(),
 }, (t) => [unique('npcs_once').on(t.worldId, t.userId, t.key)]);
+
+/** The campaign of a game, of which there is one at most. */
+export const campaigns = pgTable('campaigns', {
+  seq: seq(),
+  ...game(),
+  /** What session zero came to. */
+  agreement: jsonb('agreement').$type<Agreement>().notNull(),
+  /** Since when a plan is wanted. Null once none is. */
+  planRequestedAt: timestamp('plan_requested_at', { withTimezone: true }),
+  createdAt: createdAt(),
+}, (t) => [unique('campaigns_once').on(t.worldId, t.userId)]);
 
 /**
  * The story of the older turns. What everyone saw and what one player saw in private are kept

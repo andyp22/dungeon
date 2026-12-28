@@ -1,5 +1,6 @@
 import type { Command, CommandResult, Creature, Fight, Place, RollData, RollLacks } from '@dungeon/shared';
 import { vi } from 'vitest';
+import type { Agreement } from './campaign';
 import type { DoneAction, Exchange, GameChanges, GameEvent, Npc, OpenStep, SettledStep, Step } from '../db/store';
 
 export const ANN = 'player0000000001';
@@ -28,6 +29,7 @@ export function memory() {
     rows,
     notes,
     people,
+    agreed: null as Agreement | null,
     events,
     status,
     rolls,
@@ -53,6 +55,11 @@ export function memory() {
       const known = rows.find(({ key }) => key === step.key);
       if (known) return known.done?.value;
       const value = await change({
+        startCampaign: (agreement) => {
+          const first = !store.agreed;
+          store.agreed ??= agreement;
+          return Promise.resolve(first);
+        },
         addNote: (text) => Promise.resolve(void notes.push(text)),
         saveNpc: (npc) => Promise.resolve(void people.push(npc)),
         pauseFight: () => Promise.resolve(void (store.paused = true)),

@@ -1,6 +1,6 @@
 import { describe, expect, it } from 'vitest';
 import type { DoneAction, NewMessage, Turn } from '../db/store';
-import { CONTEXT_LIMITS, RECAP_PROMPT, SUMMARY_PROMPT, SYSTEM_PROMPT, buildContext, playerStory } from './prompt';
+import { CONTEXT_LIMITS, RECAP_PROMPT, SESSION_ZERO, SUMMARY_PROMPT, SYSTEM_PROMPT, buildContext, playerStory } from './prompt';
 import { TOOLS } from './tools';
 
 const message = (text: string, changes: Partial<NewMessage> = {}): NewMessage => ({
@@ -279,8 +279,30 @@ describe('the story as players know it', () => {
   });
 });
 
+describe('session zero', () => {
+  it.each([
+    /no campaign/i, /a few questions at a time/i, /setting/i, /tone/i, /fighting, talking, exploring/i, /leave out/i, /how long/i, /their character/i, /companions/i,
+    /in Foundry before/i, /surprise me/i, /sum(s)? (it )?up/i, /wait for (their|a) yes/i, /start_campaign/, /already (under way|playing)/i, /private/i,
+  ])('says %s', (expected) => {
+    expect(SESSION_ZERO).toMatch(expected);
+  });
+
+  it('is no part of what every turn is told', () => {
+    expect(SYSTEM_PROMPT).not.toMatch(/session zero|start_campaign/i);
+  });
+
+  it('leaves behind what was agreed, first of what lasts', () => {
+    const agreement = { setting: 'Marsh', play: 'Puzzles', leaveOut: 'Spiders', length: 'Short', character: 'Tordek', companions: 'One' };
+    const older = turn({ id: 'a', narration: 'The door creaks.' });
+    const { context: text, breaks } = built({ agreement, history: [older], notes: [{ turnId: 'gone', text: 'A secret' }] });
+    expect(text.startsWith(`## What was agreed for this campaign\n${JSON.stringify(agreement)}\n\n`)).toBe(true);
+    expect(text.slice(0, breaks[0])).toMatch(/Spiders[\s\S]*A secret[\s\S]*The door creaks\."}$/);
+    expect(context()).not.toMatch(/agreed/);
+  });
+});
+
 it('names only tools and arguments that exist', () => {
-  const named = SYSTEM_PROMPT.match(/\b[a-z]+(?:_[a-z]+)+\b/g) ?? [];
+  const named = `${SYSTEM_PROMPT} ${SESSION_ZERO}`.match(/\b[a-z]+(?:_[a-z]+)+\b/g) ?? [];
   expect(named.filter((name) => !TOOLS.some((tool) => tool.name === name || name in tool.schema.shape))).toEqual([]);
 });
 
