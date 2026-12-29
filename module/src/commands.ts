@@ -47,6 +47,7 @@ async function execute(foundry: Foundry, command: Command): Promise<unknown> {
       return foundry.table.read(command);
     case 'activate_scene':
     case 'reveal_door':
+    case 'unlock_door':
     case 'spawn':
     case 'create_companion':
     case 'move_token':
@@ -66,9 +67,9 @@ const READS = new Set<string>(['read_characters', 'list_compendiums', 'search_co
 /**
  * May be run again when they were interrupted: they find the message they have posted in the chat
  * log and the creatures, scenes and fights they have made in the world, a turn is ended only if it
- * is still under way, a door that was revealed stays one, monsters that were removed are gone, and a hidden roll that was interrupted was seen by nobody.
+ * is still under way, a door that was revealed or unlocked stays so, monsters that were removed are gone, and a hidden roll that was interrupted was seen by nobody.
  */
-const RESUMABLE = new Set<string>(['post_roll_request', 'remind_roll', 'close_roll_request', 'roll_dice', 'activate_scene', 'reveal_door', 'spawn', 'create_companion', 'start_combat', 'next_turn', 'end_combat', 'remove_monsters']);
+const RESUMABLE = new Set<string>(['post_roll_request', 'remind_roll', 'close_roll_request', 'roll_dice', 'activate_scene', 'reveal_door', 'unlock_door', 'spawn', 'create_companion', 'start_combat', 'next_turn', 'end_combat', 'remove_monsters']);
 
 async function withTimeout<Result>(work: Promise<Result>): Promise<Result> {
   let timer: ReturnType<typeof setTimeout> | undefined;

@@ -130,7 +130,7 @@ export function memory() {
 export function module() {
   const applied = new Map<string, unknown>();
   const creatures: Creature[] = [TORDEK, MIALEE, MIRA, ...GOBLINS];
-  const state = { fight: null as Fight | null, scene: { id: SCENE, name: 'Cave', columns: 20, rows: 15, feetPerSquare: 5, secretDoors: [] as { id: string; at: Place }[] } };
+  const state = { fight: null as Fight | null, scene: { id: SCENE, name: 'Cave', columns: 20, rows: 15, feetPerSquare: 5, secretDoors: [] as { id: string; at: Place }[], lockedDoors: [] as { id: string; at: Place }[] } };
   const answers: Record<string, (args: never) => unknown> = {
     read_characters: () => ({ characters: [], leftOut: 0 }),
     read_scene: () => ({ scene: state.scene, scenes: [{ id: SCENE, name: 'Cave' }], creatures, leftOut: 0, fight: state.fight }),

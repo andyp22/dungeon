@@ -66,12 +66,15 @@ export const placeOf = (token: FoundryToken) => squares(token.parent).at(token._
 /** `CONST.WALL_DOOR_TYPES` */
 export const DOOR = 1;
 export const SECRET_DOOR = 2;
+/** `CONST.WALL_DOOR_STATES` */
+export const CLOSED = 0;
+export const LOCKED = 2;
 /** A square that touches the middle of a wall. */
 export function besideWall(scene: FoundryScene, { c: [fromX = 0, fromY = 0, toX = 0, toY = 0] }: FoundryWall) {
   return squares(scene).under({ x: (fromX + toX) / 2, y: (fromY + toY) / 2 });
 }
-const secretDoors = (scene: FoundryScene) =>
-  [...scene.walls].filter(({ door }) => door === SECRET_DOOR).slice(0, LIMITS.creatures).map((wall) => ({ id: wall.id, at: besideWall(scene, wall) }));
+const doorsThat = (scene: FoundryScene, which: (wall: FoundryWall) => boolean) =>
+  [...scene.walls].filter(which).slice(0, LIMITS.creatures).map((wall) => ({ id: wall.id, at: besideWall(scene, wall) }));
 
 const DISPOSITIONS: Record<number, Creature['disposition']> = { [-2]: 'secret', [-1]: 'hostile', 0: 'neutral', 1: 'friendly' };
 
@@ -148,7 +151,7 @@ export function readScene(): CommandData<'read_scene'> {
   });
   const creatures = readable.slice(0, LIMITS.creatures);
   return {
-    scene: scene && { id: scene.id, name: named(scene.name), columns: squares(scene).columns, rows: squares(scene).rows, feetPerSquare: scene.grid.distance, secretDoors: secretDoors(scene) },
+    scene: scene && { id: scene.id, name: named(scene.name), columns: squares(scene).columns, rows: squares(scene).rows, feetPerSquare: scene.grid.distance, secretDoors: doorsThat(scene, ({ door }) => door === SECRET_DOOR), lockedDoors: doorsThat(scene, ({ door, ds }) => door === DOOR && ds === LOCKED) },
     scenes: [...game.scenes].slice(0, LIMITS.creatures).map(({ id, name }) => ({ id, name: named(name) })),
     creatures,
     leftOut: everyone.size - creatures.length,

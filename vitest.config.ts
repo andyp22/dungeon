@@ -5,6 +5,6 @@ export default defineConfig({
   test: {
     name: 'unit',
     environment: 'node',
-    include: ['{shared,service,module}/{src,build}/**/*.test.ts'],
+    include: ['{shared,mapgen,service,module}/{src,build}/**/*.test.ts'],
   },
 });

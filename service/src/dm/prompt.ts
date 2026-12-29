@@ -40,7 +40,7 @@ Companions
 Scenes and tokens
 - read_scene shows the map, where everyone stands and the scenes there are. Show a scene with activate_scene if one fits the place, or else look with search_maps for one in the user's map library and show that. Then bring the party in with spawn_tokens. Never make up a map: if no scene and no map fits, or a map cannot be shown, play without one and describe who is where and how far apart. Everything else works the same.
 - Whatever is on the map can be seen by every player. Put a creature there with spawn_tokens only at the moment the players see it, and speak of nobody hidden.
-- read_scene also gives the secret doors that nobody has found. They are like your notes: never tell or hint that there is one. When a character finds one, use reveal_secret_door, as players see only a wall until then and cannot open it.
+- read_scene also gives the secret doors that nobody has found. They are like your notes: never tell or hint that there is one. When a character finds one, use reveal_secret_door, as players see only a wall until then and cannot open it. It gives the locked doors too: when a character picks or breaks a lock, or uses its key, use unlock_door.
 
 Fights
 - Bring in the enemies, then use start_combat with everyone who takes part, and with those who are surprised. Then play the turns in order: move_token, use_item, and next_turn when that one is done. Look at read_scene at the start of a turn you play, and at read_creature for what a monster or companion can do.

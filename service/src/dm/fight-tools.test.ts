@@ -460,6 +460,21 @@ describe('the scene', () => {
     expect(foundry.sent('reveal_door')).toHaveLength(1);
   });
 
+  it('has a locked door opened that was picked or whose key was used, once', async () => {
+    const door = { id: 'wall000000000001', at: { col: 4, row: 0 } };
+    foundry.state.scene = { ...foundry.state.scene, lockedDoors: [door] };
+    foundry.answers.unlock_door = () => ({ at: door.at });
+    const unlock = ['unlock_door', { door: door.id }] as const;
+    expect(json(await executor().call(...unlock))).toMatchObject({ at: door.at });
+    expect(foundry.sent('unlock_door')).toEqual([{ id: 'turn-t-1', name: 'unlock_door', args: { sceneId: SCENE, doorId: door.id } }]);
+    expect(store.events).toEqual([{ kind: 'door_unlocked', data: {}, hidden: false }]);
+    foundry.state.scene = { ...foundry.state.scene, lockedDoors: [] };
+    expect(json(await executor().call(...unlock))).toMatchObject({ alreadyDone: true });
+    store.rows.length = 0;
+    expect((await executor().call(...unlock)).content).toMatch(/no locked door/i);
+    expect(foundry.sent('unlock_door')).toHaveLength(1);
+  });
+
   it('gets creatures once, however a later attempt splits them', async () => {
     foundry.answers.spawn = () => ({ creatures: [{ id: GOBLIN.id, name: 'Goblin 1', at: { col: 3, row: 3 } }] });
     const spawn = (changes: object = {}) => ['spawn_tokens', { entry: 'Compendium.a.b.Actor.c', count: 2, at: { col: 3, row: 3 }, ...changes }] as const;

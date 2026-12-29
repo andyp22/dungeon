@@ -88,7 +88,7 @@ What companions want and hide is kept in the database, not on their sheets.
 The DM shows scenes that are already in the world, or from compendiums you have ticked. It finds them by name, so give yours names that say what they are, such as "Forest road". Draw the walls: tokens the DM moves are stopped by them. Use a square grid. Hexes have not been tried.
 
 - The DM puts the party and the monsters on the scene itself. Do not prepare hidden tokens: a player's browser is sent those too.
-- Of a scene from a compendium the DM copies the map, walls, lights and sounds. Tokens, notes, drawings, regions and everything hidden stay behind, as they could give the adventure away. Secret doors stay secret doors. Foundry draws them as walls for players and only a Game Master can open them, but a player with the browser's developer tools could find them. When your characters discover one, the DM turns it into an ordinary door that you can open. If it is locked, only a Game Master can unlock it. In scenes that an earlier version copied, secret doors are plain walls: change them with your Game Master user, or delete the scene and let the DM copy it again.
+- Of a scene from a compendium the DM copies the map, walls, lights and sounds. Tokens, notes, drawings, regions and everything hidden stay behind, as they could give the adventure away. Secret doors stay secret doors. Foundry draws them as walls for players and only a Game Master can open them, but a player with the browser's developer tools could find them. When your characters discover one, the DM turns it into an ordinary door that you can open. Once your characters pick a lock or use its key, the DM unlocks the door. In scenes that an earlier version copied, secret doors are plain walls: change them with your Game Master user, or delete the scene and let the DM copy it again.
 - Without a fitting scene or map the DM describes who is where, and fights work without a map.
 
 ### 7. Your own maps (optional)
@@ -301,6 +301,7 @@ The phase 0 spikes read three of their own: `FOUNDRY_APP_DIR`, `FOUNDRY_DATA_DIR
 | `npm start` | Runs the service until Ctrl+C | `.env`, `db:up`, `browser:install`, Foundry with a launched world |
 | `npm run module:install` | Builds the module and copies it into `Data/modules/claude-dungeon-master`. Nothing else in Foundry's folder is written. Give the folder with `-- <user data folder>`, or set `FOUNDRY_DATA_PATH` | Restart Foundry afterwards |
 | `npm run maps:check` | Says how many maps in `data/maps` can be used and what is wrong with the others, by file name only | |
+| `npm run maps:sample [-- <seed>]` | Draws three made-up dungeons with the map generator into `data/samples/`, to judge its look by. They are no part of any campaign. Another seed gives other layouts. The DM cannot draw maps yet | |
 | `npm run maps:paint -- <command>` | Keeps the books of the painted maps, for `/prepare-session`. Run by hand, use only `status` (how many maps each game wants) and `style` (the approved style). The others are the skill's: `style-save`, and `start`, `submitted`, `save` and `release` for one map, and `done`, which removes the list. `release` gives up a recorded, paid generation only with `--drop-generation`. `subagent-list <game>` writes what the maps show into `data/paint/`, which is a spoiler. Without a command it lists them all | `db:up`, `DATABASE_URL` |
 | `npm run browser:install` | Downloads the hidden browser (Chromium) into `node_modules` | After every `npm ci` |
 
@@ -341,6 +342,7 @@ You do not normally run these yourself.
 ## Layout
 
 - `shared/`: the messages between service and module, as Zod schemas. To add a command, add an entry to `shared/src/commands.ts`.
+- `mapgen/`: the map generator: lays out a dungeon from a description of its rooms and draws it.
 - `service/`: the Node service: the keeper that holds the DM's browser (`keeper/`), the DM's turns, prompt, tools and model providers (`dm/`), the map library (`maps/`), painted maps (`paint/`), and the database (`db/`).
 - `module/`: the Foundry module.
 - `art/`: generated art that is committed, so far painted maps.

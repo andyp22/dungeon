@@ -8,11 +8,12 @@
   },
   "workspaces": [
     "shared",
+    "mapgen",
     "service",
     "module"
   ],
   "scripts": {
-    "typecheck": "tsc -p shared && tsc -p service && tsc -p module && tsc -p module/build && tsc -p e2e && tsc -p .",
+    "typecheck": "tsc -p shared && tsc -p mapgen && tsc -p service && tsc -p module && tsc -p module/build && tsc -p e2e && tsc -p .",
     "lint": "eslint . --max-warnings 0",
     "test": "node scripts/run-from-real-path.mjs node_modules/vitest/vitest.mjs run",
     "test:integration": "node scripts/run-from-real-path.mjs node_modules/vitest/vitest.mjs run --config vitest.integration.config.ts",
@@ -21,6 +22,7 @@
     "start": "node --env-file-if-exists=.env --import tsx service/src/main.ts",
     "maps:check": "node scripts/run-from-real-path.mjs node_modules/tsx/dist/cli.mjs service/src/maps/check-cli.ts",
     "maps:paint": "node scripts/run-from-real-path.mjs node_modules/tsx/dist/cli.mjs --env-file-if-exists=.env service/src/paint/cli.ts",
+    "maps:sample": "node scripts/run-from-real-path.mjs node_modules/tsx/dist/cli.mjs mapgen/src/sample-cli.ts",
     "browser:install": "node scripts/install-browser.mjs",
     "module:install": "npm run build && node --env-file-if-exists=.env --import tsx module/build/install-cli.ts",
     "check": "npm run typecheck && npm run lint && npm run test && npm run build",

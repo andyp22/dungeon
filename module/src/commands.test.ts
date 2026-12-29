@@ -185,6 +185,7 @@ describe('a command of a fight', () => {
     ['next_turn', { fightId, round: 1, combatant: 'combatant0000001' }],
     ['end_combat', { fightId }],
     ['reveal_door', { sceneId: 'scene00000000001', doorId: 'wall000000000001' }],
+    ['unlock_door', { sceneId: 'scene00000000001', doorId: 'wall000000000001' }],
     ['remove_monsters', { keep: [] }],
   ])('%s that was cut off is finished, as it can tell what it has done', async (name, args) => {
     store.commands.set('c1', { state: 'started' });

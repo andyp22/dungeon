@@ -7,7 +7,7 @@ const accepts = (name: string, args: unknown) => parseCommand({ type: 'command',
 const reads = (message: object) => parseModuleMessage(JSON.stringify(message)).ok;
 
 it('has a protocol of its own', () => {
-  expect(PROTOCOL_VERSION).toBe(8);
+  expect(PROTOCOL_VERSION).toBe(9);
 });
 
 it.each([[ACTOR, true], [TOKEN, true], ['Goblin', false], [`${TOKEN}.${ACTOR}`, false], [`${ACTOR}.`, false]])('whether %s names a creature: %s', (id, valid) => {
@@ -27,6 +27,7 @@ describe('the commands of a scene and a fight', () => {
     ['create_companion', { entry: 'Compendium.a.b.Actor.abcdefghij123456', name: 'Mira' }],
     ['move_token', { creatureId: TOKEN, path: [{ col: 1, row: 0 }] }],
     ['reveal_door', { sceneId: 'scene00000000001', doorId: 'wall000000000001' }],
+    ['unlock_door', { sceneId: 'scene00000000001', doorId: 'wall000000000001' }],
     ['start_combat', { fighters: [{ creatureId: ACTOR, initiative: 14 }, { creatureId: TOKEN }], surprised: [TOKEN] }],
     ['next_turn', { fightId: 'fight00000000001', round: 1, combatant: 'combatant0000001' }],
     ['end_combat', { fightId: 'fight00000000001' }],

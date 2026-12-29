@@ -208,7 +208,7 @@ export const FIGHT_TOOLS: readonly ToolDefinition[] = [
   look({
     name: 'read_scene',
     description:
-      'Reads what is on the map now, and everyone you can name in your tools: the party, and all who are here, with their id, position, hit points, armour class, speed and conditions; the secret doors nobody has found, each with its id and a square beside it; the scenes of this world; and the fight, with whose turn it is. Squares are counted from 0,0 at the top left. For you alone: how monsters stand and where a secret door is are not for the players.',
+      'Reads what is on the map now, and everyone you can name in your tools: the party, and all who are here, with their id, position, hit points, armour class, speed and conditions; the secret doors nobody has found and the locked doors, each with its id and a square beside it; the scenes of this world; and the fight, with whose turn it is. Squares are counted from 0,0 at the top left. For you alone: how monsters stand and where a secret door is are not for the players.',
     schema: z.strictObject({}),
     run: (ask) => ask('read_scene', {}),
   }),
@@ -265,9 +265,25 @@ export const FIGHT_TOOLS: readonly ToolDefinition[] = [
     run: async ({ id, change }, { prepared }) => {
       const found = await change(id, 'reveal_door', prepared);
       return {
-        value: { ...found, note: found.locked ? 'Everyone sees the door now. It is locked: only a Game Master can unlock it in Foundry, so ask the user to do that once the characters get it open.' : 'Everyone sees the door now, and players can open it.' },
+        value: { ...found, note: found.locked ? 'Everyone sees the door now. It is locked: once the characters get it open, use unlock_door with the id you gave here.' : 'Everyone sees the door now, and players can open it.' },
         events: [shared('door_found', {})],
       };
+    },
+  }),
+  act({
+    name: 'unlock_door',
+    description:
+      'Unlocks a locked door of the map, which players can then open. Use it once a character has picked the lock, broken it or used its key, and not before.',
+    schema: z.strictObject({ door: z.string().min(1).max(100).describe('The id that read_scene gives with the locked doors') }),
+    same: ({ door }) => ({ door }),
+    prepare: async (ask, { door }) => {
+      const { scene } = await ask('read_scene', {});
+      if (!scene?.lockedDoors.some(({ id }) => id === door)) throw new Refused('There is no locked door with that id on this map. See read_scene');
+      return { sceneId: scene.id, doorId: door };
+    },
+    run: async ({ id, change }, { prepared }) => {
+      const found = await change(id, 'unlock_door', prepared);
+      return { value: { ...found, note: 'It is unlocked and still shut. Players can open it.' }, events: [shared('door_unlocked', {})] };
     },
   }),
   act({
