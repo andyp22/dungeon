@@ -1,7 +1,7 @@
 import type Anthropic from '@anthropic-ai/sdk';
 import { z } from 'zod';
 import { createNarration } from './narration';
-import { type DmProvider, type DmRequest, type DmTool, type TokenCounts, contextBlocks } from './types';
+import { type DmProvider, type DmRequest, type DmTool, PLANNING, PLAY, type TokenCounts, contextBlocks } from './types';
 
 type Params = Parameters<Anthropic['beta']['messages']['stream']>[0];
 type Message = Anthropic.Beta.BetaMessage;
@@ -18,10 +18,6 @@ export interface StreamingClient {
     };
   };
 }
-
-const MAX_TOKENS = 32_000;
-/** More requests than any honest turn needs. */
-const MAX_ROUNDS = 60;
 
 // The tool executor checks every input against the schema, so the tools need not be strict.
 const toolParam = ({ name, description, schema }: DmTool) => ({
@@ -77,17 +73,18 @@ export function createAnthropicProvider(client: StreamingClient): DmProvider {
     const tools = request.tools.map(toolParam);
     const messages: Params['messages'] = [{ role: 'user', content: request.breaks?.length ? contextBlocks(request) : request.context }];
 
-    for (let round = 0; round < MAX_ROUNDS; round++) {
+    const { maxTokens, maxRounds, effort } = request.planning ? PLANNING : PLAY;
+    for (let round = 0; round < maxRounds; round++) {
       request.signal.throwIfAborted();
       const message = await ask(request, {
         model: request.model,
-        max_tokens: MAX_TOKENS,
+        max_tokens: maxTokens,
         system: [{ type: 'text', text: request.system, cache_control: { type: 'ephemeral' } }],
         cache_control: { type: 'ephemeral' },
         messages,
         ...(tools.length > 0 && { tools }),
         thinking: { type: 'adaptive' },
-        output_config: { effort: 'medium' },
+        output_config: { effort },
         betas: ['server-side-fallback-2026-07-01'],
         fallbacks: 'default',
       });

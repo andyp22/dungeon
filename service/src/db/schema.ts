@@ -5,10 +5,12 @@
  */
 import type { PlayerAction, RollData, RollLacks } from '@dungeon/shared';
 import { sql } from 'drizzle-orm';
+import type { Agreement } from '../dm/campaign';
+import type { ChapterDetail, Draft, Goal, Monster, Outline, PaintShape } from '../dm/plan';
 import type { AskedRoll } from '../dm/rolls';
-import { bigint, boolean, foreignKey, index, integer, jsonb, pgTable, text, timestamp, unique, uniqueIndex, uuid } from 'drizzle-orm/pg-core';
+import { bigint, boolean, doublePrecision, foreignKey, index, integer, jsonb, pgTable, text, timestamp, unique, uniqueIndex, uuid } from 'drizzle-orm/pg-core';
 
-export type TurnKind = 'play' | 'recap';
+export type TurnKind = 'play' | 'recap' | 'plan';
 
 const game = () => ({ worldId: text('world_id').notNull(), userId: text('user_id').notNull() });
 /** Gives rows their order. */
@@ -21,7 +23,7 @@ export const turns = pgTable('turns', {
   ...game(),
   /** The Foundry user whose private note this turn answers. Null for a public one. */
   privateTo: text('private_to'),
-  /** `play`, or `recap`: a player asked what has happened. */
+  /** `play`, `recap` (a player asked what has happened), or `plan`: the campaign is planned, in secret. */
   kind: text('kind').$type<TurnKind>().notNull().default('play'),
   attempts: integer('attempts').notNull().default(0),
   /** What the DM says. Never replaced once written. */
@@ -34,6 +36,8 @@ export const turns = pgTable('turns', {
   continues: boolean('continues').notNull().default(false),
   /** The DM waits for a player to decide something before the fight goes on. */
   paused: boolean('paused').notNull().default(false),
+  /** The DM is to open the first scene of the campaign with it. */
+  opening: boolean('opening').notNull().default(false),
   createdAt: createdAt(),
   /** When the narration was posted. */
   finishedAt: timestamp('finished_at', { withTimezone: true }),
@@ -176,6 +180,119 @@ export const npcs = pgTable('npcs', {
   updatedAt: timestamp('updated_at', { withTimezone: true }).notNull().defaultNow(),
 }, (t) => [unique('npcs_once').on(t.worldId, t.userId, t.key)]);
 
+/** The campaign of a game, of which there is one at most. */
+export const campaigns = pgTable('campaigns', {
+  seq: seq(),
+  ...game(),
+  /** What session zero came to. */
+  agreement: jsonb('agreement').$type<Agreement>().notNull(),
+  /** Since when a plan is wanted. Null once none is. */
+  planRequestedAt: timestamp('plan_requested_at', { withTimezone: true }),
+  /** The goal of the plan. Null while there is no plan. It never changes. */
+  goal: jsonb('goal').$type<Goal>(),
+  /** What is really going on. Its chapters are in `chapters`. */
+  outline: jsonb('outline').$type<Omit<Outline, 'chapters'>>(),
+  /** What a planning turn has saved of a plan that is not finished. */
+  draft: jsonb('draft').$type<Draft>(),
+  /** The campaign is planned, and no turn has opened its first scene yet. */
+  openingDue: boolean('opening_due').notNull().default(false),
+  createdAt: createdAt(),
+}, (t) => [unique('campaigns_once').on(t.worldId, t.userId)]);
+
+const ofCampaign = (name: string, t: { worldId: Column; userId: Column }) =>
+  foreignKey({ name, columns: [t.worldId, t.userId], foreignColumns: [campaigns.worldId, campaigns.userId] }).onDelete('cascade');
+
+/** The chapters of a plan. The plan tables are secret: nothing of them ever reaches Foundry. */
+export const chapters = pgTable('chapters', {
+  seq: seq(),
+  ...game(),
+  number: integer('number').notNull(),
+  title: text('title').notNull(),
+  purpose: text('purpose').notNull(),
+  place: text('place').notNull(),
+  leadsToGoal: text('leads_to_goal').notNull(),
+  /** Null until the chapter is planned. */
+  detail: jsonb('detail').$type<ChapterDetail>(),
+  /** What happened in it, as the DM told when it ended. Null until then: the first of those is the chapter now. */
+  ending: text('ending'),
+}, (t) => [unique('chapters_once').on(t.worldId, t.userId, t.number), ofCampaign('chapters_campaign', t)]);
+
+export const clues = pgTable('clues', {
+  seq: seq(),
+  ...game(),
+  chapter: integer('chapter').notNull(),
+  /** The name in lower case, by which it is known. */
+  key: text('key').notNull(),
+  name: text('name').notNull(),
+  toGoal: boolean('to_goal').notNull(),
+  conclusion: text('conclusion').notNull(),
+  place: text('place').notNull(),
+  clue: text('clue').notNull(),
+  found: boolean('found').notNull().default(false),
+}, (t) => [unique('clues_once').on(t.worldId, t.userId, t.key), ofCampaign('clues_campaign', t)]);
+
+export const encounters = pgTable('encounters', {
+  seq: seq(),
+  ...game(),
+  chapter: integer('chapter').notNull(),
+  key: text('key').notNull(),
+  name: text('name').notNull(),
+  monsters: jsonb('monsters').$type<Monster[]>().notNull(),
+  ground: text('ground').notNull(),
+  want: text('want').notNull(),
+  giveUp: text('give_up').notNull(),
+  /** What a map for it has to show. */
+  map: text('map').notNull(),
+  /** The map of the library that the planner chose for it, if any. */
+  mapId: text('map_id'),
+  rating: text('rating').notNull(),
+  /** Not whole when one monster counts one and a half times. */
+  adjustedXp: doublePrecision('adjusted_xp').notNull(),
+}, (t) => [unique('encounters_once').on(t.worldId, t.userId, t.chapter, t.key), ofCampaign('encounters_campaign', t)]);
+
+/**
+ * The random name under which the picture of a map was copied into Foundry's data folder. It is
+ * kept so that the map has one copy, and so one scene, however often it is shown.
+ */
+export const mapFiles = pgTable('map_files', {
+  seq: seq(),
+  ...game(),
+  /** Of what the scene is made of, the picture included. */
+  hash: text('hash').notNull(),
+  file: text('file').notNull(),
+}, (t) => [unique('map_files_once').on(t.worldId, t.userId, t.hash)]);
+
+/**
+ * A map that a plan wants painted, and how far the painting has come. What it shows is secret like
+ * the plan. It is kept apart from the encounters, which a chapter can replace: what was paid for stays.
+ */
+export const mapWishes = pgTable('map_wishes', {
+  seq: seq(),
+  ...game(),
+  /** Random, so that it says nothing: the picture is committed under it. */
+  name: text('name').notNull(),
+  /** The encounter that wished for it. */
+  chapter: integer('chapter').notNull(),
+  key: text('key').notNull(),
+  picture: text('picture').notNull(),
+  shape: text('shape').$type<PaintShape>().notNull(),
+  /** Set before a painter is asked, so that nothing is paid for twice. */
+  startedAt: timestamp('started_at', { withTimezone: true }),
+  /** The painter's id of the generation, written down before anything is waited for. */
+  generationId: text('generation_id'),
+  /** Released to be painted again: it stays wanted, though its chapter may have ended. */
+  kept: boolean('kept').notNull().default(false),
+  /** The painted picture, with its size in squares. Null until it is saved. */
+  file: text('file'),
+  columns: integer('columns'),
+  rows: integer('rows'),
+  createdAt: createdAt(),
+}, (t) => [
+  unique('map_wishes_once').on(t.worldId, t.userId, t.chapter, t.key),
+  unique('map_wishes_name').on(t.worldId, t.userId, t.name),
+  ofCampaign('map_wishes_campaign', t),
+]);
+
 /**
  * The story of the older turns. What everyone saw and what one player saw in private are kept
  * apart, so that the one never needs to be picked out of the other. Every version is kept.
@@ -196,7 +313,7 @@ export const tokenUsage = pgTable('token_usage', {
   seq: seq(),
   ...game(),
   turnId: uuid('turn_id').notNull(),
-  /** `play`, `recap` or `summary`. */
+  /** `play`, `recap`, `summary` or `plan`. */
   purpose: text('purpose').notNull().default('play'),
   provider: text('provider').notNull(),
   model: text('model').notNull(),

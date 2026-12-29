@@ -126,6 +126,38 @@ describe('finding', () => {
   });
 });
 
+describe('a monster', () => {
+  const beast = (cr: number | null, xp: number | null) => doc('Beast', { type: 'npc', system: { details: { cr } } }, { system: { details: { cr, xp: { value: xp } } } });
+
+  it('is found with its challenge rating, which the index has to be asked for', async () => {
+    const monsters = pack('mod.beasts', 'Actor', [beast(0.25, 50), doc('Hero', { type: 'character' })]);
+    monsters.getIndex.mockImplementation(() => {
+      Object.assign(monsters.index[0] as object, { system: { details: { cr: 0.25 } } });
+      return Promise.resolve();
+    });
+    const { hits } = await createLibrary({ packs: () => [monsters] as never, unticked: () => [] }).search({ query: '', page: 1 });
+    expect(monsters.getIndex).toHaveBeenCalledWith({ fields: ['system.details.cr', 'system.source.rules'] });
+    expect(hits.map(({ name, cr }) => [name, cr])).toEqual([['Beast', 0.25], ['Hero', undefined]]);
+  });
+
+  it('is found with it inside an adventure too', async () => {
+    const hoard = doc('The Hoard', {}, { actors: new Set([beast(3, 700)]) });
+    const adventures = createLibrary({ packs: () => [pack('adv.hoard', 'Adventure', [hoard])] as never, unticked: () => [] });
+    expect((await adventures.search({ query: 'beast', page: 1 })).hits[0]?.cr).toBe(3);
+  });
+
+  it('is read with its challenge rating and the experience dnd5e gives for it', async () => {
+    const readOf = async (one: Doc) => {
+      const at = createLibrary({ packs: () => [pack('mod.beasts', 'Actor', [one])] as never, unticked: () => [] });
+      return at.read({ entry: `Compendium.mod.beasts.Actor.${one._id}`, page: 1 });
+    };
+    expect(await readOf(beast(0, 10))).toMatchObject({ cr: 0, xp: 10 });
+    const unrated = await readOf(beast(null, null));
+    expect(unrated).not.toHaveProperty('cr');
+    expect(unrated).not.toHaveProperty('xp');
+  });
+});
+
 describe('reading', () => {
   it('gives a stat block with its attacks', async () => {
     const { text, name, rules } = await read('gobbo');

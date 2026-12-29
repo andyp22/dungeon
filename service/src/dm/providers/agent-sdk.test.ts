@@ -125,6 +125,17 @@ describe('the Agent SDK provider', () => {
     expect(existsSync(options?.cwd ?? '')).toBe(false);
   });
 
+  // A plan is long, and takes many searches.
+  it('gives a planning turn more effort, room and turns', async () => {
+    const { query, calls } = fakeQuery([init(), result()]);
+    await provider({ query, env: {} }).run(request({ planning: true }));
+    expect(calls[0]?.options).toMatchObject({ effort: 'high', maxTurns: 150 });
+    expect(calls[0]?.options.env).toMatchObject({ CLAUDE_CODE_MAX_OUTPUT_TOKENS: '64000' });
+    await provider({ query, env: {} }).run(request());
+    expect(calls[1]?.options).toMatchObject({ effort: 'medium', maxTurns: 60 });
+    expect(calls[1]?.options.env).not.toHaveProperty('CLAUDE_CODE_MAX_OUTPUT_TOKENS');
+  });
+
   // A player may take many minutes to roll.
   it('lets a tool take as long as a turn could ever wait', async () => {
     const { query, calls } = fakeQuery([init(), result()]);

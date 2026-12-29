@@ -1,0 +1,9 @@
+{
+  "model": "gpt-image-2-5-sunburst",
+  "words": "hand-painted fantasy map, muted natural colours, soft daylight, clear shapes",
+  "settings": {
+    "resolutionTier": "2k",
+    "quality": "high",
+    "outputFormat": "png"
+  }
+}

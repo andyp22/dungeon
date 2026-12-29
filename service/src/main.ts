@@ -7,6 +7,8 @@ const log = (message: string) => console.log(`${new Date().toISOString()} ${mess
 async function main() {
   const service = await startService(loadConfig(process.env), {
     profileDir: fileURLToPath(new URL('../../data/keeper', import.meta.url)),
+    mapsDir: fileURLToPath(new URL('../../data/maps', import.meta.url)),
+    paintedDir: fileURLToPath(new URL('../../art/maps', import.meta.url)),
     log,
   });
   let asked = false;

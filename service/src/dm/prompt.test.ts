@@ -1,6 +1,6 @@
 import { describe, expect, it } from 'vitest';
-import type { DoneAction, NewMessage, Turn } from '../db/store';
-import { CONTEXT_LIMITS, RECAP_PROMPT, SUMMARY_PROMPT, SYSTEM_PROMPT, buildContext, playerStory } from './prompt';
+import type { DoneAction, NewMessage, SavedPlan, Turn } from '../db/store';
+import { CONTEXT_LIMITS, FROM_PLAN, RECAP_PROMPT, SESSION_ZERO, SUMMARY_PROMPT, SYSTEM_PROMPT, buildContext, playerStory } from './prompt';
 import { TOOLS } from './tools';
 
 const message = (text: string, changes: Partial<NewMessage> = {}): NewMessage => ({
@@ -24,6 +24,7 @@ const turn = (changes: Partial<Turn> = {}): Turn => ({
   gaveUp: false,
   fight: null,
   continues: false,
+  opening: false,
   actions: [],
   messages: [message('I open the door')],
   events: [],
@@ -279,8 +280,35 @@ describe('the story as players know it', () => {
   });
 });
 
+describe('session zero', () => {
+  it.each([
+    /no campaign/i, /a few questions at a time/i, /setting/i, /tone/i, /fighting, talking, exploring/i, /leave out/i, /how long/i, /their character/i, /companions/i,
+    /in Foundry before/i, /surprise me/i, /sum(s)? (it )?up/i, /wait for (their|a) yes/i, /start_campaign/, /already (under way|playing)/i, /private/i,
+  ])('says %s', (expected) => {
+    expect(SESSION_ZERO).toMatch(expected);
+  });
+
+  // The plan is made to fit the party, and is made as soon as the campaign starts.
+  it('has wanted companions made before the campaign is started', () => {
+    expect(SESSION_ZERO).toMatch(/companions?[^\n]*create_companion[^\n]*before[^\n]*start_campaign/i);
+  });
+
+  it('is no part of what every turn is told', () => {
+    expect(SYSTEM_PROMPT).not.toMatch(/session zero|start_campaign/i);
+  });
+
+  it('leaves behind what was agreed, first of what lasts', () => {
+    const agreement = { setting: 'Marsh', play: 'Puzzles', leaveOut: 'Spiders', length: 'Short', character: 'Tordek', companions: 'One' };
+    const older = turn({ id: 'a', narration: 'The door creaks.' });
+    const { context: text, breaks } = built({ agreement, history: [older], notes: [{ turnId: 'gone', text: 'A secret' }] });
+    expect(text.startsWith(`## What was agreed for this campaign\n${JSON.stringify(agreement)}\n\n`)).toBe(true);
+    expect(text.slice(0, breaks[0])).toMatch(/Spiders[\s\S]*A secret[\s\S]*The door creaks\."}$/);
+    expect(context()).not.toMatch(/agreed/);
+  });
+});
+
 it('names only tools and arguments that exist', () => {
-  const named = SYSTEM_PROMPT.match(/\b[a-z]+(?:_[a-z]+)+\b/g) ?? [];
+  const named = `${SYSTEM_PROMPT} ${SESSION_ZERO}`.match(/\b[a-z]+(?:_[a-z]+)+\b/g) ?? [];
   expect(named.filter((name) => !TOOLS.some((tool) => tool.name === name || name in tool.schema.shape))).toEqual([]);
 });
 
@@ -291,4 +319,97 @@ describe('the companions of the moment', () => {
     expect(context()).not.toMatch(/Your companions now/);
     expect(SYSTEM_PROMPT).toMatch(/no longer (in|among)/i);
   });
+});
+
+describe('the context of a planned campaign', () => {
+  const clue = (name: string, chapter: number, found = false) => ({ name, chapter, toGoal: true, conclusion: 'He left', place: 'Mill', clue: `${name} in the mud`, found });
+  const chapter = (number: number, title: string, ending: string | null, place: string | null = null) => ({
+    number, title, purpose: `Purpose ${number}`, place: `Place ${number}`, leadsToGoal: `Lead ${number}`, ending,
+    detail: place === null ? null : { places: [{ name: place, description: 'Old' }], ifNothing: 'Rain', onward: 'North', rewards: 'Bread' },
+  });
+  const encounter = (number: number, name: string) => ({
+    chapter: number, name, monsters: [{ entry: 'Compendium.x.y.Actor.rat', name: 'Rat', count: 3, cr: 0, xp: 10 }], ground: 'Soaked', want: 'Grain', giveUp: 'At half', map: 'A cellar', rating: 'easy', adjustedXp: 60,
+  });
+  const plan = (changes: Partial<SavedPlan> = {}): SavedPlan => ({
+    goal: { aim: 'The aim', win: 'Win', lose: 'Lose', told: false, howToWorkItOut: 'By asking' },
+    outline: { truth: 'The truth', opponent: 'The eel', opponentAim: 'More' },
+    chapters: [chapter(1, 'First', 'They fled.', 'Ford'), chapter(2, 'Second', null, 'Weir'), chapter(3, 'Third', null)],
+    clues: [clue('Boot', 1, true), clue('Hat', 2), clue('Coat', 3)],
+    encounters: [encounter(1, 'Gate'), encounter(2, 'Sluice')],
+    ...changes,
+  });
+  const past = [turn({ id: 'a', narration: 'The door creaks.' })];
+
+  it('holds the goal, the outline and the chapter now, before the chat and so in what is cached', () => {
+    const { context: text, breaks } = built({ plan: plan(), history: past });
+    const cached = text.slice(0, breaks.at(-1));
+    for (const part of ['The aim', '"told":false', 'By asking', 'The truth', 'The eel', 'They fled.', 'Purpose 1', 'Purpose 3', 'Third', 'Weir', 'Hat in the mud', 'Sluice']) expect(cached).toContain(part);
+    expect(cached.indexOf('The truth')).toBeLessThan(cached.indexOf('The door creaks.'));
+    // What belongs to other chapters, and the monsters, which are read when needed.
+    for (const part of ['Ford', 'Coat in the mud', 'Gate', 'Soaked', 'Compendium.x']) expect(text).not.toContain(part);
+  });
+
+  it('tells which clues are found after the cached part, so that finding one does not change it', () => {
+    const before = built({ plan: plan(), history: past });
+    const after = built({ plan: plan({ clues: [clue('Boot', 1, true), clue('Hat', 2, true), clue('Coat', 3)] }), history: past });
+    expect(after.context.slice(0, after.breaks.at(-1))).toBe(before.context.slice(0, before.breaks.at(-1)));
+    expect(after.context.slice(after.breaks.at(-1))).toMatch(/Clues the party has found[^\n]*\n\["Boot","Hat"\]/);
+    expect(before.context.slice(before.breaks.at(-1))).toMatch(/\["Boot"\]/);
+  });
+
+  // A missed clue can only turn up elsewhere if the DM still knows of it.
+  it('keeps the clues to an untold goal from the chapters played, in the cached part, found or not', () => {
+    const clues = [clue('Boot', 1, true), clue('Scarf', 1), { ...clue('Glove', 1), toGoal: false }, clue('Hat', 2)];
+    const { context: text, breaks } = built({ plan: plan({ clues }), history: past });
+    const cached = text.slice(0, breaks.at(-1));
+    expect(cached).toMatch(/earlier chapters[\s\S]*Scarf in the mud/);
+    expect(cached).toContain('Boot in the mud');
+    expect(text).not.toContain('Glove');
+    const after = built({ plan: plan({ clues: clues.map((each) => ({ ...each, found: true })) }), history: past });
+    expect(after.context.slice(0, after.breaks.at(-1))).toBe(cached);
+    const told = plan({ clues });
+    expect(context({ plan: { ...told, goal: { ...told.goal, told: true } } })).not.toContain('Scarf');
+  });
+
+  it('asks for the first scene of a turn in a fight without leaving out the fight', () => {
+    const now = context({ plan: plan(), turn: turn({ opening: true, continues: true, messages: [] }) }).split('## To answer now')[1];
+    expect(now).toMatch(/Go on with the fight[\s\S]*open the first scene/i);
+  });
+
+  it('says of a chapter without detail whether it is on the way or failed', () => {
+    const unplanned = plan({ chapters: [chapter(1, 'First', 'x', 'Ford'), chapter(2, 'Second', null)] });
+    expect(context({ plan: unplanned, planning: true })).toMatch(/being planned/);
+    expect(context({ plan: unplanned, planning: true })).not.toContain('plan_campaign');
+    expect(context({ plan: unplanned })).toMatch(/failed[^\n]*plan_campaign/);
+  });
+
+  it('says that the campaign is over', () => {
+    const over = plan({ chapters: [chapter(1, 'First', 'They won.', 'Ford')] });
+    const text = context({ plan: over });
+    expect(text).toMatch(/campaign is over/i);
+    expect(text).toContain('They won.');
+    expect(text).not.toContain('Ford');
+  });
+
+  it('asks for the first scene when the campaign is opened', () => {
+    const silent = context({ plan: plan(), turn: turn({ opening: true, messages: [] }) }).split('## To answer now')[1];
+    expect(silent).toMatch(/open the first scene/i);
+    expect(silent).not.toMatch(/did this in Foundry/);
+    expect(context({ plan: plan(), turn: turn({ opening: true }) })).toMatch(/open the first scene/i);
+    expect(context({ plan: plan() })).not.toMatch(/open the first scene/i);
+  });
+
+  it.each([/guide, not a script/i, /never (quote|reveal)/i, /told[^\n]*false[^\n]*never/i, /add_gm_note/, /find_clue/, /complete_chapter/, /read_encounter/, /Foundry/, /roll/i])('instructs the DM: %s', (expected) => {
+    expect(FROM_PLAN).toMatch(expected);
+  });
+
+  it('names only tools that there are', () => {
+    const named = FROM_PLAN.match(/\b[a-z]+_[a-z_]+\b/g) ?? [];
+    expect(named.filter((name) => !TOOLS.some((tool) => tool.name === name || name in tool.schema.shape))).toEqual([]);
+  });
+});
+
+it('tells the DM to look in the map library before doing without a map', () => {
+  expect(SYSTEM_PROMPT).toMatch(/search_maps/);
+  expect(FROM_PLAN).toMatch(/mapId/);
 });

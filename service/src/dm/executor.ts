@@ -3,6 +3,7 @@ import type { Creature } from '@dungeon/shared';
 import { z } from 'zod';
 import { sleep } from '../abort';
 import { type DoneAction, type GameStore, type Step, type Turn, storableJson } from '../db/store';
+import { MapProblem, type Maps, NO_MAPS } from '../maps/library';
 import type { RunCommand } from './foundry';
 import { rolledTwice } from './hits';
 import type { ToolOutcome } from './providers/types';
@@ -19,8 +20,10 @@ export interface Table {
   turn: Pick<Turn, 'id' | 'privateTo' | 'fight'>;
   store: Pick<
     GameStore,
-    'runStep' | 'openStep' | 'openSteps' | 'closeStep' | 'dropStep' | 'addRollRequest' | 'rollPosted' | 'rollStatus' | 'spentFor' | 'closeRoll' | 'takeActions' | 'actionsFor' | 'settledInRound' | 'exchanges'
+    'runStep' | 'openStep' | 'openSteps' | 'closeStep' | 'dropStep' | 'addRollRequest' | 'rollPosted' | 'rollStatus' | 'spentFor' | 'closeRoll' | 'takeActions' | 'actionsFor' | 'settledInRound' | 'exchanges' | 'plan' | 'mapFile'
   >;
+  /** The map library, if there is one. */
+  maps?: Pick<Maps, 'search' | 'has' | 'scene'> | undefined;
   command: RunCommand;
   /** Ends a wait for a player. What is unfinished then goes on when the turn is played again. */
   signal: AbortSignal;
@@ -42,12 +45,20 @@ const UNCERTAIN = {
 };
 
 /** Runs one step until it has come to an end, and gives the result on record. */
-async function perform({ turn, store, command, signal, timing }: Table, tool: ActTool | undefined, seq: number, input: unknown): Promise<unknown> {
+async function perform({ turn, store, maps = NO_MAPS, command, signal, timing }: Table, tool: ActTool | undefined, seq: number, input: unknown): Promise<unknown> {
   const id = `turn-${turn.id}-${seq}`;
   const change: Acting['change'] = async (commandId, name, args) => {
     const answer = await command(commandId, name, args);
     if (answer.ok) return answer.data;
     throw answer.code === 'rejected' ? new Refused(answer.message) : new Uncertain(answer.message);
+  };
+
+  const mapScene: Acting['mapScene'] = async (map) => {
+    try {
+      return await maps.scene(map, (hash, kind) => store.mapFile(hash, kind));
+    } catch (error) {
+      throw error instanceof MapProblem ? new Refused(error.message) : error;
+    }
   };
 
   const ask: Acting['ask'] = async (actorId, { reason, ...request }, part = '') => {
@@ -100,7 +111,7 @@ async function perform({ turn, store, command, signal, timing }: Table, tool: Ac
   let outcome: Outcome;
   try {
     if (!tool) throw new Uncertain('This cannot be finished any more');
-    outcome = await tool.run({ id, privateTo: turn.privateTo, change, ask }, input);
+    outcome = await tool.run({ id, privateTo: turn.privateTo, change, ask, mapScene }, input);
   } catch (error) {
     if (error instanceof Refused) await store.dropStep(turn.id, seq);
     if (!(error instanceof Uncertain)) throw error;
@@ -304,6 +315,8 @@ export function createToolExecutor({ onFatal, hold, earlier, ...table }: Table &
       let result: unknown;
       if (tool.kind === 'save') {
         result = await store.runStep(turn.id, { key: count(input), name, input }, (changes) => tool.run(changes, input));
+      } else if (tool.kind === 'recall') {
+        result = await hold(() => tool.run({ plan: () => store.plan(), maps: table.maps ?? NO_MAPS }, input));
       } else if (tool.kind === 'look') {
         result = await hold(async () => tool.run(look, await findCreatures(tool.refs, look, input)));
       } else {

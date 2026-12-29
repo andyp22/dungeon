@@ -2,6 +2,12 @@ import { DrizzleQueryError } from 'drizzle-orm/errors';
 
 const UNREACHABLE = /^(ECONNREFUSED|ECONNRESET|ENOTFOUND|ETIMEDOUT|CONNECT_TIMEOUT|CONNECTION_\w+)$/;
 
+/** The database will not take these values, however often they are given: bad data, or a broken constraint. */
+export function isUnstorable(error: unknown): boolean {
+  const cause = error instanceof DrizzleQueryError ? error.cause : error;
+  return cause instanceof Error && 'code' in cause && /^2[23]/.test(String(cause.code));
+}
+
 /**
  * What went wrong, in words safe to log. Drizzle's own message for a failed query quotes the query's
  * values, which can be a private note or a secret of the DM.

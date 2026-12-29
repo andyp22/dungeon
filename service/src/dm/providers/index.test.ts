@@ -1,7 +1,10 @@
+import Anthropic from '@anthropic-ai/sdk';
 import { expect, it, vi } from 'vitest';
 import { createFakeProvider } from './fake';
 import { createProvider } from './index';
 import type { DmRequest } from './types';
+
+vi.mock('@anthropic-ai/sdk', () => ({ default: vi.fn() }));
 
 const request = (over: Partial<DmRequest> = {}): DmRequest => ({
   model: 'some-model',
@@ -15,12 +18,18 @@ const request = (over: Partial<DmRequest> = {}): DmRequest => ({
 });
 
 it.each(['agent-sdk', 'anthropic-api', 'fake'] as const)('makes the provider the configuration names: %s', (provider) => {
-  expect(createProvider({ provider, model: 'm', apiKey: 'k' }).name).toBe(provider);
+  expect(createProvider({ provider, apiKey: 'k' }).name).toBe(provider);
+});
+
+// At debug level, which ANTHROPIC_LOG can ask for, requests are written out with all their secrets.
+it('keeps the Messages API client from writing requests to the window', () => {
+  createProvider({ provider: 'anthropic-api', apiKey: 'k' });
+  expect(Anthropic).toHaveBeenLastCalledWith({ apiKey: 'k', logLevel: 'warn' });
 });
 
 it('answers from the fake without a script', async () => {
   const recordUsage = vi.fn();
-  expect(await createProvider({ provider: 'fake', model: 'm', apiKey: undefined }).run(request({ recordUsage }))).toMatch(/\w/);
+  expect(await createProvider({ provider: 'fake', apiKey: undefined }).run(request({ recordUsage }))).toMatch(/\w/);
   expect(recordUsage).toHaveBeenCalledWith(expect.objectContaining({ model: 'some-model', inputTokens: 10 }));
 });
 

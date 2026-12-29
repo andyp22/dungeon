@@ -6,10 +6,10 @@ Approved design: `docs/plan.md`. Read it before changing anything.
 
 ## Hard rules
 
-- Work only inside this repository. Anything outside it needs the user's permission. Already approved: Docker containers and volumes for this project, npm downloads, temporary files in the session scratchpad, installing the built module into the Foundry data folder, a disposable test world, and reading `E:\Git\paranoia` as a pattern reference (never editing it).
+- Work only inside this repository. Anything outside it needs the user's permission. Already approved: Docker containers and volumes for this project, npm downloads, temporary files in the session scratchpad, installing the built module into the Foundry data folder, the service copying the maps it uses into `Data/assets/claude-dungeon-master/maps/` there, a disposable test world, and reading `E:\Git\paranoia` as a pattern reference (never editing it).
 - Never change or delete the user's existing Foundry worlds.
 - Keep caches inside the repo: the npm cache is `.npm-cache/` (set in `.npmrc`); install Playwright browsers with `PLAYWRIGHT_BROWSERS_PATH=0`.
-- Never commit book text or anything derived from a book, maps the user does not own the rights to share, or Foundry's own code. Books and adventure PDFs belong in `reference/`, imported and derived files in `data/` (both gitignored).
+- Never commit book text or anything derived from a book, maps the user does not own the rights to share, or Foundry's own code. Books and adventure PDFs belong in `reference/`, imported and derived files in `data/` (both gitignored). One approved exception: the 2014 encounter XP thresholds by level are numbers in the code.
 - The repository is private. Generated art and audio that do not derive from a book are committed.
 - Never spend OpenArt or SFX Engine credits without showing the cost and getting a yes.
 - Test Driven Development: write a failing test, see it fail for the right reason, write the minimum code, refactor. Tests never call a real model; use the fake DM provider.

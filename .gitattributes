@@ -1,1 +1,4 @@
 * text=auto eol=lf
+art/maps/* binary
+# The user is the player: GitHub collapses these in a diff instead of drawing them.
+art/maps/* linguist-generated

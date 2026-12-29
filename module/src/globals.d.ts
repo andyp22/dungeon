@@ -333,7 +333,7 @@ interface FoundryIndexEntry {
   /** Left out for documents without types. */
   type?: string;
   /** Only once `getIndex` has asked for it. */
-  system?: { source?: { rules?: string } };
+  system?: { source?: { rules?: string }; details?: { cr?: number | null } };
 }
 
 /** A document, or one inside another. What it holds depends on its type and is read with care. */

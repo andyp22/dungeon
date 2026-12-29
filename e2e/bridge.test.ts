@@ -1,8 +1,9 @@
 import { randomBytes } from 'node:crypto';
-import { mkdtempSync, rmSync } from 'node:fs';
+import { mkdtempSync, rmSync, writeFileSync } from 'node:fs';
 import { networkInterfaces, tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { fileURLToPath } from 'node:url';
+import { crc32, deflateSync } from 'node:zlib';
 import { type ChatEvent, type CommandData, type Creature, type Fight, MODULE_ID } from '@dungeon/shared';
 import { sql } from 'drizzle-orm';
 import type { Browser, Page } from 'playwright';
@@ -12,6 +13,7 @@ import { type Bridge, type ModuleClient, startBridge } from '../service/src/brid
 import { gameStore } from '../service/src/db/store';
 import { migrateDatabase } from '../service/src/db/migrate';
 import { TIMING, createDungeonMaster } from '../service/src/dm/dungeon-master';
+import { createMaps } from '../service/src/maps/library';
 import type { DmProvider } from '../service/src/dm/providers/types';
 import { CANNED, type FakeStep, createFakeProvider } from '../service/src/dm/providers/fake';
 import { runKeeper } from '../service/src/keeper/keeper';
@@ -673,8 +675,13 @@ describe('a fight', () => {
     await vi.waitFor(async () => expect(await player.evaluate(() => (game as unknown as { actors: { getName: (name: string) => { visible: boolean } | undefined } }).actors.getName('Test Mira')?.visible)).toBe(true));
     const found = await bridge.execute({ id: 'find-goblin', name: 'search_compendium', args: { query: 'goblin', compendium: 'dnd5e.monsters', page: 1 } }, connected);
     if (!found.ok) throw new Error(found.error.message);
-    goblin = (found.data as CommandData<'search_compendium'>).hits.find(({ name }) => name === 'Goblin')?.entry ?? '';
+    const hit = (found.data as CommandData<'search_compendium'>).hits.find(({ name }) => name === 'Goblin');
+    goblin = hit?.entry ?? '';
     expect(goblin).not.toBe('');
+    // What the campaign planner rates encounters by.
+    expect(hit?.cr).toBe(0.25);
+    const read = await bridge.execute({ id: 'rate-goblin', name: 'read_compendium', args: { entry: goblin, page: 1 } }, connected);
+    expect(read).toMatchObject({ ok: true, data: { type: 'npc', cr: 0.25, xp: 50 } });
   });
 
   it('starts on the map, with the initiative the player rolls, and comes to the turn of the player by itself', async () => {
@@ -890,6 +897,62 @@ describe('a fight', () => {
     await vi.waitFor(async () => expect(await run('use_item', shot)).toMatchObject({ ok: false, error: { code: 'rejected', message: expect.stringMatching(/cannot see Test Dwarf/) as string } }), { timeout: 20_000, interval: 500 });
     await fence(false);
     await vi.waitFor(async () => expect((await run('use_item', shot))?.ok).toBe(true), { timeout: 20_000, interval: 500 });
+  });
+});
+
+describe('a map of the library', () => {
+  /** A real picture, one colour all over, as Foundry has to draw it. */
+  function picture(width: number, height: number): Buffer {
+    const chunk = (type: string, data: Buffer) => {
+      const body = Buffer.concat([Buffer.from(type, 'latin1'), data]);
+      const [length, check] = [Buffer.alloc(4), Buffer.alloc(4)];
+      length.writeUInt32BE(data.length);
+      check.writeUInt32BE(crc32(body));
+      return Buffer.concat([length, body, check]);
+    };
+    const header = Buffer.alloc(13);
+    header.writeUInt32BE(width, 0);
+    header.writeUInt32BE(height, 4);
+    // 8 bits a channel, red, green and blue.
+    header.set([8, 2, 0, 0, 0], 8);
+    const rows = Buffer.alloc(height * (1 + width * 3), 0x60);
+    for (let row = 0; row < height; row++) rows[row * (1 + width * 3)] = 0;
+    return Buffer.concat([Buffer.from([0x89, 0x50, 0x4e, 0x47, 0x0d, 0x0a, 0x1a, 0x0a]), chunk('IHDR', header), chunk('IDAT', deflateSync(rows)), chunk('IEND', Buffer.alloc(0))]);
+  }
+  const FILE = `${randomBytes(16).toString('hex')}.png`;
+  const copy = join(dataPath, 'Data', 'assets', MODULE_ID, 'maps', FILE);
+  const folder = mkdtempSync(join(tmpdir(), 'dungeon-e2e-maps-'));
+  afterAll(() => {
+    rmSync(folder, { recursive: true, force: true });
+    rmSync(copy, { force: true });
+  });
+
+  it('becomes a scene with walls, a door and a light when it is put on the table, and only once', async () => {
+    if (!bridge || !connected) throw new Error('no bridge');
+    writeFileSync(join(folder, 'vault.dd2vtt'), JSON.stringify({
+      resolution: { map_origin: { x: 0, y: 0 }, map_size: { x: 10, y: 8 }, pixels_per_grid: 70 },
+      line_of_sight: [[{ x: 1, y: 1 }, { x: 4, y: 1 }]],
+      portals: [{ bounds: [{ x: 4, y: 1 }, { x: 5, y: 1 }], closed: true }],
+      lights: [{ position: { x: 3, y: 3 }, range: 4, intensity: 8, color: 'ffffaa00' }],
+      environment: { ambient_light: 'ff101010' },
+      image: picture(700, 560).toString('base64'),
+    }));
+    const scene = await createMaps({ folder, foundryData: dataPath }).scene('vault.dd2vtt', () => Promise.resolve(FILE));
+    const own = await player.evaluate(() => (game as unknown as { scenes: { size: number } }).scenes.size);
+    const show = () => bridge?.execute({ id: `map-${randomBytes(8).toString('hex')}`, name: 'activate_scene', args: { map: scene } }, connected as ModuleClient);
+    const first = await show();
+    expect(first).toMatchObject({ ok: true, data: { name: `Map ${FILE.slice(0, 6)}` } });
+    expect(await show()).toMatchObject({ ok: true, data: (first as { data: object }).data });
+    await vi.waitFor(async () => {
+      const seen = await player.evaluate(() => {
+        const { scenes } = game as unknown as {
+          scenes: { size: number; active: { width: number; grid: { size: number }; background: { src: string }; walls: Iterable<{ door: number }>; lights: { size: number } } };
+        };
+        const { width, grid, background, walls, lights } = scenes.active;
+        return { scenes: scenes.size, width, grid: grid.size, src: background.src, doors: [...walls].map(({ door }) => door), lights: lights.size };
+      });
+      expect(seen).toEqual({ scenes: own + 1, width: 700, grid: 70, src: `assets/${MODULE_ID}/maps/${FILE}`, doors: [0, 1], lights: 1 });
+    }, { timeout: 30_000, interval: 500 });
   });
 });
 

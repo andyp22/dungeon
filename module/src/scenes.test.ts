@@ -1,3 +1,4 @@
+import type { MapScene } from '@dungeon/shared';
 import { afterEach, describe, expect, it, vi } from 'vitest';
 import { findCreature } from './creatures';
 import { addToken, compendiumDocument, companionFlags, makeActor, makeScene, stubWorld } from './fake-world';
@@ -188,5 +189,67 @@ describe('a secret door that is found', () => {
     await expect(revealDoor({ ...args, doorId: 'wall999999999999' })).rejects.toThrow(Rejection);
     await expect(revealDoor({ ...args, sceneId: 'scene99999999999' })).rejects.toThrow(Rejection);
     expect(updates[0]).not.toHaveBeenCalled();
+  });
+});
+
+describe('a map from the library', () => {
+  const file = `${'0a'.repeat(16)}.png`;
+  const map: MapScene = {
+    file, width: 2_000, height: 1_500, gridSize: 100, lit: false,
+    walls: [
+      { c: [0, 0, 100, 0], kind: 'wall' },
+      { c: [100, 0, 200, 0], kind: 'door' },
+      { c: [200, 0, 300, 0], kind: 'window' },
+      { c: [300, 0, 400, 0], kind: 'object' },
+    ],
+    lights: [{ x: 50, y: 60, range: 4, color: '#ffaa00', alpha: 0.5 }],
+  };
+  const served = (ok = true) => {
+    const fetched = vi.fn(() => Promise.resolve({ ok }));
+    vi.stubGlobal('fetch', fetched);
+    return fetched;
+  };
+
+  it('becomes a scene with its picture, grid, walls, doors and lights, when it is put on the table', async () => {
+    const inn = makeScene({ name: 'Inn' });
+    const { create } = stubWorld({ scenes: [inn] });
+    const fetched = served();
+    const shown = await activateScene({ map }, from(GOBLIN));
+    expect(fetched).toHaveBeenCalledWith(`assets/claude-dungeon-master/maps/${file}`, { method: 'HEAD' });
+    // Nothing in it says what it is.
+    expect(shown.name).toBe('Map 0a0a0a');
+    expect(create.scene.mock.calls[0]?.[0]).toEqual({
+      name: 'Map 0a0a0a', active: false, width: 2_000, height: 1_500, padding: 0,
+      background: { src: `assets/claude-dungeon-master/maps/${file}` },
+      grid: { type: 1, size: 100, distance: 5, units: 'ft' },
+      tokenVision: true,
+      environment: { globalLight: { enabled: false } },
+      walls: [
+        { c: [0, 0, 100, 0] },
+        { c: [100, 0, 200, 0], door: 1 },
+        { c: [200, 0, 300, 0], light: 30, sight: 30, threshold: { light: 10, sight: 10, attenuation: true } },
+        { c: [300, 0, 400, 0], move: 0 },
+      ],
+      lights: [{ x: 50, y: 60, config: { dim: 20, bright: 10, color: '#ffaa00', alpha: 0.5 } }],
+      flags: { 'claude-dungeon-master': { map: file } },
+    });
+    expect(canvas.scene?.id).toBe(shown.id);
+    // The user's own scene is left as it was.
+    expect(inn).toMatchObject({ name: 'Inn', flags: {} });
+  });
+
+  it('is made once, however often it is shown, and though the record of that was lost', async () => {
+    const { create } = stubWorld({ scenes: [makeScene()] });
+    served();
+    const first = await activateScene({ map }, from(GOBLIN));
+    expect(await activateScene({ map }, from(GOBLIN))).toEqual(first);
+    expect(create.scene).toHaveBeenCalledOnce();
+  });
+
+  it('makes no scene when Foundry does not have the picture', async () => {
+    const { create } = stubWorld();
+    served(false);
+    await expect(activateScene({ map }, from(GOBLIN))).rejects.toThrow(/FOUNDRY_DATA_PATH/);
+    expect(create.scene).not.toHaveBeenCalled();
   });
 });

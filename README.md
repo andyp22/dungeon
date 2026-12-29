@@ -1,6 +1,6 @@
 # Claude Dungeon Master for FoundryVTT
 
-Claude runs a D&D 5e (2014 rules) game inside FoundryVTT. You talk to the DM in Foundry chat, in public and in private. It asks you for rolls, reads the characters' sheets and changes them, looks things up in your compendiums and remembers the story. It plays companions who travel with you, shows your scenes, puts monsters on them and runs fights. It cannot make maps yet: that is a later phase.
+Claude runs a D&D 5e (2014 rules) game inside FoundryVTT. You talk to the DM in Foundry chat, in public and in private. It asks you for rolls, reads the characters' sheets and changes them, looks things up in your compendiums and remembers the story. It plays companions who travel with you, shows your scenes, puts monsters on them and runs fights. It puts your maps on the table, and ones painted for your campaign. It cannot draw dungeons yet: that is a later phase.
 
 - [You need](#you-need)
 - [Set up](#set-up)
@@ -89,7 +89,36 @@ The DM shows scenes that are already in the world, or from compendiums you have 
 
 - The DM puts the party and the monsters on the scene itself. Do not prepare hidden tokens: a player's browser is sent those too.
 - Of a scene from a compendium the DM copies the map, walls, lights and sounds. Tokens, notes, drawings, regions and everything hidden stay behind, as they could give the adventure away. Secret doors stay secret doors. Foundry draws them as walls for players and only a Game Master can open them, but a player with the browser's developer tools could find them. When your characters discover one, the DM turns it into an ordinary door that you can open. If it is locked, only a Game Master can unlock it. In scenes that an earlier version copied, secret doors are plain walls: change them with your Game Master user, or delete the scene and let the DM copy it again.
-- Without a fitting scene the DM describes who is where, and fights work without a map.
+- Without a fitting scene or map the DM describes who is where, and fights work without a map.
+
+### 7. Your own maps (optional)
+
+Put maps in `data/maps/` in this repository (make the folder; it is not committed). Folders inside it are read too. The DM searches them by file name, tags and description, both while it plans and while it plays, and makes the scene in Foundry only when the map is put on the table.
+
+- **Dungeondraft and other Universal VTT exports** (`.dd2vtt`, `.uvtt`): export the map and copy the file in. The picture, grid, walls, doors, windows and lights come with it. A map without a light, or with a bright ambient light, is lit all over. A small file beside it is optional and helps the DM find it: for `cellar.dd2vtt`, a `cellar.json` such as `{"description": "A wine cellar under an inn", "tags": ["indoor", "inn"]}`. In such a file both `description` and `tags` must be there (`""` and `[]` are allowed), and no other keys but `columns` and `rows`.
+- **Plain pictures** (`.png`, `.jpg`, `.webp`) need that file, with their size in squares: `{"description": "A ford in a forest", "tags": ["outdoor", "river"], "columns": 30, "rows": 20}`. The size must have the shape of the picture. They have no walls.
+
+Set `FOUNDRY_DATA_PATH` in `.env` to the user data folder of the Foundry you play in, and restart the service. When a map is first shown, its picture is copied into `Data/assets/claude-dungeon-master/maps/` there, under a random name. The copy leaves behind what was written into the picture (EXIF, XMP, comments and text, such as the prompt it was painted from), without encoding the pixels again; your own file is not changed. The scene is called `Map` and a few characters of that name, so that it gives nothing away. It is made once: showing the map again, also after a restart, shows the same scene. A map that you change becomes a new scene. Scenes you made are not touched.
+
+Check the folder with:
+
+    npm run maps:check
+
+It says how many maps can be used and what is wrong with the others, by file name only, so it gives nothing away. Descriptions and tags can hold the story: whoever writes them for you should not show them to you.
+
+### 8. Painted maps (optional)
+
+When a plan wants a map that you do not have, outdoors or a set piece, the DM tells you in chat that maps can be painted. To paint them, open Claude Code in this repository, enable the `openart` server with `/mcp` (see [Art and audio accounts](#art-and-audio-accounts)) and type:
+
+    /prepare-session
+
+The database must be up (`npm run db:up`). `/prepare-session <world id>` paints for one world only. It shows how many maps are wanted and what they cost in OpenArt credits, and spends nothing without your yes. The first time, it paints one test picture of a made-up meadow for you to approve as the style. The maps are then painted by a subagent, and only counts are shown. Skipping all this is fine: the DM uses another map or plays without one.
+
+Before the painting starts, the command asks you to add allow rules with `/permissions`, so that no approval window shows you what a map is. They let OpenArt's generation run without asking each time; remove them afterwards if you like.
+
+To avoid spoilers, do not expand the subagent or its tool calls in Claude Code, and do not look at the pictures: not `art/maps/`, not the folder in your OpenArt library where they are saved, and, once they are committed or waiting to be, **not in VS Code's source control view or the changed files of a pull request on GitHub**, which both draw them. GitHub collapses them; do not expand them.
+
+Painted maps have no walls, and Foundry lays its grid over them. A wide one is 30 by 20 squares of 5 feet, a tall one 20 by 30 and a square one 24 by 24; the long side is as given and the short side follows the shape the picture came out with. They are saved in `art/maps/` under random names, and belong in the repository: commit them. What they show is kept in the database, for the game that wished for them, so only that game finds them. The DM finds a new one without a restart. If you stop `/prepare-session` in the middle, run it again: it does not pay twice for a map, and asks you about one that may have been paid for without a record. If the picture of a painted map is deleted, the DM no longer offers it, and `/prepare-session` fetches it again, or paints it anew with your yes.
 
 ## Play
 
@@ -118,6 +147,24 @@ The service signs in as the DM in a hidden browser and says what is wrong if it 
 - If the DM fails three times it says so in chat. Say something again to go on.
 - Foundry hides whispers on screen only: another player could read them with the browser's developer tools.
 - Another Game Master who types in chat is answered like a player, and the DM is told that they help to run the table.
+
+### Start a campaign
+
+In a world with no campaign, the DM asks what you want to play: setting and tone, what you enjoy, what to leave out, how long, your character, and whether you want companions. Make your character in Foundry first. "Surprise me" is an answer too. It sums up what you agreed and starts the campaign once you say yes, after making any companions you wanted. One world has one campaign, and what was agreed cannot be changed: for another campaign, use another world. A world you have already played in can get one the same way.
+
+The DM then plans the campaign, in secret, with the model in `PLAN_MODEL`. It says that it needs a few minutes, says when it is done, and then opens the first scene by itself (if a private note or a recap request is waiting, that is answered first, and the scene opens with a later public reply). What you type meanwhile is answered afterwards. You run nothing, and nothing of the plan is shown, logged or sent to Foundry. It is kept in the database, so do not look into the tables `campaigns`, `chapters`, `clues`, `encounters`, `map_wishes`, `npcs`, `gm_notes` and `tool_calls` if you want no spoilers.
+
+A planning that is interrupted starts again with what it had saved. After three failures the DM says so and plays without a plan; ask it in chat to try again. The service's window says how an attempt failed only in general terms, as the details could quote the plan: check `PLAN_MODEL` and your sign-in or API key.
+
+### Play the campaign
+
+The DM plays from the plan, as a guide: it goes where you go. It notes what changed and which clues you have found, and reads an encounter when you come to it. A recap tells only what you have seen.
+
+A planned fight is weighed against your party, companions included, by the 2014 rules, and is at most 25% above the deadly threshold. That limits the plan, not the game: the DM can still change a fight as play calls for.
+
+When a chapter ends, the DM closes its reply there, says that it needs a few minutes, and plans the next chapter from what you did. It may change later chapters, but never the goal of the campaign. It says when it is ready; write something to go on. If the planning fails three times, play goes on from the brief outline of that chapter, and you can ask the DM in chat to try again. After the last chapter the campaign is over.
+
+There is no command to end or delete a campaign early. Asking the DM to wrap things up can at most shorten it through the planning of the next chapter, which may drop the chapters after it.
 
 ### Roll when the DM asks
 
@@ -171,9 +218,9 @@ The service's window shows what each reply used, and what all replies have used 
     Tokens for play (claude-sonnet-5-6, 3 tool calls): 8 input, 1,094 output, 147,798 cache read, 6,422 cache write
     Tokens since the start: 8 input, 1,094 output, 147,798 cache read, 6,422 cache write
 
-`play` is a turn of the game, `recap` a recap, and `summary` the shortening of older turns. A turn that is tried again is counted each time. Input, cache read and cache write together are what was sent. Cache read is by far the cheapest of them, and cache write costs more than input. The story so far, with the DM's notes, is kept in the cache from turn to turn: for an hour with `agent-sdk`, for 5 minutes with `anthropic-api`. After a longer pause, the next turn writes it again. These lines hold numbers only, so they give nothing away. The same numbers are stored in the database, in the table `token_usage`.
+`play` is a turn of the game, `recap` a recap, `summary` the shortening of older turns, and `plan` the planning of a campaign. A turn that is tried again is counted each time. Input, cache read and cache write together are what was sent. Cache read is by far the cheapest of them, and cache write costs more than input. The story so far, with the DM's notes, is kept in the cache from turn to turn: for an hour with `agent-sdk`, for 5 minutes with `anthropic-api`. After a longer pause, the next turn writes it again. These lines hold numbers only, so they give nothing away. The same numbers are stored in the database, in the table `token_usage`.
 
-Each time the DM waits for its tools it reads everything again, so a reply with many tool calls reads many times more from the cache. The model set in `GM_MODEL` makes the largest difference to the cost.
+Each time the DM waits for its tools it reads everything again, so a reply with many tool calls reads many times more from the cache. The model set in `GM_MODEL` makes the largest difference to the cost of play. Planning a campaign uses the model in `PLAN_MODEL`, with more effort, and takes far more tokens than a reply.
 
 ### Stop
 
@@ -193,14 +240,17 @@ Restart Foundry, then `npm start`, which also brings the database up to date. Do
 
 ### What is kept where
 
-- **Postgres** (127.0.0.1:5434, a Docker volume): the conversation, rolls and changes to characters, what you did in Foundry during fights, the DM's secret notes, what it knows of its characters and companions, summaries of older turns and the tokens used, kept apart per world and DM user. The notes never reach Foundry. A reply is stored before it is posted, so a restart neither loses it nor posts it twice.
+- **Postgres** (127.0.0.1:5434, a Docker volume): the conversation, rolls and changes to characters, what you did in Foundry during fights, the DM's secret notes, what it knows of its characters and companions, summaries of older turns, the campaign and its plan, and the tokens used, kept apart per world and DM user. The notes never reach Foundry. A reply is stored before it is posted, so a restart neither loses it nor posts it twice.
+- **`data/maps`**: your maps. The service only reads it.
+- **`art/`**: the painted maps (`art/maps/`), the approved style (`art/map-style.json`) and its test picture. They are committed. **`data/paint`** holds the list that the painting subagent reads, which is story: do not open it.
+- **`Data/assets/claude-dungeon-master/maps`** in the Foundry user data folder: copies of the pictures of the maps that were shown. Their scenes in Foundry need them.
 - **`data/keeper`**: the hidden browser's profile. It records which commands were applied and which messages were passed on, so do not delete it during a campaign. The record belongs to the address in `FOUNDRY_URL`: changing that starts a new one.
 - **`data/claude-config`**: the DM's own Claude Code settings folder, if you set `CLAUDE_CONFIG_DIR` to it.
 - **`%ProgramData%`** (`/tmp` on Linux): with `agent-sdk`, an empty working folder for each reply, removed afterwards. This keeps your user name out of requests.
 
 ## Environment variables
 
-Set these in `.env`. A variable already set in your terminal wins over the file. An empty value counts as not set. `npm start`, `module:install`, `db:migrate`, `test:integration` and `test:e2e` read `.env`.
+Set these in `.env`. A variable already set in your terminal wins over the file. An empty value counts as not set. `npm start`, `module:install`, `db:migrate`, `maps:paint`, `test:integration` and `test:e2e` read `.env`. `maps:check` needs none.
 
 Never commit or share the values marked secret.
 
@@ -215,16 +265,26 @@ Never commit or share the values marked secret.
 | `FOUNDRY_URL` | No | The address of Foundry, `http://` or `https://` | `http://127.0.0.1:30000` |
 | `BRIDGE_PORT` | No | The port the service listens on, 1 to 65535, on 127.0.0.1 only | `3100` |
 | `GM_PROVIDER` | No | `agent-sdk` (your Claude sign-in), `anthropic-api` (API key) or `fake` (one fixed reply, no model and no tools) | `agent-sdk` |
-| `GM_MODEL` | No | A Claude model id | `claude-opus-5-6` |
+| `GM_MODEL` | No | A Claude model id, which plays the game | `claude-opus-5-6` |
+| `PLAN_MODEL` | No | A Claude model id, which plans a campaign in secret | `claude-opus-5-6` |
+| `FOUNDRY_DATA_PATH` | To show maps from `data/maps` | The Foundry user data folder, which holds `Data` and `Config`, such as `E:/Foundry/UserData` | none |
 | `ANTHROPIC_API_KEY` | With `anthropic-api` | **Secret.** An API key from the Anthropic console. `agent-sdk` never passes it on | none |
 | `CLAUDE_CODE_OAUTH_TOKEN` | No | **Secret.** The token from `claude setup-token`, for `agent-sdk` | your normal sign-in |
 | `CLAUDE_CONFIG_DIR` | No | Full path of the settings folder for `agent-sdk`, such as `<repository>/data/claude-config` | `~/.claude` |
+
+### Painting maps
+
+`npm run maps:paint` needs `DATABASE_URL` and reads one more:
+
+| Variable | Required | Value | Default |
+|---|---|---|---|
+| `OPENART_HOSTS` | No | Host names, separated by commas, that painted maps may be downloaded from besides `openart.ai` and its subdomains, such as `files.example.net`. Needed only if saving a map names a host | none |
 
 ### Installing and testing
 
 | Variable | Needed by | Value |
 |---|---|---|
-| `FOUNDRY_DATA_PATH` | `module:install` without a folder argument, `test:e2e` | The Foundry user data folder, which holds `Data` and `Config`, such as `E:/Foundry/UserData` |
+| `FOUNDRY_DATA_PATH` | `module:install` without a folder argument, `test:e2e`, and the service (above) | The Foundry user data folder, which holds `Data` and `Config`, such as `E:/Foundry/UserData` |
 | `FOUNDRY_APP_PATH` | `test:e2e` | The folder Foundry is installed in, such as `E:/Foundry/Foundry Virtual Tabletop` |
 | `TEST_DATABASE_URL` | `test:integration` | Postgres URL of a database whose name ends in `_test` and differs from the one in `DATABASE_URL`. **It is emptied on every run.** With `docker-compose.yml`: `postgres://dungeon:dungeon@127.0.0.1:5434/dungeon_test` |
 
@@ -240,6 +300,8 @@ The phase 0 spikes read three of their own: `FOUNDRY_APP_DIR`, `FOUNDRY_DATA_DIR
 |---|---|---|
 | `npm start` | Runs the service until Ctrl+C | `.env`, `db:up`, `browser:install`, Foundry with a launched world |
 | `npm run module:install` | Builds the module and copies it into `Data/modules/claude-dungeon-master`. Nothing else in Foundry's folder is written. Give the folder with `-- <user data folder>`, or set `FOUNDRY_DATA_PATH` | Restart Foundry afterwards |
+| `npm run maps:check` | Says how many maps in `data/maps` can be used and what is wrong with the others, by file name only | |
+| `npm run maps:paint -- <command>` | Keeps the books of the painted maps, for `/prepare-session`. Run by hand, use only `status` (how many maps each game wants) and `style` (the approved style). The others are the skill's: `style-save`, and `start`, `submitted`, `save` and `release` for one map, and `done`, which removes the list. `release` gives up a recorded, paid generation only with `--drop-generation`. `subagent-list <game>` writes what the maps show into `data/paint/`, which is a spoiler. Without a command it lists them all | `db:up`, `DATABASE_URL` |
 | `npm run browser:install` | Downloads the hidden browser (Chromium) into `node_modules` | After every `npm ci` |
 
 ### Database
@@ -279,8 +341,10 @@ You do not normally run these yourself.
 ## Layout
 
 - `shared/`: the messages between service and module, as Zod schemas. To add a command, add an entry to `shared/src/commands.ts`.
-- `service/`: the Node service: the keeper that holds the DM's browser (`keeper/`), the DM's turns, prompt, tools and model providers (`dm/`), and the database (`db/`).
+- `service/`: the Node service: the keeper that holds the DM's browser (`keeper/`), the DM's turns, prompt, tools and model providers (`dm/`), the map library (`maps/`), painted maps (`paint/`), and the database (`db/`).
 - `module/`: the Foundry module.
+- `art/`: generated art that is committed, so far painted maps.
+- `.claude/skills/`: the `/prepare-session` command.
 - `e2e/`: tests that drive the real Foundry.
 - `scripts/`: helpers for the npm scripts.
 - `spikes/`: throwaway phase 0 code, outside the workspaces and the checks.

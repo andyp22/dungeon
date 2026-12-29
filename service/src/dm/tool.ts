@@ -1,6 +1,7 @@
-import type { CommandArgs, CommandData, CommandName, Creature, RollData } from '@dungeon/shared';
+import type { CommandArgs, CommandData, CommandName, Creature, MapScene, RollData } from '@dungeon/shared';
 import { z } from 'zod';
-import type { DoneAction, GameChanges, GameEvent, Turn } from '../db/store';
+import type { DoneAction, GameChanges, GameEvent, GameStore, Turn } from '../db/store';
+import type { Maps } from '../maps/library';
 import type { DmTool } from './providers/types';
 import type { AskedRoll } from './rolls';
 
@@ -25,6 +26,8 @@ export interface Acting {
   change: <Name extends CommandName>(id: string, name: Name, args: CommandArgs<Name>) => Promise<CommandData<Name>>;
   /** Puts a roll to the owner of a character and waits for it. A step that asks for several gives each a `part`. */
   ask: (actorId: string, request: AskedRoll & { reason?: string | undefined }, part?: string) => Promise<Asked>;
+  /** Puts the picture of a map of the library into Foundry and gives what its scene is made of. Throws `Refused` when it cannot. */
+  mapScene: (map: string) => Promise<MapScene>;
 }
 
 export type Asked = {
@@ -38,6 +41,9 @@ export type Asked = {
 /** Asks Foundry for something and changes nothing. Throws `Refused` when it cannot be had. */
 export type Look = <Name extends CommandName>(name: Name, args: CommandArgs<Name>) => Promise<CommandData<Name>>;
 
+/** What a tool may read of the records, all of the same game, and of the map library. */
+export type Records = Pick<GameStore, 'plan'> & { maps: Pick<Maps, 'search' | 'has'> };
+
 /** The fields that name creatures, one or a list, and who may be named. They are found before the tool runs. */
 type Refs = Record<string, 'any' | 'party' | 'player'>;
 type Input = Record<string, unknown>;
@@ -45,6 +51,7 @@ type Input = Record<string, unknown>;
 export type ToolDefinition = DmTool &
   (
     | { kind: 'save'; run: (changes: GameChanges, input: unknown) => Promise<unknown> }
+    | { kind: 'recall'; run: (records: Records, input: unknown) => Promise<unknown> }
     | { kind: 'look'; refs: Refs; run: (look: Look, input: unknown) => Promise<unknown> }
     | {
         refs: Refs;
@@ -84,6 +91,10 @@ type Found<Value, Fields extends Refs> = {
 /** Changes the records. Runs in one transaction with the record of the call. */
 export const save = <Schema extends z.ZodObject>(tool: Parts<Schema> & { run: (changes: GameChanges, input: z.infer<Schema>) => Promise<unknown> }): ToolDefinition => ({
   ...tool, kind: 'save', run: (changes, input) => tool.run(changes, input as z.infer<Schema>),
+});
+/** Reads from the records, afresh each time. */
+export const recall = <Schema extends z.ZodObject>(tool: Parts<Schema> & { run: (records: Records, input: z.infer<Schema>) => Promise<unknown> }): ToolDefinition => ({
+  ...tool, kind: 'recall', run: (records, input) => tool.run(records, input as z.infer<Schema>),
 });
 /** Reads from Foundry, afresh each time. */
 export const look = <Schema extends z.ZodObject, Fields extends Refs = Record<never, never>>(

@@ -2,7 +2,7 @@ import { readFileSync } from 'node:fs';
 import { parseEnv as parseDotEnv } from 'node:util';
 import { LIMITS } from '@dungeon/shared';
 import { describe, expect, it } from 'vitest';
-import { loadConfig, loadDatabaseUrl, loadTestDatabaseUrl } from './config';
+import { loadConfig, loadDatabaseUrl, loadPaintConfig, loadTestDatabaseUrl } from './config';
 
 const TOKEN = '0123456789abcdef0123456789abcdef';
 const example = parseDotEnv(readFileSync(new URL('../../.env.example', import.meta.url), 'utf8'));
@@ -12,8 +12,9 @@ describe('loadConfig', () => {
   it('reads .env.example once the token and the DM password are filled in', () => {
     expect(loadConfig(env)).toEqual({
       databaseUrl: 'postgres://dungeon:dungeon@127.0.0.1:5434/dungeon',
-      gm: { provider: 'agent-sdk', model: 'claude-opus-5-6', apiKey: undefined },
+      gm: { provider: 'agent-sdk', model: 'claude-opus-5-6', planModel: 'claude-opus-5-6', apiKey: undefined },
       foundry: { url: 'http://127.0.0.1:30000', user: 'Dungeon Master', password: 'dm-secret' },
+      maps: { foundryData: undefined },
       bridge: { host: '127.0.0.1', port: 3100, token: TOKEN },
     });
   });
@@ -51,6 +52,15 @@ describe('loadConfig', () => {
     const load = () => loadConfig({ ...env, BRIDGE_TOKEN: 'x'.repeat(length) });
     if (accepted) expect(load().bridge.token).toHaveLength(length);
     else expect(load).toThrow(/BRIDGE_TOKEN/);
+  });
+
+  it('takes the model that plans campaigns from PLAN_MODEL', () => {
+    expect(loadConfig({ ...env, GM_MODEL: 'a', PLAN_MODEL: 'b' }).gm).toMatchObject({ model: 'a', planModel: 'b' });
+  });
+
+  it('takes the Foundry data folder, which it needs only to show a map of the library', () => {
+    expect(loadConfig(env).maps).toEqual({ foundryData: undefined });
+    expect(loadConfig({ ...env, FOUNDRY_DATA_PATH: 'E:/Foundry/UserData' }).maps).toEqual({ foundryData: 'E:/Foundry/UserData' });
   });
 
   it('needs an API key for the Messages API only', () => {
@@ -114,5 +124,18 @@ describe('loadTestDatabaseUrl', () => {
     ['cannot be decoded', 'postgres://dungeon:dungeon@127.0.0.1:5434/%zz'],
   ])('refuses when the name in DATABASE_URL %s', (_case, url) => {
     expect(() => loadTestDatabaseUrl({ ...env, DATABASE_URL: url })).toThrow(/^DATABASE_URL must name/);
+  });
+});
+
+describe('what painting needs', () => {
+  const DATABASE_URL = 'postgres://u:p@127.0.0.1:5434/dungeon';
+
+  it('is the database, and no more hosts than OpenArt unless some are named', () => {
+    expect(loadPaintConfig({ DATABASE_URL })).toEqual({ databaseUrl: DATABASE_URL, hosts: [] });
+    expect(loadPaintConfig({ DATABASE_URL, OPENART_HOSTS: ' files.example.net, Cdn.example.org ' }).hosts).toEqual(['files.example.net', 'cdn.example.org']);
+  });
+
+  it.each(['https://example.net', 'net', 'a.example.net/path', '*.example.net'])('takes no %s as a host', (host) => {
+    expect(() => loadPaintConfig({ DATABASE_URL, OPENART_HOSTS: host })).toThrow(/OPENART_HOSTS/);
   });
 });

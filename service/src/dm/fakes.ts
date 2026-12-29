@@ -1,6 +1,8 @@
-import type { Command, CommandResult, Creature, Fight, Place, RollData, RollLacks } from '@dungeon/shared';
+import type { Command, CommandResult, Creature, Fight, MapScene, Place, RollData, RollLacks } from '@dungeon/shared';
 import { vi } from 'vitest';
-import type { DoneAction, Exchange, GameChanges, GameEvent, Npc, OpenStep, SettledStep, Step } from '../db/store';
+import { type Maps, MapProblem, type NameFor } from '../maps/library';
+import type { Agreement } from './campaign';
+import type { DoneAction, Exchange, GameChanges, GameEvent, Npc, OpenStep, SavedPlan, SettledStep, Step } from '../db/store';
 
 export const ANN = 'player0000000001';
 export const SCENE = 'scene00000000001';
@@ -12,6 +14,20 @@ export const MIALEE = creature('actor00000000002', 'Mialee', 'player');
 export const MIRA = creature('actor00000000003', 'Mira', 'companion');
 export const GOBLINS = [1, 2].map((n) => creature(`${SCENE}.token0000000000${n}`, `Goblin ${n}`, 'other', { disposition: 'hostile' })) as [Creature, Creature];
 export const D20 = { formula: '1d20 + 3', total: 15, dice: [{ faces: 20, results: [{ result: 12, active: true }] }] };
+
+export const MAP_SCENE: Omit<MapScene, 'file'> = { width: 200, height: 100, gridSize: 50, walls: [{ c: [0, 0, 50, 0], kind: 'wall' }], lights: [], lit: true };
+
+/** A library with one made-up map, `cellar.dd2vtt`. */
+export function mapLibrary() {
+  return {
+    search: vi.fn<Maps['search']>(() => Promise.resolve({ maps: [{ map: 'cellar.dd2vtt', squares: '4 x 2', walls: true }], total: 1, pages: 1 })),
+    has: vi.fn((id: string) => Promise.resolve(id === 'cellar.dd2vtt')),
+    scene: vi.fn(async (id: string, nameFor: NameFor) => {
+      if (id !== 'cellar.dd2vtt') throw new MapProblem('There is no map with that id. Find one with search_maps');
+      return { file: await nameFor('hash of the cellar', 'png'), ...MAP_SCENE };
+    }),
+  };
+}
 
 /** Keeps steps as the database does. */
 export function memory() {
@@ -28,9 +44,15 @@ export function memory() {
     rows,
     notes,
     people,
+    agreed: null as Agreement | null,
     events,
     status,
     rolls,
+    saved: null as SavedPlan | null,
+    plan: vi.fn(() => Promise.resolve(store.saved)),
+    mapFile: vi.fn((_hash: string, kind: string) => Promise.resolve(`${'0'.repeat(32)}.${kind}`)),
+    found: [] as string[],
+    ended: [] as [number, string][],
     did: (...more: DoneAction[]) => void (actions = [...actions, ...more]),
     paused: false,
     /** Ids of what the turn was told of. */
@@ -53,8 +75,21 @@ export function memory() {
       const known = rows.find(({ key }) => key === step.key);
       if (known) return known.done?.value;
       const value = await change({
+        startCampaign: (agreement) => {
+          const first = !store.agreed;
+          store.agreed ??= agreement;
+          return Promise.resolve(first);
+        },
         addNote: (text) => Promise.resolve(void notes.push(text)),
         saveNpc: (npc) => Promise.resolve(void people.push(npc)),
+        requestPlan: () => Promise.resolve(store.agreed !== null),
+        findClue: (name) => Promise.resolve(name === 'Boot' ? (store.found.push(name), { found: true }) : { found: false, clues: ['Boot'] }),
+        completeChapter: (number, ending) => {
+          if (store.ended.some(([ended]) => ended === number)) return Promise.resolve({ outcome: 'already' });
+          if (number > 2) return Promise.resolve({ outcome: 'refused', why: 'the chapter now is 1' });
+          store.ended.push([number, ending]);
+          return Promise.resolve({ outcome: number === 2 ? 'over' : 'next' });
+        },
         pauseFight: () => Promise.resolve(void (store.paused = true)),
       });
       rows.push({ ...step, seq: ++seq, done: { value } });

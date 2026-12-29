@@ -17,11 +17,14 @@ const configSchema = databaseSchema
     GM_PROVIDER: z.enum(['agent-sdk', 'anthropic-api', 'fake']).default('agent-sdk'),
     ANTHROPIC_API_KEY: z.string().optional(),
     GM_MODEL: z.string().default('claude-opus-5-6'),
+    PLAN_MODEL: z.string().default('claude-opus-5-6'),
     FOUNDRY_URL: z.url({ protocol: /^https?$/, error: 'must be an http:// or https:// URL' }).default('http://127.0.0.1:30000'),
     FOUNDRY_DM_USER: z.string().default('Dungeon Master'),
     // Without one, any player could pick the DM on the join page and read everything.
     FOUNDRY_DM_PASSWORD: z.string({ error: 'must be set; give the DM user a password in Foundry first' }),
     BRIDGE_TOKEN: z.string({ error: 'must be set; the README says how to make one' }).min(32, 'must have at least 32 characters').max(LIMITS.token, `must have at most ${LIMITS.token} characters`),
+    // Needed only to show a map of the library, whose picture is copied there.
+    FOUNDRY_DATA_PATH: z.string().optional(),
     BRIDGE_PORT: z.coerce.number().int().min(1).max(65535).default(3100),
   })
   .refine((env) => env.GM_PROVIDER !== 'anthropic-api' || env.ANTHROPIC_API_KEY, {
@@ -42,8 +45,9 @@ export function loadConfig(source: Source) {
   const env = parse(configSchema, source);
   return {
     databaseUrl: env.DATABASE_URL,
-    gm: { provider: env.GM_PROVIDER, model: env.GM_MODEL, apiKey: env.ANTHROPIC_API_KEY },
+    gm: { provider: env.GM_PROVIDER, model: env.GM_MODEL, planModel: env.PLAN_MODEL, apiKey: env.ANTHROPIC_API_KEY },
     foundry: { url: env.FOUNDRY_URL, user: env.FOUNDRY_DM_USER, password: env.FOUNDRY_DM_PASSWORD },
+    maps: { foundryData: env.FOUNDRY_DATA_PATH },
     bridge: { host: BRIDGE_HOST, port: env.BRIDGE_PORT, token: env.BRIDGE_TOKEN },
   };
 }
@@ -52,6 +56,20 @@ export type Config = ReturnType<typeof loadConfig>;
 
 /** Only the database, for tools that need nothing else. */
 export const loadDatabaseUrl = (source: Source) => parse(databaseSchema, source).DATABASE_URL;
+
+/** Host names, separated by commas. */
+const hostList = z
+  .string()
+  .transform((list) => list.split(',').map((host) => host.trim().toLowerCase()).filter(Boolean))
+  .pipe(z.array(z.string().regex(/^([a-z0-9-]+\.)+[a-z]{2,}$/, 'must be host names such as files.example.net, separated by commas')));
+
+const paintSchema = databaseSchema.extend({ OPENART_HOSTS: hostList.optional() });
+
+/** For the command that keeps the painted maps: the database, and where else than from OpenArt a picture may come. */
+export function loadPaintConfig(source: Source) {
+  const env = parse(paintSchema, source);
+  return { databaseUrl: env.DATABASE_URL, hosts: env.OPENART_HOSTS ?? [] };
+}
 
 /**
  * The database a URL names. The driver would guess a name missing from the path, and lets a

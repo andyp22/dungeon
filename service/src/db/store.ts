@@ -1,12 +1,15 @@
 import type { Fight, PlayerAction, RollData, RollLacks } from '@dungeon/shared';
-import { type SQL, and, asc, desc, eq, gt, inArray, isNotNull, isNull, ne, or, sql } from 'drizzle-orm';
+import { randomBytes } from 'node:crypto';
+import { type SQL, and, asc, desc, eq, gt, gte, inArray, isNotNull, isNull, ne, or, sql } from 'drizzle-orm';
 import type { PgColumn } from 'drizzle-orm/pg-core';
 import type { ModuleClient } from '../bridge/server';
 import { current, fightKey, roundBefore, roundOf, waitsForPlayer } from '../dm/fight';
+import { type ChapterDetail, type ChapterPlan, type Clue, type Draft, type Encounter, type Goal, type Outline, type PaintShape, type Plan, emptyDraft, nameKey } from '../dm/plan';
+import type { Agreement } from '../dm/campaign';
 import type { TokenCounts } from '../dm/providers/types';
 import type { AskedRoll, Verdict } from '../dm/rolls';
 import type { Database } from './client';
-import { type TurnKind, events, gmNotes, npcs, playerActions, playerMessages, rollRequests, summaries, tokenUsage, toolCalls, turns } from './schema';
+import { type TurnKind, campaigns, chapters, clues, encounters, events, gmNotes, mapFiles, mapWishes, npcs, playerActions, playerMessages, rollRequests, summaries, tokenUsage, toolCalls, turns } from './schema';
 
 /** What waits beyond this is left to the next turn. */
 export const MESSAGES_PER_TURN = 20;
@@ -70,6 +73,8 @@ export interface Turn {
   fight: string | null;
   /** The DM goes on with a fight by itself. */
   continues: boolean;
+  /** The DM opens the first scene of a campaign that was just planned. */
+  opening: boolean;
   messages: NewMessage[];
   actions: DoneAction[];
   events: GameEvent[];
@@ -113,11 +118,79 @@ export interface Summary {
   text: string;
 }
 
+export interface Campaign {
+  agreement: Agreement;
+  /** A plan is wanted and not made yet. */
+  planRequested: boolean;
+  /** There is a plan. */
+  planned: boolean;
+}
+
+/** A plan as it is kept. */
+export interface SavedPlan {
+  goal: Goal;
+  outline: Omit<Outline, 'chapters'>;
+  chapters: (Outline['chapters'][number] & { number: number; detail: ChapterDetail | null; ending: string | null })[];
+  clues: (Clue & { found: boolean })[];
+  encounters: (Encounter & { chapter: number })[];
+}
+
+/** What came of ending a chapter. */
+export type ChapterEnd =
+  /** The plan of the next one is asked for. */
+  | { outcome: 'next' }
+  /** It was the last. */
+  | { outcome: 'over' }
+  /** It had ended already. */
+  | { outcome: 'already' }
+  | { outcome: 'refused'; why: string };
+
+/** A map that a plan wants painted. What it shows is secret. */
+export interface MapWish {
+  /** Random: the painted picture is kept under it. */
+  name: string;
+  picture: string;
+  shape: PaintShape;
+  /** A painter may have been asked for it. */
+  started: boolean;
+  generationId: string | null;
+  painted: PaintedPicture | null;
+}
+
+export interface PaintedPicture {
+  file: string;
+  columns: number;
+  rows: number;
+}
+
+/** The id of a painted map among the maps of the library. */
+export const paintedId = (name: string) => `painted:${name}`;
+
+/** Whether a wish may be painted: `go`, or why it may not. */
+export type PaintStart = 'go' | 'painted' | 'recorded' | 'started' | 'unknown';
+
+/**
+ * The games that have a map wished for. The one query without a world and user, on purpose: only the
+ * command of the machine's owner uses it, on their own machine. That has to name a game before it can
+ * ask for anything of it, and has no other way to learn the DM user's id. It gives the ids and
+ * nothing else of any game, and every query for what a game holds stays scoped.
+ */
+export const gamesWithWishes = (db: Database): Promise<ModuleClient[]> =>
+  db.selectDistinct({ worldId: mapWishes.worldId, userId: mapWishes.userId }).from(mapWishes).orderBy(asc(mapWishes.worldId), asc(mapWishes.userId));
+
 /** What a tool may change, all in the transaction that records its call. */
 export interface GameChanges {
   addNote: (text: string) => Promise<void>;
   /** Makes a person known, or changes what is given of one. */
   saveNpc: (npc: Npc) => Promise<void>;
+  /** Starts the campaign of this game and asks for its plan. False, and nothing changes, if there is one. */
+  startCampaign: (agreement: Agreement) => Promise<boolean>;
+  /** Marks a clue as found. If there is none of that name, gives the names there are. */
+  findClue: (name: string) => Promise<{ found: true } | { found: false; clues: string[] }>;
+  /** Ends the chapter now, if it is that one. Doing it again changes nothing. */
+  completeChapter: (number: number, ending: string) => Promise<ChapterEnd>;
+  /** Asks again for the plan of a campaign, or of its chapter now, that has none. False, and nothing changes, if there is nothing to ask for. */
+  requestPlan: () => Promise<boolean>;
   /** Has the fight wait for a player after this turn. */
   pauseFight: () => Promise<void>;
 }
@@ -212,6 +285,7 @@ export function gameStore(db: Database, { worldId, userId }: ModuleClient) {
     gaveUp: turns.gaveUp,
     fight: turns.fight,
     continues: turns.continues,
+    opening: turns.opening,
   };
 
   /** Milliseconds since the last thing a player did that waits for an answer, or null. */
@@ -266,6 +340,53 @@ export function gameStore(db: Database, { worldId, userId }: ModuleClient) {
     if (found(turn).narration !== null) throw new Error('The turn is over');
   }
 
+  /** Makes a person known, or changes what is given of one. */
+  async function savePerson(into: Pick<Database, 'insert'>, { name, notes, agenda }: Npc) {
+    const known = { ...(notes != null && { notes }), ...(agenda != null && { agenda }) };
+    await into
+      .insert(npcs)
+      .values({ ...game, key: nameKey(name), name: name.trim(), ...known })
+      .onConflictDoUpdate({ target: [npcs.worldId, npcs.userId, npcs.key], set: { ...known, updatedAt: sql`clock_timestamp()` } });
+  }
+
+  /** The chapter now: the first that has not ended. Undefined once the campaign is over. */
+  async function chapterNow(from: Pick<Database, 'select'>) {
+    const [now] = await from
+      .select({ number: chapters.number, detail: chapters.detail })
+      .from(chapters)
+      .where(mine(chapters, isNull(chapters.ending)))
+      .orderBy(asc(chapters.number))
+      .limit(1);
+    return now;
+  }
+
+  /** Splits what the encounters of a chapter wish to have painted off them, and keeps it. */
+  async function saveEncounters(tx: Pick<Database, 'insert'>, chapter: number, planned: readonly Encounter[]) {
+    if (!planned.length) return;
+    await tx.insert(encounters).values(planned.map((encounter) => {
+      const row = { ...game, chapter, key: nameKey(encounter.name), ...encounter };
+      delete row.paint;
+      return row;
+    }));
+    const wished = planned.flatMap(({ name, paint, mapId }) =>
+      paint && mapId === undefined ? [{ ...game, chapter, key: nameKey(name), name: randomBytes(16).toString('hex'), ...paint }] : []);
+    // A wish that was begun keeps its place, as it may have been paid for.
+    if (wished.length) await tx.insert(mapWishes).values(wished).onConflictDoNothing({ target: [mapWishes.worldId, mapWishes.userId, mapWishes.chapter, mapWishes.key] });
+  }
+
+  const thisWish = (name: string) => mine(mapWishes, eq(mapWishes.name, name));
+  /** Those of the chapter now or later that have no picture yet. */
+  const toPaint = async () => {
+    const now = await chapterNow(db);
+    return and(isNull(mapWishes.file), now ? gte(mapWishes.chapter, now.number) : sql`false`);
+  };
+
+  /** The campaign, held until the transaction ends. */
+  async function heldCampaign(tx: Pick<Database, 'select'>) {
+    const [row] = await tx.select({ goal: campaigns.goal, planRequestedAt: campaigns.planRequestedAt }).from(campaigns).where(mine(campaigns)).for('update');
+    return row;
+  }
+
   return {
     /** Keeps a message. One that is known already changes nothing. */
     async addMessage(message: NewMessage): Promise<void> {
@@ -275,7 +396,8 @@ export function gameStore(db: Database, { worldId, userId }: ModuleClient) {
     },
 
     /**
-     * The turn under way, or a new one for the messages that waited longest: all the public ones, or
+     * The turn under way, or, if a campaign waits to be planned, one that plans it, and else a new
+     * one for the messages that waited longest: all the public ones, or
      * all the private notes of one player. A request for a recap is answered alone, from what the
      * player may know. With nobody waiting, a fight goes on by itself while it is the turn of one the
      * DM plays, and what a player did in Foundry is answered after `settleMs` without more of it.
@@ -286,18 +408,34 @@ export function gameStore(db: Database, { worldId, userId }: ModuleClient) {
         const [underWay] = await tx.select(turnColumns).from(turns).where(mine(turns, isNull(turns.finishedAt)));
         if (underWay) return (await whole(tx, [underWay]))[0] ?? null;
 
+        const [unplanned] = await tx.select({ seq: campaigns.seq }).from(campaigns).where(mine(campaigns, isNotNull(campaigns.planRequestedAt)));
+        if (unplanned) {
+          const [turn] = await tx.insert(turns).values({ ...game, kind: 'plan' }).returning(turnColumns);
+          return (await whole(tx, [found(turn)]))[0] ?? null;
+        }
+
         const waiting = mine(playerMessages, isNull(playerMessages.turnId));
         const [first] = await tx.select({ ...messageColumns, seq: playerMessages.seq }).from(playerMessages).where(waiting).orderBy(asc(playerMessages.seq)).limit(1);
+        // A new campaign is opened by the first turn that everyone reads, whether or not anyone has written.
+        const [due] = await tx.select({ seq: campaigns.seq }).from(campaigns).where(mine(campaigns, eq(campaigns.openingDue, true)));
+        const opening = due !== undefined && !first?.private && !first?.recap;
+        // Unasked only once: after a turn that gave up on it, a player has to ask for something first.
+        const unasked = opening && !first && !(await tx.select({ seq: turns.seq }).from(turns).where(mine(turns, eq(turns.opening, true))).limit(1)).length;
+        if (unasked) {
+          const [turn] = await tx.insert(turns).values({ ...game, opening, fight: fightKey(fight) }).returning(turnColumns);
+          await take(tx, found(turn));
+          return (await whole(tx, [found(turn)]))[0] ?? null;
+        }
         if (!first) {
           if (!fight) return null;
           const continues = await mayGoOn(tx, fight);
           if (!continues && ((await quietFor(tx)) ?? -1) < settleMs) return null;
-          const [turn] = await tx.insert(turns).values({ ...game, fight: fightKey(fight), continues }).returning(turnColumns);
+          const [turn] = await tx.insert(turns).values({ ...game, fight: fightKey(fight), continues, opening }).returning(turnColumns);
           await take(tx, found(turn));
           return (await whole(tx, [found(turn)]))[0] ?? null;
         }
         const privateTo = first.private ? first.authorId : null;
-        const [turn] = await tx.insert(turns).values({ ...game, privateTo, kind: first.recap ? 'recap' : 'play', fight: fightKey(fight) }).returning(turnColumns);
+        const [turn] = await tx.insert(turns).values({ ...game, privateTo, kind: first.recap ? 'recap' : 'play', fight: fightKey(fight), opening }).returning(turnColumns);
         const taken = tx
           .select({ seq: playerMessages.seq })
           .from(playerMessages)
@@ -417,15 +555,17 @@ export function gameStore(db: Database, { worldId, userId }: ModuleClient) {
       return found(row).narration ?? narration;
     },
 
-    /** Closes a turn whose reply was posted. */
-    finishTurn: async (turnId: string): Promise<void> => {
-      const [row] = await db
-        .update(turns)
-        .set({ finishedAt: sql`now()` })
-        .where(and(thisTurn(turnId), isNotNull(turns.narration)))
-        .returning({ id: turns.id });
-      found(row);
-    },
+    /** Closes a turn whose reply was posted. One that opened the campaign, and did not give up, has done so for good. */
+    finishTurn: (turnId: string): Promise<void> =>
+      db.transaction(async (tx) => {
+        const [row] = await tx
+          .update(turns)
+          .set({ finishedAt: sql`now()` })
+          .where(and(thisTurn(turnId), isNotNull(turns.narration)))
+          .returning({ opening: turns.opening, gaveUp: turns.gaveUp });
+        const { opening, gaveUp } = found(row);
+        if (opening && !gaveUp) await tx.update(campaigns).set({ openingDue: false }).where(mine(campaigns));
+      }),
 
     /**
      * Does one step of a turn, once: a repeat of its key gets the first result. The result must
@@ -440,18 +580,50 @@ export function gameStore(db: Database, { worldId, userId }: ModuleClient) {
           .where(mine(toolCalls, eq(toolCalls.turnId, turnId), eq(toolCalls.key, step.key)));
         if (done?.result) return done.result.value;
         const value = await change({
+          startCampaign: async (agreement) => {
+            const started = await tx
+              .insert(campaigns)
+              .values({ ...game, agreement, planRequestedAt: sql`now()` })
+              .onConflictDoNothing({ target: [campaigns.worldId, campaigns.userId] })
+              .returning({ seq: campaigns.seq });
+            return started.length > 0;
+          },
           addNote: async (text) => {
             await tx.insert(gmNotes).values({ ...game, turnId, text });
           },
           pauseFight: async () => {
             await tx.update(turns).set({ paused: true }).where(thisTurn(turnId));
           },
-          saveNpc: async ({ name, notes, agenda }) => {
-            const known = { ...(notes != null && { notes }), ...(agenda != null && { agenda }) };
-            await tx
-              .insert(npcs)
-              .values({ ...game, key: name.trim().toLowerCase(), name: name.trim(), ...known })
-              .onConflictDoUpdate({ target: [npcs.worldId, npcs.userId, npcs.key], set: { ...known, updatedAt: sql`clock_timestamp()` } });
+          saveNpc: (npc) => savePerson(tx, npc),
+          requestPlan: async () => {
+            const campaign = await heldCampaign(tx);
+            if (!campaign || campaign.planRequestedAt) return false;
+            if (campaign.goal) {
+              const now = await chapterNow(tx);
+              if (!now || now.detail) return false;
+            }
+            await tx.update(campaigns).set({ planRequestedAt: sql`now()` }).where(mine(campaigns));
+            return true;
+          },
+          findClue: async (name) => {
+            const marked = await tx.update(clues).set({ found: true }).where(mine(clues, eq(clues.key, nameKey(name)))).returning({ seq: clues.seq });
+            if (marked.length) return { found: true };
+            const known = await tx.select({ name: clues.name }).from(clues).where(mine(clues)).orderBy(asc(clues.seq));
+            return { found: false, clues: known.map((clue) => clue.name) };
+          },
+          completeChapter: async (number, ending) => {
+            const campaign = await heldCampaign(tx);
+            if (!campaign?.goal) return { outcome: 'refused', why: 'there is no plan' };
+            const now = await chapterNow(tx);
+            if (!now || number < now.number) return { outcome: 'already' };
+            if (number > now.number) return { outcome: 'refused', why: `the chapter now is ${now.number}` };
+            // So that one turn cannot end two, however it is tried again.
+            if (campaign.planRequestedAt) return { outcome: 'refused', why: `chapter ${now.number} is still to be planned` };
+            await tx.update(chapters).set({ ending }).where(mine(chapters, eq(chapters.number, number)));
+            if (!(await chapterNow(tx))) return { outcome: 'over' };
+            // A draft that is left is that of the chapter that ended.
+            await tx.update(campaigns).set({ planRequestedAt: sql`now()`, draft: null }).where(mine(campaigns));
+            return { outcome: 'next' };
           },
         });
         const [row] = await tx
@@ -676,6 +848,200 @@ export function gameStore(db: Database, { worldId, userId }: ModuleClient) {
       return rows.reverse();
     },
 
+    async campaign(): Promise<Campaign | null> {
+      const [row] = await db.select({ agreement: campaigns.agreement, planRequestedAt: campaigns.planRequestedAt, goal: campaigns.goal }).from(campaigns).where(mine(campaigns));
+      return row ? { agreement: row.agreement, planRequested: row.planRequestedAt !== null, planned: row.goal !== null } : null;
+    },
+
+    /** What has been saved of a plan that is not finished. */
+    async planDraft(): Promise<Draft> {
+      const [row] = await db.select({ draft: campaigns.draft }).from(campaigns).where(mine(campaigns));
+      return row?.draft ?? emptyDraft();
+    },
+
+    savePlanDraft: (turnId: string, draft: Draft): Promise<void> =>
+      db.transaction(async (tx) => {
+        await actingTurn(tx, turnId);
+        await tx.update(campaigns).set({ draft }).where(mine(campaigns, isNotNull(campaigns.planRequestedAt)));
+      }),
+
+    /** Saves a whole plan, or nothing of it. False, and nothing changes, if none is wanted. */
+    finishPlan: (turnId: string, plan: Plan): Promise<boolean> =>
+      db.transaction(async (tx) => {
+        await actingTurn(tx, turnId);
+        const { chapters: outlined, ...outline } = plan.outline;
+        const wanted = await tx
+          .update(campaigns)
+          .set({ goal: plan.goal, outline, draft: null, planRequestedAt: null, openingDue: true })
+          .where(mine(campaigns, isNotNull(campaigns.planRequestedAt)))
+          .returning({ seq: campaigns.seq });
+        if (!wanted.length) return false;
+        await tx.insert(chapters).values(outlined.map((chapter, i) => ({ ...game, number: i + 1, ...chapter, detail: i === 0 ? plan.chapter : null })));
+        if (plan.clues.length) await tx.insert(clues).values(plan.clues.map((clue) => ({ ...game, key: nameKey(clue.name), ...clue })));
+        await saveEncounters(tx, 1, plan.encounters);
+        for (const person of plan.people) await savePerson(tx, person);
+        return true;
+      }),
+
+    /**
+     * Saves the whole plan of the chapter now, with the later chapters if they were revised, or
+     * nothing of it. False, and nothing changes, if none is wanted. The goal is not touched.
+     */
+    finishChapter: (turnId: string, plan: ChapterPlan): Promise<boolean> =>
+      db.transaction(async (tx) => {
+        await actingTurn(tx, turnId);
+        const campaign = await heldCampaign(tx);
+        const now = campaign?.goal && campaign.planRequestedAt ? await chapterNow(tx) : undefined;
+        if (!now) return false;
+        const { number } = now;
+        if (plan.later) {
+          await tx.delete(chapters).where(mine(chapters, gte(chapters.number, number)));
+          await tx.insert(chapters).values(plan.later.map((chapter, i) => ({ ...game, number: number + i, ...chapter })));
+        }
+        await tx.update(chapters).set({ detail: plan.chapter }).where(mine(chapters, eq(chapters.number, number)));
+        for (const clue of plan.clues) {
+          await tx.insert(clues).values({ ...game, key: nameKey(clue.name), ...clue }).onConflictDoUpdate({ target: [clues.worldId, clues.userId, clues.key], set: clue, setWhere: eq(clues.found, false) });
+        }
+        await tx.delete(encounters).where(mine(encounters, eq(encounters.chapter, number)));
+        await tx.delete(mapWishes).where(mine(mapWishes, eq(mapWishes.chapter, number), isNull(mapWishes.startedAt), isNull(mapWishes.file), eq(mapWishes.kept, false)));
+        await saveEncounters(tx, number, plan.encounters);
+        for (const person of plan.people) await savePerson(tx, person);
+        await tx.update(campaigns).set({ draft: null, planRequestedAt: null }).where(mine(campaigns));
+        return true;
+      }),
+
+    /** Gives the plan up, so that it is not tried for ever, and stores what the players are told. What was drafted is kept. */
+    failPlan: (turnId: string, narration: string): Promise<string> =>
+      db.transaction(async (tx) => {
+        const [turn] = await tx.select({ narration: turns.narration }).from(turns).where(thisTurn(turnId)).for('update');
+        // Repeated, when the answer to the first time was lost.
+        const told = found(turn).narration;
+        if (told !== null) return told;
+        await tx.update(campaigns).set({ planRequestedAt: null }).where(mine(campaigns));
+        await tx.update(turns).set({ narration, gaveUp: true }).where(thisTurn(turnId));
+        return narration;
+      }),
+
+    /** The plan of the campaign, if there is one. */
+    async plan(): Promise<SavedPlan | null> {
+      const [campaign] = await db.select({ goal: campaigns.goal, outline: campaigns.outline }).from(campaigns).where(mine(campaigns));
+      if (!campaign?.goal || !campaign.outline) return null;
+      // A painted map is that of the encounter that wished for it.
+      const painted = await db
+        .select({ chapter: mapWishes.chapter, key: mapWishes.key, name: mapWishes.name })
+        .from(mapWishes)
+        .where(mine(mapWishes, isNotNull(mapWishes.file)));
+      const paintedFor = (chapter: number, encounter: string) => {
+        const wish = painted.find((each) => each.chapter === chapter && each.key === nameKey(encounter));
+        return wish && paintedId(wish.name);
+      };
+      return {
+        goal: campaign.goal,
+        outline: campaign.outline,
+        chapters: await db
+          .select({ number: chapters.number, title: chapters.title, purpose: chapters.purpose, place: chapters.place, leadsToGoal: chapters.leadsToGoal, detail: chapters.detail, ending: chapters.ending })
+          .from(chapters)
+          .where(mine(chapters))
+          .orderBy(asc(chapters.number)),
+        clues: await db
+          .select({ name: clues.name, chapter: clues.chapter, toGoal: clues.toGoal, conclusion: clues.conclusion, place: clues.place, clue: clues.clue, found: clues.found })
+          .from(clues)
+          .where(mine(clues))
+          .orderBy(asc(clues.seq)),
+        encounters: (await db
+          .select({
+            chapter: encounters.chapter, name: encounters.name, monsters: encounters.monsters, ground: encounters.ground, want: encounters.want,
+            giveUp: encounters.giveUp, map: encounters.map, mapId: encounters.mapId, rating: encounters.rating, adjustedXp: encounters.adjustedXp,
+          })
+          .from(encounters)
+          .where(mine(encounters))
+          .orderBy(asc(encounters.seq)))
+          .map(({ mapId, ...encounter }) => {
+            const map = mapId ?? paintedFor(encounter.chapter, encounter.name);
+            return { ...encounter, ...(map !== undefined && { mapId: map }) };
+          }),
+      };
+    },
+
+    /** The name of the copy of a map, made up the first time and the same ever after. */
+    async mapFile(hash: string, kind: string): Promise<string> {
+      await db.insert(mapFiles).values({ ...game, hash, file: `${randomBytes(16).toString('hex')}.${kind}` }).onConflictDoNothing({ target: [mapFiles.worldId, mapFiles.userId, mapFiles.hash] });
+      const [row] = await db.select({ file: mapFiles.file }).from(mapFiles).where(mine(mapFiles, eq(mapFiles.hash, hash)));
+      if (!row) throw new Error('The name of a map was not kept');
+      return row.file;
+    },
+
+    /**
+     * The maps to be painted or painted already, in the order they were wished for. One of a chapter
+     * that has ended is left out, unless it was begun, as it may have been paid for, or released.
+     */
+    async mapWishes(): Promise<MapWish[]> {
+      const open = await toPaint();
+      const rows = await db
+        .select({ name: mapWishes.name, picture: mapWishes.picture, shape: mapWishes.shape, startedAt: mapWishes.startedAt, generationId: mapWishes.generationId, file: mapWishes.file, columns: mapWishes.columns, rows: mapWishes.rows })
+        .from(mapWishes)
+        .where(mine(mapWishes, or(isNotNull(mapWishes.file), isNotNull(mapWishes.startedAt), eq(mapWishes.kept, true), open)))
+        .orderBy(asc(mapWishes.seq));
+      return rows.map(({ startedAt, file, columns, rows: high, ...wish }) => ({
+        ...wish,
+        started: startedAt !== null,
+        painted: file !== null && columns !== null && high !== null ? { file, columns, rows: high } : null,
+      }));
+    },
+
+    /** How many maps of the chapter now are still to be painted, for the players to be told that some can be. */
+    async wishedMaps(): Promise<number> {
+      const open = await toPaint();
+      return (await db.select({ seq: mapWishes.seq }).from(mapWishes).where(mine(mapWishes, open))).length;
+    },
+
+    /** Notes that a painter is about to be asked. Only the first to do so gets `go`. */
+    async startPainting(name: string): Promise<PaintStart> {
+      const first = await db
+        .update(mapWishes)
+        .set({ startedAt: sql`now()` })
+        .where(and(thisWish(name), isNull(mapWishes.startedAt), isNull(mapWishes.file)))
+        .returning({ seq: mapWishes.seq });
+      if (first.length) return 'go';
+      const [wish] = await db.select({ file: mapWishes.file, generationId: mapWishes.generationId }).from(mapWishes).where(thisWish(name));
+      if (!wish) return 'unknown';
+      return wish.file !== null ? 'painted' : wish.generationId !== null ? 'recorded' : 'started';
+    },
+
+    /** Keeps the painter's id of what was asked for. False if that cannot be: not started, painted, or another is kept. */
+    async recordGeneration(name: string, generationId: string): Promise<boolean> {
+      const kept = await db
+        .update(mapWishes)
+        .set({ generationId })
+        .where(and(thisWish(name), isNotNull(mapWishes.startedAt), isNull(mapWishes.file), or(isNull(mapWishes.generationId), eq(mapWishes.generationId, generationId))))
+        .returning({ seq: mapWishes.seq });
+      return kept.length > 0;
+    },
+
+    /** Keeps the painted picture, once, or in place of one whose file is gone if `replace` says so. */
+    async finishPainting(name: string, picture: PaintedPicture, { replace = false } = {}): Promise<boolean> {
+      const kept = await db
+        .update(mapWishes)
+        .set(picture)
+        .where(and(thisWish(name), replace ? undefined : isNull(mapWishes.file)))
+        .returning({ seq: mapWishes.seq });
+      return kept.length > 0;
+    },
+
+    /**
+     * Forgets that a painting was begun, so that it may be asked for, and paid for, again. A recorded
+     * generation was paid for, and is given up only with `dropGeneration`. A painted one is left alone
+     * unless its file is `gone`.
+     */
+    async releasePainting(name: string, { dropGeneration = false, gone = false } = {}): Promise<boolean> {
+      const released = await db
+        .update(mapWishes)
+        .set({ startedAt: null, generationId: null, file: null, columns: null, rows: null, kept: true })
+        .where(and(thisWish(name), gone ? undefined : isNull(mapWishes.file), dropGeneration ? undefined : isNull(mapWishes.generationId)))
+        .returning({ seq: mapWishes.seq });
+      return released.length > 0;
+    },
+
     /** The latest summary for everyone, and for each player who has one. */
     summaries: (): Promise<Summary[]> =>
       db
@@ -689,7 +1055,7 @@ export function gameStore(db: Database, { worldId, userId }: ModuleClient) {
       await db.insert(summaries).values(texts.map((summary) => ({ ...game, upTo, ...summary }))).onConflictDoNothing();
     },
 
-    async recordUsage(turnId: string, purpose: 'play' | 'recap' | 'summary', provider: string, usage: TokenCounts): Promise<void> {
+    async recordUsage(turnId: string, purpose: 'play' | 'recap' | 'summary' | 'plan', provider: string, usage: TokenCounts): Promise<void> {
       await db.insert(tokenUsage).values({ ...game, turnId, purpose, provider, ...usage });
     },
   };
