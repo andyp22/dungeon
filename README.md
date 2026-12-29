@@ -1,6 +1,6 @@
 # Claude Dungeon Master for FoundryVTT
 
-Claude runs a D&D 5e (2014 rules) game inside FoundryVTT. You talk to the DM in Foundry chat, in public and in private. It asks you for rolls, reads the characters' sheets and changes them, looks things up in your compendiums and remembers the story. It plays companions who travel with you, shows your scenes, puts monsters on them and runs fights. It puts your maps on the table, and ones painted for your campaign. It cannot draw dungeons yet: that is a later phase.
+Claude runs a D&D 5e (2014 rules) game inside FoundryVTT. You talk to the DM in Foundry chat, in public and in private. It asks you for rolls, reads the characters' sheets and changes them, looks things up in your compendiums and remembers the story. It plays companions who travel with you, shows your scenes, puts monsters on them and runs fights. It puts your maps on the table, and ones painted for your campaign, and draws dungeons of its own with walls, doors and torches.
 
 - [You need](#you-need)
 - [Set up](#set-up)
@@ -119,6 +119,18 @@ Before the painting starts, the command asks you to add allow rules with `/permi
 To avoid spoilers, do not expand the subagent or its tool calls in Claude Code, and do not look at the pictures: not `art/maps/`, not the folder in your OpenArt library where they are saved, and, once they are committed or waiting to be, **not in VS Code's source control view or the changed files of a pull request on GitHub**, which both draw them. GitHub collapses them; do not expand them.
 
 Painted maps have no walls, and Foundry lays its grid over them. A wide one is 30 by 20 squares of 5 feet, a tall one 20 by 30 and a square one 24 by 24; the long side is as given and the short side follows the shape the picture came out with. They are saved in `art/maps/` under random names, and belong in the repository: commit them. What they show is kept in the database, for the game that wished for them, so only that game finds them. The DM finds a new one without a restart. If you stop `/prepare-session` in the middle, run it again: it does not pay twice for a map, and asks you about one that may have been paid for without a record. If the picture of a painted map is deleted, the DM no longer offers it, and `/prepare-session` fetches it again, or paints it anew with your yes.
+
+### 9. Drawn dungeons
+
+Nothing to set up beyond `FOUNDRY_DATA_PATH` (above). For an indoor place or a dungeon that no scene or map of yours fits, the DM describes the rooms and the service draws them: stone floors, walls, doors, pillars, water, furniture and torches. It does this while it plans a campaign and during play, at no cost in credits. There is one style, a stone dungeon; no caves and no outdoor places.
+
+- Walls, doors and lights in Foundry are made from the same layout as the picture. Walls stop tokens and sight.
+- A secret door looks like wall until your characters find it. A locked door looks like any door; once your characters pick the lock or use the key, the DM unlocks it.
+- A room has torches unless the DM means it to be dark. In a dark room a character without a light or darkvision sees nothing.
+- The picture is put into `Data/assets/claude-dungeon-master/maps/` when the map is first shown, and is left as it is from then on. If it is deleted, it is drawn again from the layout kept in the database.
+- As with any scene, a player with the browser's developer tools could read the whole layout once it is on the table, secret doors included.
+
+To judge the look without playing, `npm run maps:sample` draws made-up dungeons into `data/samples/`.
 
 ## Play
 
@@ -240,10 +252,10 @@ Restart Foundry, then `npm start`, which also brings the database up to date. Do
 
 ### What is kept where
 
-- **Postgres** (127.0.0.1:5434, a Docker volume): the conversation, rolls and changes to characters, what you did in Foundry during fights, the DM's secret notes, what it knows of its characters and companions, summaries of older turns, the campaign and its plan, and the tokens used, kept apart per world and DM user. The notes never reach Foundry. A reply is stored before it is posted, so a restart neither loses it nor posts it twice.
+- **Postgres** (127.0.0.1:5434, a Docker volume): the conversation, rolls and changes to characters, what you did in Foundry during fights, the DM's secret notes, what it knows of its characters and companions, summaries of older turns, the campaign and its plan, the layouts of drawn maps, and the tokens used, kept apart per world and DM user. The notes never reach Foundry. A reply is stored before it is posted, so a restart neither loses it nor posts it twice.
 - **`data/maps`**: your maps. The service only reads it.
 - **`art/`**: the painted maps (`art/maps/`), the approved style (`art/map-style.json`) and its test picture. They are committed. **`data/paint`** holds the list that the painting subagent reads, which is story: do not open it.
-- **`Data/assets/claude-dungeon-master/maps`** in the Foundry user data folder: copies of the pictures of the maps that were shown. Their scenes in Foundry need them.
+- **`Data/assets/claude-dungeon-master/maps`** in the Foundry user data folder: copies of the pictures of the maps that were shown, and the pictures of drawn maps. Their scenes in Foundry need them.
 - **`data/keeper`**: the hidden browser's profile. It records which commands were applied and which messages were passed on, so do not delete it during a campaign. The record belongs to the address in `FOUNDRY_URL`: changing that starts a new one.
 - **`data/claude-config`**: the DM's own Claude Code settings folder, if you set `CLAUDE_CONFIG_DIR` to it.
 - **`%ProgramData%`** (`/tmp` on Linux): with `agent-sdk`, an empty working folder for each reply, removed afterwards. This keeps your user name out of requests.
@@ -267,7 +279,7 @@ Never commit or share the values marked secret.
 | `GM_PROVIDER` | No | `agent-sdk` (your Claude sign-in), `anthropic-api` (API key) or `fake` (one fixed reply, no model and no tools) | `agent-sdk` |
 | `GM_MODEL` | No | A Claude model id, which plays the game | `claude-opus-5-6` |
 | `PLAN_MODEL` | No | A Claude model id, which plans a campaign in secret | `claude-opus-5-6` |
-| `FOUNDRY_DATA_PATH` | To show maps from `data/maps` | The Foundry user data folder, which holds `Data` and `Config`, such as `E:/Foundry/UserData` | none |
+| `FOUNDRY_DATA_PATH` | To show maps | The Foundry user data folder, which holds `Data` and `Config`, such as `E:/Foundry/UserData` | none |
 | `ANTHROPIC_API_KEY` | With `anthropic-api` | **Secret.** An API key from the Anthropic console. `agent-sdk` never passes it on | none |
 | `CLAUDE_CODE_OAUTH_TOKEN` | No | **Secret.** The token from `claude setup-token`, for `agent-sdk` | your normal sign-in |
 | `CLAUDE_CONFIG_DIR` | No | Full path of the settings folder for `agent-sdk`, such as `<repository>/data/claude-config` | `~/.claude` |
@@ -301,7 +313,7 @@ The phase 0 spikes read three of their own: `FOUNDRY_APP_DIR`, `FOUNDRY_DATA_DIR
 | `npm start` | Runs the service until Ctrl+C | `.env`, `db:up`, `browser:install`, Foundry with a launched world |
 | `npm run module:install` | Builds the module and copies it into `Data/modules/claude-dungeon-master`. Nothing else in Foundry's folder is written. Give the folder with `-- <user data folder>`, or set `FOUNDRY_DATA_PATH` | Restart Foundry afterwards |
 | `npm run maps:check` | Says how many maps in `data/maps` can be used and what is wrong with the others, by file name only | |
-| `npm run maps:sample [-- <seed>]` | Draws three made-up dungeons with the map generator into `data/samples/`, to judge its look by. They are no part of any campaign. Another seed gives other layouts. The DM cannot draw maps yet | |
+| `npm run maps:sample [-- <seed>]` | Draws three made-up dungeons with the map generator into `data/samples/`, to judge its look by. They are no part of any campaign. Another seed gives other layouts | |
 | `npm run maps:paint -- <command>` | Keeps the books of the painted maps, for `/prepare-session`. Run by hand, use only `status` (how many maps each game wants) and `style` (the approved style). The others are the skill's: `style-save`, and `start`, `submitted`, `save` and `release` for one map, and `done`, which removes the list. `release` gives up a recorded, paid generation only with `--drop-generation`. `subagent-list <game>` writes what the maps show into `data/paint/`, which is a spoiler. Without a command it lists them all | `db:up`, `DATABASE_URL` |
 | `npm run browser:install` | Downloads the hidden browser (Chromium) into `node_modules` | After every `npm ci` |
 

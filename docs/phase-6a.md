@@ -1,6 +1,6 @@
 # Phase 6a design: the map generator
 
-Status: **design approved on 2026-12-28.** Being built on `feat/map-generator`.
+Status: **design approved on 2026-12-28 and built** on `feat/map-generator`, with the look approved from the samples. Still to be checked by hand ([checklist](../verifications/verification-phase-6a.md)). Where the build differs from or adds to the design is listed under "As built".
 
 ## What you get
 
@@ -86,3 +86,11 @@ Each step test first. Branch `feat/map-generator`, one pull request.
 6. README, `docs/plan.md`, `verifications/verification-phase-6a.md`, end-to-end test in the test world (a token cannot cross a wall or a closed door).
 
 Not in this phase: caves, buildings, more than one floor to a map, editing a map by hand, traps as Foundry objects.
+
+## As built
+
+- `search_maps` lists drawn maps too, by the keys of their rooms, so that one can be found again.
+- A planned encounter's map is laid out when `save_encounter` is called, so that the planner hears at once where the rooms are, and is kept when the plan is finished. Maps of a chapter that is planned anew stay in the database.
+- A token is never put inside a pillar, even when its square is named.
+- Not guarded: if the DM names a square of solid rock for a creature, it is put there, as on a library map. The DM is told where the rooms are.
+- Round rooms are stepped, as walls follow the grid.
