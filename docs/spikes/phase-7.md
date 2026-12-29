@@ -30,3 +30,10 @@ Run on 2026-12-28 with Foundry 13.351 and `dnd5e` 5.2.5, on the disposable world
 - A copied scene keeps the adventure's folder id, which the world does not have. No harm was seen.
 - Distance on the hex map matched Foundry's measurement for the one move tried. The module counts as on squares, which is not right for every hex path, so the design's change stands.
 - Not tried: what a player sees on screen.
+
+## After the step 2 fixes
+
+Checked on 2026-12-29 with the same probe.
+
+- Finding 2 was only part of it. Actors inside an Adventure are Foundry's plain `BaseActor`, so nothing `dnd5e` works out was there: **no armour class, saves or attack bonuses either**, and the DM's stat block showed them as unknown. The module now builds a `dnd5e` actor in memory from the same data, which has all of them and saves nothing. All 33 monsters are now read with an experience value.
+- No copied scene is dark now, and no character is read with an experience value.

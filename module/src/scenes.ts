@@ -41,6 +41,11 @@ const WALLS: Record<MapScene['walls'][number]['kind'], object> = {
 };
 const FEET = 5;
 
+/** A scene with no light of its own would show a character without darkvision nothing at all. */
+function lighting({ globalLight, ...environment }: { globalLight?: { enabled?: boolean } } = {}, lights: unknown[]) {
+  return { ...environment, globalLight: { ...globalLight, enabled: Boolean(globalLight?.enabled) || !lights.length } };
+}
+
 /**
  * The scene of a map, made when it is first shown and found again by the random name of its picture.
  * Nothing that players are sent of it says what it is.
@@ -84,12 +89,13 @@ async function sceneFor(args: CommandArgs<'activate_scene'>, library: Pick<Libra
   const copied = [...game.scenes].find((scene) => flagOf(scene, 'copyOf') === entry);
   if (copied) return copied;
   const data = game.scenes.fromCompendium(document);
+  const lights = visible(data.lights);
   // Every player's client is sent all of a scene, hidden or not, so what could tell of the adventure stays behind.
   // Secret doors come along: Foundry draws them as walls for players.
   const made = await Scene.implementation.create({
     ...data,
     active: false, tokens: [], notes: [], regions: [], drawings: [], templates: [], journal: null, journalEntryPage: null, playlist: null, playlistSound: null,
-    walls: visible(data.walls), tiles: visible(data.tiles), lights: visible(data.lights), sounds: visible(data.sounds), flags: { [MODULE_ID]: { copyOf: entry } },
+    walls: visible(data.walls), tiles: visible(data.tiles), lights, environment: lighting(data.environment as Parameters<typeof lighting>[0], lights), sounds: visible(data.sounds), flags: { [MODULE_ID]: { copyOf: entry } },
   });
   if (!made) throw new Error('Foundry did not make the scene');
   return made;

@@ -186,6 +186,17 @@ describe('showing a scene', () => {
     expect((await activateScene({ entry: 'e' }, from(map))).id).toBe(id);
     expect(create.scene).toHaveBeenCalledOnce();
   });
+
+  it.each([
+    ['has no light at all', { lights: [] }, true],
+    ['has only lights that are switched off', { lights: [{ hidden: true }] }, true],
+    ['has a light of its own', { lights: [{ x: 1 }] }, false],
+  ])('lights a copy of one that %s: %o', async (_, data, enabled) => {
+    const { create } = stubWorld();
+    const map = compendiumDocument('Crypt', { ...data, environment: { darknessLevel: 0.2, globalLight: { enabled: false, bright: true } } });
+    await activateScene({ entry: 'e' }, from(map));
+    expect(create.scene.mock.calls[0]?.[0]).toMatchObject({ environment: { darknessLevel: 0.2, globalLight: { enabled, bright: true } } });
+  });
 });
 
 describe('a secret door that is found', () => {

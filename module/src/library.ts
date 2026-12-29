@@ -31,6 +31,13 @@ interface Row extends CompendiumHit {
 interface Monster {
   details?: { cr?: number | null; xp?: { value?: number | null } };
 }
+/**
+ * Foundry 13.351 gives the actors inside an Adventure no class of the system, so nothing that `dnd5e`
+ * works out is there: no armour class, saves, attack bonuses or experience. One built from the same
+ * data has them, and is only in memory.
+ */
+const prepared = (pack: FoundryPack, kind: string, document: FoundryDocument) =>
+  pack.documentName === 'Adventure' && kind === 'Actor' ? new CONFIG.Actor.documentClass(document.toObject()) : document;
 const given = <Key extends string>(key: Key, value: number | null | undefined) => (typeof value === 'number' ? ({ [key]: value } as Record<Key, number>) : {});
 const systemOf = (document: FoundryDocument) => (document as unknown as { system?: Monster }).system;
 
@@ -157,7 +164,8 @@ export function createLibrary({ packs, unticked }: { packs: () => Iterable<Found
     },
 
     async read({ entry, page }: CommandArgs<'read_compendium'>): Promise<CommandData<'read_compendium'>> {
-      const { pack, document, kind, name, entry: at } = await find(entry);
+      const { pack, document: held, kind, name, entry: at } = await find(entry);
+      const document = prepared(pack, kind, held);
       const { pages, contents } = paginate(describe(document, kind, at), LIMITS.pageText);
       const text = pages[page - 1];
       if (text === undefined) throw new Rejection(`That entry has ${pages.length} pages`);
@@ -167,7 +175,8 @@ export function createLibrary({ packs, unticked }: { packs: () => Iterable<Found
       return {
         entry: id, name: title, type, compendium,
         ...given('cr', details?.cr),
-        ...given('xp', details?.xp?.value),
+        // A character's experience is what it has earned, not what defeating it gives.
+        ...given('xp', document.type === 'npc' ? details?.xp?.value : undefined),
         rules: packRules(pack) ?? (own === '2014' || own === '2024' ? own : null),
         text,
         page,

@@ -1,6 +1,6 @@
 # Phase 7 design: installed adventure modules
 
-Status: **approved on 2026-12-28.** Step 1 of "Build order" is done: [findings](spikes/phase-7.md).
+Status: **approved on 2026-12-28.** Steps 1 and 2 of "Build order" are done: [findings](spikes/phase-7.md).
 
 ## What you get
 
@@ -89,7 +89,7 @@ Preparing reads little: the journals and cast are small, and the island's 1.4 mi
 Each step test first. Branch `feat/adventure-modules`, one pull request.
 
 1. **Try all three in the test world**: copy a scene and a creature out of each Adventure compendium, read the hex maps' coordinates and labels, roll a table. Report before going on; anything that fails changes the steps below.
-2. Fix what step 1 found: light scenes that have no light of their own, work out a monster's experience from its rating, and give none for a character.
+2. Fix what step 1 found: light scenes that have no light of their own, read an adventure's actors with the numbers `dnd5e` works out, and give no experience for a character.
 3. `roll_table`, rolling again where a face has no result.
 4. Hex maps: all their columns, distance, units, labels with their hexes.
 5. Places and `rate_encounter`.

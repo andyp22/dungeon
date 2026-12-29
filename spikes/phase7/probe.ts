@@ -167,7 +167,21 @@ try {
         `prepared xp ${typeof a.system?.details?.xp?.value}, stored xp ${typeof raw(a).system?.details?.xp?.value}`);
       const imported = [...g.game.actors].filter((a: any) => a.type === 'npc').map((a: any) => `xp once in the world ${typeof a.system.details.xp?.value}`);
       const count = (list: string[]) => list.reduce<Record<string, number>>((all, at) => ({ ...all, [at]: (all[at] ?? 0) + 1 }), {});
-      return { scenes: count(scenes), monsters: count(monsters), imported: count(imported), byRating: typeof g.dnd5e.documents.Actor5e.prototype.getCRExp };
+      // Which of the numbers dnd5e works out are there, on the actor as held and on one built from it.
+      const has = (a: any) => {
+        const activities = [...a.items].flatMap((item: any) => [...(item.system?.activities ?? [])]);
+        return `ac ${typeof a.system.attributes.ac?.value}, hp ${typeof a.system.attributes.hp?.max}, save ${typeof a.system.abilities?.str?.save?.value}, ` +
+          `xp ${typeof a.system.details.xp?.value}, activities ${activities.length > 0}, labelled ${activities.some((each: any) => each.labels?.toHit || each.labels?.save)}`;
+      };
+      const npcs = [...adventure.actors].filter((a: any) => a.type === 'npc');
+      const held = count(npcs.map((a: any) => `${a.constructor.name}: ${has(a)}`));
+      const before = g.game.actors.size;
+      const built = count(npcs.map((a: any) => {
+        const one = new g.CONFIG.Actor.documentClass(a.toObject());
+        return `${one.constructor.name}: ${has(one)}`;
+      }));
+      const savedByBuilding = g.game.actors.size - before;
+      return { scenes: count(scenes), monsters: count(monsters), imported: count(imported), held, built, savedByBuilding };
     }, pack.id));
 
     // A creature on the first square map and on the hex map, moved a few squares.

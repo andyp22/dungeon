@@ -376,6 +376,8 @@ declare const CONFIG: {
     ) => FoundryRoll;
   };
   sounds: { notification: string };
+  /** The system's actor, which works out its numbers as it is made. Nothing is saved by making one. */
+  Actor: { documentClass: new (data: object) => FoundryDocument };
   DND5E: {
     abilities: Record<string, { label: string }>;
     skills: Record<string, { label: string }>;
