@@ -1,6 +1,6 @@
 # Phase 6a design: the map generator
 
-Status: **design approved on 2026-12-28 and built** on `feat/map-generator`, with the look approved from the samples. Still to be checked by hand ([checklist](../verifications/verification-phase-6a.md)). Where the build differs from or adds to the design is listed under "As built".
+Status: **design approved on 2026-12-28 and built** on `feat/map-generator`, with the look approved from the samples. Checked by hand in Foundry on 2026-12-28 ([checklist](../verifications/verification-phase-6a.md)). Where the build differs from or adds to the design is listed under "As built".
 
 ## What you get
 
