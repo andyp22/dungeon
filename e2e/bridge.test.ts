@@ -1021,6 +1021,102 @@ describe('a drawn map', () => {
   });
 });
 
+describe('an installed adventure', () => {
+  type Result = Record<string, unknown>;
+  const contexts: string[] = [];
+  const results = new Map<string, Result>();
+  /** Calls its tools in order, and uses what one gives in the next, which a script cannot. */
+  const guide: DmProvider = {
+    name: 'fake',
+    run: async ({ context, callTool }) => {
+      contexts.push(context);
+      const tool = async (name: string, input: object) => {
+        const result = JSON.parse((await callTool(name, input)).content) as Result;
+        results.set(name, result);
+        return result;
+      };
+      if (!(context.split('## To answer now')[1] ?? '').includes('We set out')) return 'The road is quiet.';
+      const found = async (query: string, type: string) => {
+        const { hits } = (await tool('search_compendium', { query, type })) as unknown as CommandData<'search_compendium'>;
+        return hits.find(({ compendium }) => compendium === 'world.test-adventure')?.entry ?? '';
+      };
+      const adventure = await found('', 'Adventure');
+      await tool('read_compendium', { entry: adventure });
+      await tool('roll_table', { entry: await found('Road Finds', 'RollTable') });
+      await tool('activate_scene', { entry: await found('Vale', 'Scene') });
+      const { scene } = (await tool('read_scene', {})) as unknown as CommandData<'read_scene'>;
+      results.set('before', scene as unknown as Result);
+      await tool('reveal_label', { label: scene?.labels?.find(({ text }) => text === 'Old Mill')?.id });
+      await tool('spawn_tokens', { character: 'Test Dwarf', at: { col: 1, row: 1 } });
+      await tool('move_token', { character: 'Test Dwarf', path: [{ col: 3, row: 2 }] });
+      await tool('save_place', { hex: { col: 3, row: 2 }, holds: 'A broken cart' });
+      const rat = await found('Mill Rat', 'npc');
+      await tool('rate_encounter', { monsters: [{ entry: rat, count: 2 }] });
+      await tool('spawn_tokens', { entry: rat, at: { col: 5, row: 2 } });
+      return 'The vale lies before you.';
+    },
+  };
+
+  it('is found, rolled on, shown, travelled and given its monsters, and a label appears only when discovered', async () => {
+    await asGamemaster((page) =>
+      page.evaluate(async () => {
+        const { foundry, CONFIG, game: world } = globalThis as unknown as {
+          foundry: { documents: { collections: { CompendiumCollection: { createCompendium: (data: object) => Promise<{ collection: string }> } } } };
+          CONFIG: { Adventure: { documentClass: { create: (data: object, options: object) => Promise<unknown> } } };
+          game: { user: { id: string } };
+        };
+        const id = (kind: string) => kind.padEnd(16, '0');
+        const label = (name: string, text: string, x: number, hidden: boolean) =>
+          ({ _id: id(name), author: world.user.id, x, y: 300, shape: { type: 'r', width: 200, height: 80 }, text, fontSize: 32, interface: true, hidden });
+        const pack = await foundry.documents.collections.CompendiumCollection.createCompendium({ type: 'Adventure', name: 'test-adventure', label: 'Test Adventure' });
+        await CONFIG.Adventure.documentClass.create({
+          name: 'The Mill Road',
+          journal: [{ _id: id('story'), name: 'Story', pages: [{ _id: id('start'), name: 'Start', type: 'text', text: { content: '<p>The mill has stopped.</p>' } }] }],
+          // A face of the die without a result, as some published tables have.
+          tables: [{ _id: id('finds'), name: 'Road Finds', formula: '1d4', results: [{ _id: id('coins'), type: 'text', range: [1, 3], description: 'You find [[1d6]] coins.' }] }],
+          scenes: [{
+            _id: id('vale'), name: 'Vale', width: 1600, height: 1200, padding: 0.25, tokenVision: true, environment: { globalLight: { enabled: false } },
+            grid: { type: 4, size: 100, distance: 3, units: 'miles' }, drawings: [label('mill', 'Old Mill', 600, false), label('ambush', 'Ambush', 900, true)],
+          }],
+          actors: [{ _id: id('rat'), name: 'Mill Rat', type: 'npc', system: { details: { cr: 0.25 }, attributes: { hp: { value: 7, max: 7 } } } }],
+        }, { pack: pack.collection });
+      }),
+    );
+    startDm(guide);
+    await type('We set out');
+    await vi.waitFor(async () => expect(await countInChat('The vale lies before you.')).toBe(1), { timeout: 120_000, interval: 500 });
+    await recorded();
+
+    expect([...results].filter(([, result]) => result?.error || result?.uncertain)).toEqual([]);
+    expect(results.get('read_compendium')).toMatchObject({ type: 'Adventure' });
+    expect(results.get('roll_table')?.result).toMatch(/^You find [1-6] coins\.$/);
+    expect(results.get('before')).toMatchObject({
+      units: 'miles', perSquare: 3, hexes: expect.any(String) as string,
+      labels: [{ text: 'Old Mill', shown: false }, { text: 'Ambush', shown: false }],
+    });
+    expect(results.get('reveal_label')).toMatchObject({ text: 'Old Mill' });
+    expect(results.get('move_token')).toMatchObject({ units: 'miles' });
+    expect(results.get('rate_encounter')).toMatchObject({ rating: expect.any(String) as string, xp: 100 });
+
+    // The player has the one label and no other, in a copy that is lit and holds nothing else of the adventure.
+    const seen = await player.evaluate(() => {
+      const { scenes } = game as unknown as {
+        scenes: { active: { drawings: Iterable<{ text: string }>; journal: unknown; environment: { globalLight: { enabled: boolean } }; tokens: Iterable<{ name: string }> } };
+      };
+      const { drawings, journal, environment, tokens } = scenes.active;
+      return { drawings: [...drawings].map(({ text }) => text), journal, lit: environment.globalLight.enabled, tokens: [...tokens].map(({ name }) => name).sort() };
+    });
+    expect(seen).toEqual({ drawings: ['Old Mill'], journal: null, lit: true, tokens: ['Mill Rat', 'Test Dwarf'] });
+
+    // What the hex held is told again in a later turn.
+    await type('We wait a while');
+    await vi.waitFor(async () => expect(await countInChat('The road is quiet.')).toBe(1), { timeout: 60_000, interval: 500 });
+    await recorded();
+    expect(contexts.at(-1)).toContain('A broken cart');
+    await stopDm();
+  });
+});
+
 describe('a player who writes nonsense', () => {
   it('cannot stop the chat with a roll whose dice are broken', async () => {
     await player.evaluate(async (id) => {

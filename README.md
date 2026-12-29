@@ -172,7 +172,7 @@ A planning that is interrupted starts again with what it had saved. After three 
 
 The DM can run an adventure module instead of making a story up, if the module keeps its adventure in one Adventure compendium for `dnd5e`. Enable the module in the world and leave its compendium ticked; you do not have to import it. In session zero the DM offers it by name. You still agree the tone, what to leave out, your character and companions.
 
-The DM then reads the adventure and plans from it in secret, a chapter at a time, and runs it as written, fitted to your party and to what you do. It rolls on the adventure's tables without showing you, keeps a record of what each place held, and travels on its hex map in miles. Foundry sends compendiums to every player's browser, so the adventure is not hidden from someone who looks with developer tools.
+The DM then reads the adventure and plans from it in secret, a chapter at a time, and runs it as written, fitted to your party and to what you do. It rolls on the adventure's tables without showing you, keeps a record of what each place held, and travels on its hex map in miles. The words on an adventure's maps appear only as you discover what they name. Foundry sends compendiums to every player's browser, so the adventure is not hidden from someone who looks with developer tools.
 
 Adventures that tie map pins to journal rooms, or come with monsters already placed on their maps, are not supported yet: neither is used.
 
