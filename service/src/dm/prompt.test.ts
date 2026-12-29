@@ -31,7 +31,7 @@ const turn = (changes: Partial<Turn> = {}): Turn => ({
   ...changes,
 });
 const built = (changes: Partial<Parameters<typeof buildContext>[0]> = {}) =>
-  buildContext({ turn: turn(), fight: null, elsewhere: [], settled: [], twice: [], history: [], notes: [], npcs: [], summaries: [], steps: [], ...changes });
+  buildContext({ turn: turn(), fight: null, elsewhere: [], settled: [], twice: [], history: [], notes: [], npcs: [], places: [], summaries: [], steps: [], ...changes });
 const context = (changes: Partial<Parameters<typeof buildContext>[0]> = {}) => built(changes).context;
 
 describe('the system prompt', () => {
@@ -128,6 +128,11 @@ describe('the context', () => {
     expect(text).toContain('{"story":"They met."}');
     expect(text).toContain('{"privateTo":"Ann","story":"She stole."}');
     expect(text).not.toContain('Bob');
+  });
+
+  it('gives the DM what places turned out to hold', () => {
+    const text = context({ places: [{ hex: { col: 3, row: 4 }, holds: 'A ruined tower' }, { name: 'The Old Mill', hex: null, holds: 'Empty' }] });
+    expect(text).toContain('## What places turned out to hold (secret)\n{"hex":{"col":3,"row":4},"holds":"A ruined tower"}\n{"name":"The Old Mill","holds":"Empty"}');
   });
 
   it.each([

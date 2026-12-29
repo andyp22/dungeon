@@ -2,7 +2,7 @@ import type { Command, CommandResult, Creature, Fight, MapScene, Place, RollData
 import { vi } from 'vitest';
 import { type Maps, MapProblem, type NameFor } from '../maps/library';
 import type { Agreement } from './campaign';
-import type { DoneAction, DrawnMap, Exchange, GameChanges, GameEvent, Npc, OpenStep, SavedPlan, SettledStep, Step } from '../db/store';
+import type { DoneAction, DrawnMap, Exchange, GameChanges, GameEvent, Npc, KnownPlace, OpenStep, SavedPlan, SettledStep, Step } from '../db/store';
 
 export const ANN = 'player0000000001';
 export const SCENE = 'scene00000000001';
@@ -37,6 +37,7 @@ export function memory() {
   const rows: (OpenStep & { done?: { value: unknown } })[] = [];
   const notes: string[] = [];
   const people: Npc[] = [];
+  const places: KnownPlace[] = [];
   const events: GameEvent[] = [];
   /** What was rolled for one request, if it is not `status` that counts. */
   const rolls = new Map<string, RollData[]>();
@@ -47,6 +48,7 @@ export function memory() {
     rows,
     notes,
     people,
+    keptPlaces: places,
     agreed: null as Agreement | null,
     events,
     status,
@@ -92,6 +94,7 @@ export function memory() {
         },
         addNote: (text) => Promise.resolve(void notes.push(text)),
         saveNpc: (npc) => Promise.resolve(void people.push(npc)),
+        savePlace: (place) => Promise.resolve(void places.push(place)),
         requestPlan: () => Promise.resolve(store.agreed !== null),
         findClue: (name) => Promise.resolve(name === 'Boot' ? (store.found.push(name), { found: true }) : { found: false, clues: ['Boot'] }),
         completeChapter: (number, ending) => {

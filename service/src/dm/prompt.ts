@@ -1,5 +1,5 @@
 import { type Fight, clip } from '@dungeon/shared';
-import type { DoneAction, GameEvent, NewMessage, Note, Npc, SavedPlan, SettledStep, Step, Summary, Turn } from '../db/store';
+import type { DoneAction, GameEvent, NewMessage, Note, KnownPlace, Npc, SavedPlan, SettledStep, Step, Summary, Turn } from '../db/store';
 import type { Agreement } from './campaign';
 import { current, waitsForPlayer } from './fight';
 import { whyDoubt } from './rolls';
@@ -110,11 +110,12 @@ export const RECAP_PROMPT = `You are the Dungeon Master of a Dungeons & Dragons 
 Tell it as a Dungeon Master would at the start of an evening: two to four short paragraphs, the older part briefly, the latest in more detail, ending with where things stand and what is open. Write plain text without headings, and nothing but the recap.`;
 
 /** The most characters of each part, so that a turn costs about the same however long the game is. */
-export const CONTEXT_LIMITS = { message: 8_000, history: 90_000, historyEntry: 4_000, notes: 40_000, npcs: 40_000 };
+export const CONTEXT_LIMITS = { message: 8_000, history: 90_000, historyEntry: 4_000, notes: 40_000, npcs: 40_000, places: 40_000 };
 /** How many finished turns, notes and people to read. What does not fit in the limits above is left out. */
 export const HISTORY_TURNS = 60;
 export const NOTES = 200;
 export const NPCS = 100;
+export const PLACES = 200;
 
 /** One line of JSON. Nothing in it can start a new line, whatever a reader takes for a line break. */
 export const line = (value: unknown) =>
@@ -183,6 +184,8 @@ export const dmStory = (turns: Turn[]): string[] => turns.map((turn) => told(tur
 
 export const personLine = ({ name, notes, agenda }: Npc) => line({ name, ...(notes != null && { notes }), ...(agenda != null && { agenda }) });
 
+export const placeLine = ({ name, hex, holds }: KnownPlace) => line({ ...(hex && { hex }), ...(name != null && { name }), holds });
+
 export const story = ({ audience, audienceName, text }: Summary) => line({ ...(audience !== null && { privateTo: audienceName }), story: text });
 
 /** What those audiences saw of the turns, one block for each turn. Null stands for everyone. */
@@ -244,7 +247,7 @@ function planSections({ goal, outline, chapters, clues, encounters }: SavedPlan,
   ]]];
 }
 
-export function buildContext({ agreement, plan, planning = false, turn, fight, companions, elsewhere, settled, twice, history, notes, npcs, summaries, steps }: {
+export function buildContext({ agreement, plan, planning = false, turn, fight, companions, elsewhere, settled, twice, history, notes, npcs, places, summaries, steps }: {
   /** What the campaign was agreed to be, if the world has one. */
   agreement?: Agreement | undefined;
   /** The plan, once there is one. */
@@ -267,6 +270,7 @@ export function buildContext({ agreement, plan, planning = false, turn, fight, c
   history: Turn[];
   notes: Note[];
   npcs: Npc[];
+  places: KnownPlace[];
   /** The story of the turns before `history`. */
   summaries: Summary[];
   /** What an interrupted attempt at this turn did. */
@@ -302,6 +306,7 @@ export function buildContext({ agreement, plan, planning = false, turn, fight, c
     'People you run (secret)',
     latest(npcs.map(personLine), CONTEXT_LIMITS.npcs),
   );
+  add('What places turned out to hold (secret)', latest(places.map(placeLine), CONTEXT_LIMITS.places));
   add('Already done in this turn, before it was interrupted. Do not do it again. More of what adds up, such as damage, healing, rewards, moves or uses of an item, is only applied if you give further_to, the number the tool then tells you', steps.map(({ name, input, result }) => `${name} ${line(input)} -> ${line(result)}`));
   if (companions) add('Your companions now', [line(companions)]);
   add('The fight now, in the order of the turns', fightLines(fight));

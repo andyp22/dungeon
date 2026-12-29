@@ -586,6 +586,30 @@ describe('the people of the world', () => {
   });
 });
 
+describe('the places of the world', () => {
+  const save = async (place: { name?: string; hex?: { col: number; row: number }; holds: string }, key: string) => {
+    if (!(await store.openTurn())) await store.addMessage(said('one'));
+    return store.runStep((await open()).id, { key, name: 'save_place', input: {} }, ({ savePlace }) => savePlace(place).then(() => null));
+  };
+
+  it('are kept by their hex, or by their name, and saying more replaces what was there', async () => {
+    await save({ hex: { col: 3, row: 4 }, name: 'Tower', holds: 'Ruins' }, 'a');
+    await save({ name: 'Old Mill', holds: 'Empty' }, 'b');
+    await save({ hex: { col: 3, row: 4 }, holds: 'Ruins, searched' }, 'c');
+    await save({ name: 'old mill ', holds: 'Burnt' }, 'd');
+    expect(await store.places(10)).toEqual([
+      { name: 'Tower', hex: { col: 3, row: 4 }, holds: 'Ruins, searched' },
+      { name: 'old mill', hex: null, holds: 'Burnt' },
+    ]);
+    expect(await store.places(1)).toHaveLength(1);
+  });
+
+  it.each(OTHERS)('are not those of %s', async (_case, other) => {
+    await save({ name: 'Old Mill', holds: 'x' }, 'a');
+    expect(await gameStore(connection.db, other).places(10)).toEqual([]);
+  });
+});
+
 describe('a campaign', () => {
   const agreement = { setting: 'Marsh, grim', play: 'Puzzles', leaveOut: 'Spiders', length: 'Short', character: 'Tordek, a dwarf', companions: 'One' };
   const start = async (key: string, what = agreement) => {

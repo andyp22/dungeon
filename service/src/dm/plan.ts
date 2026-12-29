@@ -94,8 +94,9 @@ export interface Monster {
   entry: string;
   name: string;
   count: number;
-  cr: number;
-  xp: number;
+  /** Neither for an enemy built as a character, which has no rating. */
+  cr?: number;
+  xp?: number;
 }
 
 export type Encounter = Omit<z.infer<typeof encounterSchema>, 'monsters'> & {

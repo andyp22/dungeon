@@ -1,11 +1,12 @@
 import {
   type HpChange, CONDITIONS, STATUSES,
-  advantageSchema, clip, coinsSchema, conditionSchema, creatureRollSchema, damageTypeSchema, diceFormulaSchema, diceTerms, rollSpecSchema,
+  advantageSchema, clip, coinsSchema, conditionSchema, creatureRollSchema, damageTypeSchema, diceFormulaSchema, diceTerms, rollSpecSchema, squareSchema,
 } from '@dungeon/shared';
 import { z } from 'zod';
 import type { DoneAction, GameEvent } from '../db/store';
 import { agreementSchema } from './campaign';
 import { PLAN_PLAY_TOOLS } from './campaign-tools';
+import { monster, partyOf, weigh } from './encounter';
 import { FIGHT_TOOLS, comeOf } from './fight-tools';
 import { describeRoll } from './rolls';
 import { type Target, type ToolDefinition, act, character, further_to, isUse, look, reason, save, shared, why } from './tool';
@@ -58,6 +59,22 @@ export const TOOLS: readonly ToolDefinition[] = [
       .refine(({ notes, agenda }) => notes ?? agenda, 'give notes or agenda'),
     run: async ({ saveNpc }, npc) => {
       await saveNpc(npc);
+      return 'saved';
+    },
+  }),
+  save({
+    name: 'save_place',
+    description:
+      'Keeps what a hex of the map, or a named place, turned out to hold, so that going back finds the same. Call it before the party moves on from a place that you have made up or rolled for. You are given it in later turns. Players never see it. What you give replaces what was there for that hex or name.',
+    schema: z
+      .strictObject({
+        hex: squareSchema.optional().describe('The hex on the map, as read_scene counts it'),
+        name: z.string().trim().min(1).max(100).optional().describe('What the place is called, needed if it is not a hex'),
+        holds: z.string().min(1).max(2_000).describe('What is there, and what has happened to it'),
+      })
+      .refine(({ hex, name }) => hex ?? name, 'give the hex or the name of the place'),
+    run: async ({ savePlace }, place) => {
+      await savePlace(place);
       return 'saved';
     },
   }),
@@ -119,6 +136,22 @@ export const TOOLS: readonly ToolDefinition[] = [
         // What is remembered of it is short: the whole result is in this turn only.
         events: [{ ...shared('table_roll', { table: name, result: clip(text, 1_000) }), hidden: true }],
       };
+    },
+  }),
+  look({
+    name: 'rate_encounter',
+    description:
+      'Tells how hard a fight would be for the party by the 2014 rules, before you start it: for monsters that a table gave, or numbers you have in mind. Change the numbers if it does not fit. A deadly fight is allowed where the story means it. An enemy built as a character has no rating: the fight is then unrated, and you judge it from their levels, which read_compendium shows.',
+    schema: z.strictObject({
+      monsters: z.array(z.strictObject({ entry: z.string().min(1).max(200).describe('The entry id that search_compendium gave'), count: z.int().min(1).max(30) })).min(1).max(10),
+    }),
+    run: async (ask, { monsters: asked }) => {
+      const party = partyOf((await ask('read_characters', {})).characters);
+      const monsters = [];
+      for (const each of asked) monsters.push(await monster(ask, each));
+      const { rating, xp, adjustedXp, needed } = weigh(monsters, party);
+      const unrated = monsters.filter((each) => each.xp === undefined).map(({ name }) => name);
+      return { rating, xp, adjustedXp, party: needed, ...(unrated.length && { unrated }), ...(party.notes.length && { notes: party.notes }) };
     },
   }),
   act({

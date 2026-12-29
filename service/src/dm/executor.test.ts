@@ -1,3 +1,4 @@
+import { ABILITIES, COINS, SKILLS } from '@dungeon/shared';
 import { beforeEach, describe, expect, it, vi } from 'vitest';
 import { MapProblem } from '../maps/library';
 import { ANN, D20, ROOMS, MAP_SCENE, MIALEE, MIRA, SCENE, TORDEK, mapLibrary, memory, module } from './fakes';
@@ -37,7 +38,7 @@ const json = ({ content }: { content: string }) => JSON.parse(content) as Record
 it('offers the tools of this phase', () => {
   expect(TOOLS.map(({ name }) => name).sort()).toEqual([
     'activate_scene', 'add_gm_note', 'apply_damage', 'complete_chapter', 'create_companion', 'create_map', 'end_combat', 'find_clue', 'grant_reward', 'heal', 'list_compendiums', 'move_token', 'next_turn',
-    'pause_fight', 'plan_campaign', 'read_characters', 'read_compendium', 'read_creature', 'read_encounter', 'read_scene', 'remove_monsters', 'request_roll', 'rest_companion', 'reveal_secret_door', 'roll_npc', 'roll_table', 'search_compendium', 'search_maps', 'set_condition',
+    'pause_fight', 'plan_campaign', 'rate_encounter', 'read_characters', 'read_compendium', 'read_creature', 'read_encounter', 'read_scene', 'remove_monsters', 'request_roll', 'rest_companion', 'reveal_secret_door', 'roll_npc', 'roll_table', 'save_place', 'search_compendium', 'search_maps', 'set_condition',
     'spawn_tokens', 'start_campaign', 'start_combat', 'unlock_door', 'update_npc', 'use_item',
   ]);
 });
@@ -477,6 +478,61 @@ describe('a step that was cut off', () => {
     store.rows.push({ key: 'k', name: 'gone', input: {}, seq: 1 });
     await settleSteps(table());
     expect(store.done()[0]?.done?.value).toMatchObject({ uncertain: true });
+  });
+});
+
+describe('a place', () => {
+  it('is kept by its hex or its name', async () => {
+    const { call } = executor();
+    expect((await call('save_place', { hex: { col: 3, row: 4 }, holds: 'A ruined tower' })).isError).toBe(false);
+    await call('save_place', { name: 'The Old Mill', holds: 'Empty' });
+    expect(store.keptPlaces).toEqual([{ hex: { col: 3, row: 4 }, holds: 'A ruined tower' }, { name: 'The Old Mill', holds: 'Empty' }]);
+  });
+
+  it.each([
+    ['neither hex nor name', { holds: 'Something' }],
+    ['nothing in it', { name: 'Mill' }],
+  ])('with %s is not kept', async (_, input) => {
+    expect((await executor().call('save_place', input)).isError).toBe(true);
+    expect(store.keptPlaces).toEqual([]);
+  });
+});
+
+describe('rating a fight before it starts', () => {
+  const each = <Value>(keys: readonly string[], value: Value) => Object.fromEntries(keys.map((key) => [key, value]));
+  const hero = (name: string, level: number, companion = false) => ({
+    id: `actor${name.padStart(11, '0')}`, name, companion, players: [], race: 'Dwarf', classes: [], level, xp: null, hp: { value: 20, max: 20, temp: 0 }, ac: 15,
+    abilities: each(ABILITIES, { score: 10, modifier: 0, save: 0 }), skills: each(SKILLS, 0), passivePerception: 10, inspiration: false,
+    conditions: [], exhaustion: 0, deathSaves: { success: 0, failure: 0 }, spellSlots: [], spells: [], items: [], leftOut: 0, currency: each(COINS, 0),
+  });
+  const entries: Record<string, object> = {
+    ogre: { entry: 'ogre', name: 'Ogre', type: 'npc', cr: 2, xp: 450 },
+    rat: { entry: 'rat', name: 'Rat', type: 'npc', cr: 0, xp: 10 },
+    bandit: { entry: 'bandit', name: 'Bandit', type: 'character' },
+    rope: { entry: 'rope', name: 'Rope', type: 'loot' },
+  };
+  const rate = (...monsters: [string, number][]) => {
+    foundry.answers.read_characters = () => ({ characters: [hero('Tordek', 3), hero('Mira', 3, true), hero('Bren', 3, true)], leftOut: 0 });
+    foundry.answers.read_compendium = ({ entry }: { entry: string }) => ({ compendium: 'x.monsters', rules: '2014', text: 'Text', page: 1, pages: 1, ...entries[entry] });
+    return executor().call('rate_encounter', { monsters: monsters.map(([entry, count]) => ({ entry, count })) });
+  };
+
+  it('weighs the monsters against the party, and says when it is too much', async () => {
+    // Three of level 3: deadly is 1200. One ogre is 450.
+    expect(json(await rate(['ogre', 1]))).toMatchObject({ rating: 'medium', adjustedXp: 450, party: { deadly: 1200 } });
+    // Two ogres and four rats: 940, doubled. In play it is rated, not refused.
+    expect(json(await rate(['ogre', 2], ['rat', 4]))).toMatchObject({ rating: 'deadly', adjustedXp: 1880 });
+    expect(store.rows).toEqual([]);
+  });
+
+  it('leaves an enemy built as a character for the DM to judge', async () => {
+    expect(json(await rate(['ogre', 1], ['bandit', 2]))).toMatchObject({ rating: 'unrated', adjustedXp: 450, unrated: ['Bandit'] });
+  });
+
+  it('refuses what cannot fight', async () => {
+    const { content, isError } = await rate(['rope', 1]);
+    expect(isError).toBe(true);
+    expect(content).toMatch(/not a monster/);
   });
 });
 

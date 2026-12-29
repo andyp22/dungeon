@@ -12,7 +12,7 @@ import type { MapLibrary, Maps } from '../maps/library';
 import { MEMORY, type MemoryLimits, sumUp } from './memory';
 import { ENDED_ALREADY, PLAN_PLAY_TOOLS } from './campaign-tools';
 import { NEXT_PLAN_PROMPT, NEXT_PLAN_TOOLS, PLAN_PROMPT, PLAN_TOOLS, buildPlanContext, createPlanExecutor, partyOf } from './planner';
-import { CONTEXT_LIMITS, FROM_PLAN, HISTORY_TURNS, NOTES, NPCS, NO_PLAN, RECAP_PROMPT, SESSION_ZERO, SYSTEM_PROMPT, buildContext, buildRetelling, playerStory } from './prompt';
+import { CONTEXT_LIMITS, FROM_PLAN, HISTORY_TURNS, NOTES, NPCS, NO_PLAN, PLACES, RECAP_PROMPT, SESSION_ZERO, SYSTEM_PROMPT, buildContext, buildRetelling, playerStory } from './prompt';
 import type { DmProvider, DmRequest } from './providers/types';
 import { judgeSheetRoll, whyNotAnswer } from './rolls';
 import { createTokenLog } from './tokens';
@@ -199,8 +199,8 @@ export function createDungeonMaster({ storeFor, provider, model, planModel = mod
   /** Has the model play the turn once. */
   const attempt = (store: GameStore, turn: Turn, command: RunCommand, fight: Fight | null, companions: string[] | undefined) =>
     write(store, turn, 'play', async ({ signal, hold, fail }) => {
-      const [campaign, saved, history, notes, npcs, summaries, steps, { elsewhere }] = await Promise.all([
-        store.campaign(), store.plan(), store.history(HISTORY_TURNS), store.notes(NOTES), store.npcs(NPCS), store.summaries(), store.steps(turn.id), store.actionsFor(turn.id),
+      const [campaign, saved, history, notes, npcs, places, summaries, steps, { elsewhere }] = await Promise.all([
+        store.campaign(), store.plan(), store.history(HISTORY_TURNS), store.notes(NOTES), store.npcs(NPCS), store.places(PLACES), store.summaries(), store.steps(turn.id), store.actionsFor(turn.id),
       ]);
       const keys = [turn.fight, ...[...turn.actions, ...elsewhere].map(({ fight: when }) => when)];
       const [{ steps: settled }, turns] = await Promise.all([store.settledInRound(turn.id, keys), store.exchanges(turn.id, keys)]);
@@ -209,7 +209,7 @@ export function createDungeonMaster({ storeFor, provider, model, planModel = mod
         return found.actions.length ? found.steps : [];
       });
       const executor = createToolExecutor({ turn, store, maps: mapsOf(store), command, signal, timing, earlier: steps, hold, onFatal: fail });
-      const built = buildContext({ agreement: campaign?.agreement, plan: saved, planning: campaign?.planRequested, turn, fight, companions, elsewhere, settled, twice, history, notes, npcs, summaries, steps });
+      const built = buildContext({ agreement: campaign?.agreement, plan: saved, planning: campaign?.planRequested, turn, fight, companions, elsewhere, settled, twice, history, notes, npcs, places, summaries, steps });
       // A tool is paid for only while it can be used: session zero's, the one that asks again for a plan, and those of a plan.
       const without = (...left: { name: string }[]) => TOOLS.filter(({ name }) => !left.some((tool) => tool.name === name));
       const startCampaign = { name: 'start_campaign' };
@@ -238,8 +238,8 @@ export function createDungeonMaster({ storeFor, provider, model, planModel = mod
   /** Has the model work on the plan once. What it saves stays, finished or not. */
   const planOnce = (store: GameStore, turn: Turn, command: RunCommand, companions: string[] | undefined) =>
     write(store, turn, 'plan', async ({ signal, hold, fail }) => {
-      const [campaign, saved, history, notes, npcs, summaries, draft] = await Promise.all([
-        store.campaign(), store.plan(), store.history(HISTORY_TURNS), store.notes(NOTES), store.npcs(NPCS), store.summaries(), store.planDraft(),
+      const [campaign, saved, history, notes, npcs, places, summaries, draft] = await Promise.all([
+        store.campaign(), store.plan(), store.history(HISTORY_TURNS), store.notes(NOTES), store.npcs(NPCS), store.places(PLACES), store.summaries(), store.planDraft(),
       ]);
       // With a plan already, it is the next chapter of it that is wanted.
       const current = saved ?? undefined;
@@ -249,7 +249,7 @@ export function createDungeonMaster({ storeFor, provider, model, planModel = mod
       const { characters } = answer.data;
       const party = partyOf(characters);
       const executor = createPlanExecutor({ turnId: turn.id, store, maps: mapsOf(store), command, party, plan: current, signal, hold, onFatal: fail });
-      const context = buildPlanContext({ agreement: campaign.agreement, plan: current, characters, party, companions, history, notes, npcs, summaries, draft });
+      const context = buildPlanContext({ agreement: campaign.agreement, plan: current, characters, party, companions, history, notes, npcs, places, summaries, draft });
       const asked = current ? { system: NEXT_PLAN_PROMPT, tools: NEXT_PLAN_TOOLS } : { system: PLAN_PROMPT, tools: PLAN_TOOLS };
       return { ...asked, context, planning: true, callTool: executor.call, idle: executor.idle };
     });

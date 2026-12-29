@@ -172,7 +172,7 @@ A planning that is interrupted starts again with what it had saved. After three 
 
 The DM plays from the plan, as a guide: it goes where you go. It notes what changed and which clues you have found, and reads an encounter when you come to it. A recap tells only what you have seen.
 
-A planned fight is weighed against your party, companions included, by the 2014 rules, and is at most 25% above the deadly threshold. That limits the plan, not the game: the DM can still change a fight as play calls for.
+A planned fight is weighed against your party, companions included, by the 2014 rules, and is at most 25% above the deadly threshold. That limits the plan, not the game: the DM can still change a fight as play calls for. It can check a fight it has not planned, such as one a random table gave, before it starts. Enemies that are built like characters have no challenge rating, so the DM judges those from their levels. It also keeps a secret record of what each place turned out to hold, so that going back finds the same.
 
 When a chapter ends, the DM closes its reply there, says that it needs a few minutes, and plans the next chapter from what you did. It may change later chapters, but never the goal of the campaign. It says when it is ready; write something to go on. If the planning fails three times, play goes on from the brief outline of that chapter, and you can ask the DM in chat to try again. After the last chapter the campaign is over.
 
