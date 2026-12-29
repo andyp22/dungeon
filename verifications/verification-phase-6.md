@@ -27,7 +27,7 @@ You are the player. Nothing below asks you to look at the plan, and you should n
 - [x] Run `npm run module:install -- E:/Foundry/UserData`. This is needed: the module and the service now speak a newer protocol, and an older module stops the service with a message.
 - [x] In `.env`, set `FOUNDRY_DATA_PATH` to the user data folder of the Foundry you play in, such as `E:/Foundry/UserData`. `PLAN_MODEL` can stay unset, or name the model that should plan.
 - [x] Run `npm run db:migrate`. It should end without an error. (`npm start` does this too.)
-- [ ] Export one of your own maps from Dungeondraft as Universal VTT, ideally one with walls, a door and a light. Make the folder `data/maps/` and copy the file in. Beside it, a file of the same name ending in `.json` helps the DM find it, such as `{"description": "A wine cellar under an inn", "tags": ["indoor", "inn"]}`.
+- [x] Export one of your own maps from Dungeondraft as Universal VTT, ideally one with walls, a door and a light. Make the folder `data/maps/` and copy the file in. Beside it, a file of the same name ending in `.json` helps the DM find it, such as `{"description": "A wine cellar under an inn", "tags": ["indoor", "inn"]}`.
 - [x] Start Foundry and launch a world. Choose one: a new throwaway world (recommended), or the test world of an earlier phase, to see a campaign build on a story already under way. A world holds one campaign, and it cannot be removed. In a world you care about, do nothing but play.
 - [x] In a new world, create the DM user (Game Master, with the password in `.env`) and your Player user, and enable the module.
 - [x] Make your character in Foundry, owned by your Player user.
