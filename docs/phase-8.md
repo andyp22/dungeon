@@ -31,6 +31,8 @@ Gitignored, about 352 MB. File names and contents are spoilers: do not repeat th
 - Text is extracted with `pdfjs-dist`. Text sections need no model.
 - OCR mistakes in numbers and dice (`l` for `1`, `O` for `0`) are put right by rule.
 - Pages that are read as images go through the existing providers, which need image input added. What they read is checked against a schema. Tests use the fake.
+- The imported adventure is a library for the whole PC, like the maps: its tables have no world or user (an exception to that rule in `CLAUDE.md`, awaiting the user's yes). A game reaches it only through its own campaign record, which has both.
+- Importing again renumbers the sections, so a campaign plan refers to a section by its file and place in it, not by its row.
 - Cost, estimated: about 170,000 input and 65,000 output tokens, plus instructions, once.
 
 ### 2. Reading it in play
@@ -64,7 +66,7 @@ Each step test first. Branch `feat/pdf-import`, one pull request.
 
 1. Study the files. *Done.*
 2. Text extraction, number repair and sections, on made-up PDFs. *Done.*
-3. Storage, the import command, README.
+3. Storage, the import command, README. *Done.*
 4. `search_adventure` and `read_adventure`.
 5. Session zero, preparation and play instructions.
 6. Image input for the providers; maps as scenes, including the trial of painting out.

@@ -1,0 +1,122 @@
+import { mkdtempSync, rmSync, writeFileSync } from 'node:fs';
+import { tmpdir } from 'node:os';
+import { basename, join } from 'node:path';
+import { sql } from 'drizzle-orm';
+import { afterAll, beforeAll, beforeEach, describe, expect, it } from 'vitest';
+import type { AdventureFile } from '../src/adventure/folder';
+import { runImport } from '../src/adventure/run';
+import type { Section } from '../src/adventure/sections';
+import { textPdf } from '../src/adventure/test-pdf';
+import { loadTestDatabaseUrl } from '../src/config';
+import { adventureStore } from '../src/db/adventures';
+import { migrateDatabase } from '../src/db/migrate';
+import { openEmptyTestDatabase } from './database';
+
+let connection: Awaited<ReturnType<typeof openEmptyTestDatabase>>;
+beforeAll(async () => {
+  connection = await openEmptyTestDatabase();
+  await migrateDatabase(connection.db);
+});
+afterAll(() => connection.close());
+beforeEach(async () => {
+  await connection.db.execute(sql`truncate adventures cascade`);
+});
+
+const section = (title: string, more: Partial<Section> = {}): Section => ({ title, above: [], also: [], page: 1, lastPage: 1, text: `About ${title}.`, ...more });
+const file = (path: string, hash: string, sections: Section[], role: AdventureFile['role'] = 'document'): AdventureFile => ({ path, hash, role, pages: sections.length, sections });
+const store = () => adventureStore(connection.db);
+const rows = async (query: ReturnType<typeof sql>) => [...(await connection.db.execute(query))];
+const stored = () =>
+  rows(sql`select a.name, f.path, f.role, s.number, s.title, s.above, s.also, s.page, s.last_page, s.text
+    from adventure_sections s join adventure_files f on f.seq = s.file join adventures a on a.seq = f.adventure
+    order by a.name, f.path, s.number`);
+const titles = async () => (await stored()).map((row) => [row.name, row.path, row.title].join('/'));
+const ids = () => rows(sql`select path, seq from adventure_files order by path`);
+
+describe('adventureStore', () => {
+  it('stores the sections of each file in their order', async () => {
+    const saved = await store().replace('Tale', [
+      file('book.pdf', 'h1', [section('One', { above: ['Part'], also: ['Uno'], page: 3, lastPage: 4 }), section('Two')], 'book'),
+      file('more.pdf', 'h2', [section('Extra')]),
+    ]);
+    expect(saved).toEqual({ replaced: false, unchanged: 0 });
+    expect(await stored()).toEqual([
+      { name: 'Tale', path: 'book.pdf', role: 'book', number: 1, title: 'One', above: ['Part'], also: ['Uno'], page: 3, last_page: 4, text: 'About One.' },
+      { name: 'Tale', path: 'book.pdf', role: 'book', number: 2, title: 'Two', above: [], also: [], page: 1, last_page: 1, text: 'About Two.' },
+      { name: 'Tale', path: 'more.pdf', role: 'document', number: 1, title: 'Extra', above: [], also: [], page: 1, last_page: 1, text: 'About Extra.' },
+    ]);
+  });
+
+  it('replaces an adventure of the same name, and keeps the row of a file that has not changed', async () => {
+    await store().replace('Tale', [file('book.pdf', 'h1', [section('Old')], 'book'), file('more.pdf', 'h2', [section('Gone')])]);
+    const before = await ids();
+    const saved = await store().replace('tale', [file('renamed.pdf', 'h1', [section('New')], 'book'), file('more.pdf', 'h3', [section('Changed')])]);
+    expect(saved).toEqual({ replaced: true, unchanged: 1 });
+    expect(await titles()).toEqual(['tale/more.pdf/Changed', 'tale/renamed.pdf/New']);
+    const after = await ids();
+    expect(after[1]).toEqual({ path: 'renamed.pdf', seq: before[0]?.seq });
+    expect(after[0]?.seq).not.toBe(before[1]?.seq);
+  });
+
+  it('brings the role and the pages of a kept file up to date, so that there is one book', async () => {
+    await store().replace('Tale', [file('book.pdf', 'h1', [section('One')], 'book')]);
+    await store().replace('Tale', [file('book.pdf', 'h1', [section('One'), section('Two')]), file('longer.pdf', 'h2', [section('A'), section('B'), section('C')], 'book')]);
+    expect(await rows(sql`select path, role, pages from adventure_files order by path`)).toEqual([
+      { path: 'book.pdf', role: 'document', pages: 2 },
+      { path: 'longer.pdf', role: 'book', pages: 3 },
+    ]);
+  });
+
+  it('leaves another adventure alone', async () => {
+    await store().replace('Tale', [file('book.pdf', 'h1', [section('One')], 'book')]);
+    await store().replace('Saga', [file('book.pdf', 'h1', [section('Two')], 'book')]);
+    await store().replace('Tale', [file('book.pdf', 'h4', [section('Three')], 'book')]);
+    expect(await titles()).toEqual(['Saga/book.pdf/Two', 'Tale/book.pdf/Three']);
+  });
+
+  it('keeps the old import when the new one cannot be stored', async () => {
+    await store().replace('Tale', [file('book.pdf', 'h1', [section('Old')], 'book')]);
+    const broken = section('Bad', { page: 1.5 });
+    await expect(store().replace('Tale', [file('book.pdf', 'h9', [section('New'), broken], 'book')])).rejects.toThrow();
+    expect(await titles()).toEqual(['Tale/book.pdf/Old']);
+  });
+
+  it('stores text with characters that Postgres refuses, without them', async () => {
+    const bad = 'a\u0000b\ud800c';
+    await store().replace(bad, [file('book.pdf', 'h1', [section(bad, { above: [bad], also: [bad], text: `${bad}\nnext` })], 'book')]);
+    expect(await stored()).toEqual([expect.objectContaining({ name: 'ab\ufffdc', title: 'ab\ufffdc', above: ['ab\ufffdc'], also: ['ab\ufffdc'], text: 'ab\ufffdc\nnext' })]);
+  });
+
+  it('stores more sections than one statement can carry', async () => {
+    const many = Array.from({ length: 12_000 }, (_, i) => section(`S${i}`));
+    await store().replace('Tale', [file('book.pdf', 'h1', many, 'book')]);
+    expect(await rows(sql`select count(*)::int as n from adventure_sections`)).toEqual([{ n: 12_000 }]);
+  });
+});
+
+it('imports a folder under its own name or the one given, and again in its place', async () => {
+  const folder = mkdtempSync(join(tmpdir(), 'dungeon-import-'));
+  const printed: string[] = [];
+  const run = (...argv: string[]) =>
+    runImport({ argv, cwd: folder, env: { DATABASE_URL: loadTestDatabaseUrl(process.env) }, log: (line) => printed.push(line), fail: (line) => printed.push(line) });
+  try {
+    writeFileSync(join(folder, 'tale.pdf'), textPdf('Tale', 2));
+    writeFileSync(join(folder, 'more.pdf'), textPdf('More', 1));
+    expect(await run('.')).toBe(0);
+    writeFileSync(join(folder, 'more.pdf'), textPdf('Else', 1));
+    expect(await run('.')).toBe(0);
+    expect(await run('.', 'Another Name')).toBe(0);
+    expect(printed).toEqual([
+      'Imported 2 of 2 PDF files (1 book, 1 other), 2 sections.',
+      'Skipped: 0 without text, 0 that were there twice.',
+      'Imported 2 of 2 PDF files (1 book, 1 other), 2 sections.',
+      'Skipped: 0 without text, 0 that were there twice.',
+      'This replaced the earlier import. Files that had not changed: 1.',
+      'Imported 2 of 2 PDF files (1 book, 1 other), 2 sections.',
+      'Skipped: 0 without text, 0 that were there twice.',
+    ]);
+    expect(await rows(sql`select name from adventures order by seq`)).toEqual([{ name: basename(folder) }, { name: 'Another Name' }]);
+  } finally {
+    rmSync(folder, { recursive: true });
+  }
+});

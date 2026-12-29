@@ -132,6 +132,21 @@ Nothing to set up beyond `FOUNDRY_DATA_PATH` (above). For an indoor place or a d
 
 To judge the look without playing, `npm run maps:sample` draws made-up dungeons into `data/samples/`.
 
+### 10. Import an adventure from PDFs (optional)
+
+This is not finished: the adventure is stored, but the DM cannot read it yet.
+
+If you have an adventure as PDF files, put them in one folder under `reference/` (not committed) and, with the database up (`npm run db:up`), run:
+
+    npm run adventure:import -- <folder>
+    npm run adventure:import -- <folder> "Name of the adventure"
+
+The folder and those under it are searched for PDF files. Their text is read on this PC, cut into sections and stored in Postgres; no model is called and nothing is sent anywhere. The file with the most pages is taken for the book. PDFs without text, such as pages saved as pictures and blank character sheets, are left out for now, and so are other kinds of files. A large book takes a few minutes.
+
+It prints counts and failures only, never a file name, title or text of the adventure, so it gives nothing away. The DM will offer the adventure by its name, which is the folder's name unless you give one, so choose a name you do not mind seeing. Running it again under the same name, in any mix of capitals, replaces what was imported. Another name makes a second adventure.
+
+If any file cannot be read, nothing is changed and the earlier import stays. The file is named by its number: its place when the paths of the PDF files, from the folder, are sorted by character code (capitals before small letters).
+
 ## Play
 
 ### Start
@@ -260,7 +275,7 @@ Restart Foundry, then `npm start`, which also brings the database up to date. Do
 
 ### What is kept where
 
-- **Postgres** (127.0.0.1:5434, a Docker volume): the conversation, rolls and changes to characters, what you did in Foundry during fights, the DM's secret notes, what it knows of its characters and companions, summaries of older turns, the campaign and its plan, the layouts of drawn maps, and the tokens used, kept apart per world and DM user. The notes never reach Foundry. A reply is stored before it is posted, so a restart neither loses it nor posts it twice.
+- **Postgres** (127.0.0.1:5434, a Docker volume): the conversation, rolls and changes to characters, what you did in Foundry during fights, the DM's secret notes, what it knows of its characters and companions, summaries of older turns, the campaign and its plan, the text of imported adventures, the layouts of drawn maps, and the tokens used, kept apart per world and DM user (imported adventures are for every world). The notes never reach Foundry. A reply is stored before it is posted, so a restart neither loses it nor posts it twice.
 - **`data/maps`**: your maps. The service only reads it.
 - **`art/`**: the painted maps (`art/maps/`), the approved style (`art/map-style.json`) and its test picture. They are committed. **`data/paint`** holds the list that the painting subagent reads, which is story: do not open it.
 - **`Data/assets/claude-dungeon-master/maps`** in the Foundry user data folder: copies of the pictures of the maps that were shown, and the pictures of drawn maps. Their scenes in Foundry need them.
@@ -270,7 +285,7 @@ Restart Foundry, then `npm start`, which also brings the database up to date. Do
 
 ## Environment variables
 
-Set these in `.env`. A variable already set in your terminal wins over the file. An empty value counts as not set. `npm start`, `module:install`, `db:migrate`, `maps:paint`, `test:integration` and `test:e2e` read `.env`. `maps:check` needs none.
+Set these in `.env`. A variable already set in your terminal wins over the file. An empty value counts as not set. `npm start`, `module:install`, `db:migrate`, `adventure:import`, `maps:paint`, `test:integration` and `test:e2e` read `.env`. `maps:check` needs none.
 
 Never commit or share the values marked secret.
 
@@ -320,6 +335,7 @@ The phase 0 spikes read three of their own: `FOUNDRY_APP_DIR`, `FOUNDRY_DATA_DIR
 |---|---|---|
 | `npm start` | Runs the service until Ctrl+C | `.env`, `db:up`, `browser:install`, Foundry with a launched world |
 | `npm run module:install` | Builds the module and copies it into `Data/modules/claude-dungeon-master`. Nothing else in Foundry's folder is written. Give the folder with `-- <user data folder>`, or set `FOUNDRY_DATA_PATH` | Restart Foundry afterwards |
+| `npm run adventure:import -- <folder> [name]` | Reads the PDF files of an adventure and stores their text, in place of an earlier import of that name. Prints counts and failures only. A relative folder is taken from where you run it | `db:up`, `DATABASE_URL` |
 | `npm run maps:check` | Says how many maps in `data/maps` can be used and what is wrong with the others, by file name only | |
 | `npm run maps:sample [-- <seed>]` | Draws three made-up dungeons with the map generator into `data/samples/`, to judge its look by. They are no part of any campaign. Another seed gives other layouts | |
 | `npm run maps:paint -- <command>` | Keeps the books of the painted maps, for `/prepare-session`. Run by hand, use only `status` (how many maps each game wants) and `style` (the approved style). The others are the skill's: `style-save`, and `start`, `submitted`, `save` and `release` for one map, and `done`, which removes the list. `release` gives up a recorded, paid generation only with `--drop-generation`. `subagent-list <game>` writes what the maps show into `data/paint/`, which is a spoiler. Without a command it lists them all | `db:up`, `DATABASE_URL` |
@@ -352,7 +368,7 @@ You do not normally run these yourself.
 
 | Script | Used for |
 |---|---|
-| `node scripts/run-from-real-path.mjs <JavaScript file> [arguments]` | Runs a tool from the folder as the file system spells it. Windows can start a shell in `e:\` instead of `E:\`, which breaks Vitest. The test and `db:migrate` scripts use it |
+| `node scripts/run-from-real-path.mjs <JavaScript file> [arguments]` | Runs a tool from the folder as the file system spells it. Windows can start a shell in `e:\` instead of `E:\`, which breaks Vitest. The test, `db:migrate`, `adventure:import` and `maps` scripts use it |
 | `scripts/install-browser.mjs` | Behind `browser:install` |
 | `module/build/install-cli.ts` | Behind `module:install` |
 | `npm run build --workspace @dungeon/module` | Builds the module alone |
@@ -366,7 +382,7 @@ You do not normally run these yourself.
 
 - `shared/`: the messages between service and module, as Zod schemas. To add a command, add an entry to `shared/src/commands.ts`.
 - `mapgen/`: the map generator: lays out a dungeon from a description of its rooms and draws it.
-- `service/`: the Node service: the keeper that holds the DM's browser (`keeper/`), the DM's turns, prompt, tools and model providers (`dm/`), the map library (`maps/`), painted maps (`paint/`), and the database (`db/`).
+- `service/`: the Node service: the keeper that holds the DM's browser (`keeper/`), the DM's turns, prompt, tools and model providers (`dm/`), the map library (`maps/`), the import of adventures (`adventure/`), painted maps (`paint/`), and the database (`db/`).
 - `module/`: the Foundry module.
 - `art/`: generated art that is committed, so far painted maps.
 - `.claude/skills/`: the `/prepare-session` command.

@@ -80,3 +80,22 @@ export function testPdf(pages: TestLine[][], marks: TestMark[] = []): Uint8Array
   file += `trailer\n<< /Size ${objects.length + 1} /Root ${catalog} 0 R >>\nstartxref\n${xref}\n%%EOF`;
   return Uint8Array.from(file, (c) => c.charCodeAt(0));
 }
+
+/** A PDF with as much text on each page as a page of a book has, under a heading. */
+export function textPdf(heading: string, pages: number): Uint8Array {
+  return testPdf(
+    Array.from({ length: pages }, (_, page) => [
+      ...(page === 0 ? [{ text: heading, y: 700, size: 18 }] : []),
+      ...Array.from({ length: 8 }, (_, i) => ({ text: `The ${heading} goes on with line ${i} of page ${page}, and on.`, y: 650 - i * 14 })),
+    ]),
+  );
+}
+
+/** A PDF that asks for a password. */
+export function lockedPdf(): Uint8Array {
+  const nothing = `<${'00'.repeat(32)}>`;
+  const lock = `/Encrypt << /Filter /Standard /V 1 /R 2 /O ${nothing} /U ${nothing} /P -4 >> /ID [<00> <00>]`;
+  // In the trailer, so that the offsets before it still hold.
+  const file = String.fromCharCode(...textPdf('Locked', 1)).replace('/Root', `${lock} /Root`);
+  return Uint8Array.from(file, (c) => c.charCodeAt(0));
+}

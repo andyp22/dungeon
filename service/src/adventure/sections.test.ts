@@ -100,6 +100,28 @@ describe('sections by bookmarks', () => {
     ]);
   });
 
+  it.each([
+    ['A Dark Cavern', 'DARK CAVERN'],
+    ['The Lair of a Beast', 'THE LAIR OF BEAST'],
+    ['Dark Cavern', 'A DARK CAVERN'],
+    ['I Am the Gate', 'AM THE GATE'],
+  ])('does not take an article or "I" for what tells one title from another: %s', (title, heading) => {
+    const found = sections(pdf([[line('Before.'), line(heading), line('Stone.')]], [mark(title, 1)]));
+    expect(brief(found)).toEqual([
+      ['', 'Before.'],
+      [title, `${heading}\nStone.`],
+    ]);
+  });
+
+  it.each([
+    ['Area A', 'AREA B'],
+    ['Area I', 'AREA'],
+    ['Cave A - The Pit', 'CAVE B - THE PIT'],
+  ])('still tells %s from %s by its letter', (title, heading) => {
+    const found = sections(pdf([[line('Before.'), line(heading), line('Stone.')]], [mark(title, 1)]));
+    expect(brief(found)).toEqual([[title, `Before.\n${heading}\nStone.`]]);
+  });
+
   it('gives two bookmarks of the same name a line each', () => {
     const found = sections(pdf([[line('TREASURE'), line('Gold.'), line('TREASURE'), line('Silver.')]], [mark('Treasure', 1), mark('Treasure', 1)]));
     expect(brief(found)).toEqual([
@@ -222,6 +244,33 @@ describe('the text of a section', () => {
     const page = (n: number) => [line('Actions', 770), line(`Body of page ${'x'.repeat(n)}.`, 757)];
     const [only] = sections(pdf([page(1), page(2), page(3)]));
     expect(only!.text).toBe('Actions\nBody of page x.\nActions\nBody of page xx.\nActions\nBody of page xxx.');
+  });
+
+  it.each([
+    ['header', 760, 742],
+    ['footer', 40, 58],
+  ])('leaves out a running %s that is close to the text, on page after page', (_where, at, text) => {
+    const page = (n: number) => [line('THE BOOK TITLE', at), line(`Body of page ${'x'.repeat(n)}.`, text)];
+    const [only] = sections(pdf([1, 2, 3, 4].map(page)));
+    expect(only!.text).toBe('Body of page x.\nBody of page xx.\nBody of page xxx.\nBody of page xxxx.');
+  });
+
+  it('leaves out a running header that is close to the text on every other page', () => {
+    const page = (n: number) => [...(n % 2 ? [line('THE BOOK TITLE', 760)] : []), line(`Body of page ${'x'.repeat(n)}.`, 742)];
+    const [only] = sections(pdf([1, 2, 3, 4, 5, 6, 7, 8].map(page)));
+    expect(only!.text).not.toContain('TITLE');
+  });
+
+  it('keeps a heading that begins a few pages of many', () => {
+    const page = (n: number) => [...(n <= 4 ? [line('Actions', 770)] : []), line(`Body of page ${'x'.repeat(n)}.`, 757)];
+    const [only] = sections(pdf(Array.from({ length: 12 }, (_, i) => page(i + 1))));
+    expect(only!.text.match(/Actions/g)).toHaveLength(4);
+  });
+
+  it('leaves out a footer that the text reaches on one page, though it stands clear on the others', () => {
+    const page = (n: number) => [...(n <= 4 ? [line('The Road', 30)] : []), line(`Body of page ${'x'.repeat(n)}.`, n === 1 ? 45 : 300)];
+    const [only] = sections(pdf(Array.from({ length: 12 }, (_, i) => page(i + 1))));
+    expect(only!.text).not.toContain('Road');
   });
 
   it('keeps a number at the foot of a page that is not its page number', () => {

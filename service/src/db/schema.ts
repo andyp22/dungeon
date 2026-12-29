@@ -1,17 +1,20 @@
 import type { Dungeon, Layout } from '@dungeon/mapgen';
 /**
- * Every row belongs to a game: a Foundry world, and the DM user the module signed in as. A row that
- * belongs to a turn has a foreign key on all three, so the database refuses one of another game.
+ * Every row of a game belongs to it: a Foundry world, and the DM user the module signed in as. A row
+ * that belongs to a turn has a foreign key on all three, so the database refuses one of another game.
+ * The imported adventures, at the end, belong to no game: they are the library of this PC.
  * After a change, run `npm run db:generate` and commit the migration.
  */
 import type { PlayerAction, RollData, RollLacks } from '@dungeon/shared';
 import { sql } from 'drizzle-orm';
+import type { AdventureFile } from '../adventure/folder';
 import type { Agreement } from '../dm/campaign';
 import type { ChapterDetail, Draft, Goal, Monster, Outline, PaintShape } from '../dm/plan';
 import type { AskedRoll } from '../dm/rolls';
 import { bigint, boolean, doublePrecision, foreignKey, index, integer, jsonb, pgTable, text, timestamp, unique, uniqueIndex, uuid } from 'drizzle-orm/pg-core';
 
 export type TurnKind = 'play' | 'recap' | 'plan';
+type AdventureRole = AdventureFile['role'];
 
 const game = () => ({ worldId: text('world_id').notNull(), userId: text('user_id').notNull() });
 /** Gives rows their order. */
@@ -356,3 +359,47 @@ export const tokenUsage = pgTable('token_usage', {
   cacheWriteTokens: integer('cache_write_tokens').notNull(),
   createdAt: createdAt(),
 }, (t) => [index('token_usage_game').on(t.worldId, t.userId, t.seq), ofTurn('token_usage_turn_game', t)]);
+
+/**
+ * The adventures imported from PDFs, with `npm run adventure:import`. That is run on the PC, with no
+ * world, and every game of this PC can be offered them, so these tables are scoped by adventure and not
+ * by game. They hold only what was in the files. Whatever a game makes of them belongs in its own tables.
+ * All of it is the DM's secret.
+ */
+export const adventures = pgTable('adventures', {
+  seq: seq(),
+  /** The name in lower case, by which it is known. */
+  key: text('key').notNull(),
+  name: text('name').notNull(),
+  importedAt: timestamp('imported_at', { withTimezone: true }).notNull().defaultNow(),
+}, (t) => [unique('adventures_once').on(t.key)]);
+
+/**
+ * A PDF with text. The row stays when the adventure is imported again and the file has not changed,
+ * so that what hangs on it, such as what a model read from the file, stays too.
+ */
+export const adventureFiles = pgTable('adventure_files', {
+  seq: seq(),
+  adventure: bigint('adventure', { mode: 'number' }).notNull().references(() => adventures.seq, { onDelete: 'cascade' }),
+  /** SHA-256 of the file. */
+  hash: text('hash').notNull(),
+  /** From the imported folder. */
+  path: text('path').notNull(),
+  pages: integer('pages').notNull(),
+  role: text('role').$type<AdventureRole>().notNull(),
+}, (t) => [unique('adventure_files_once').on(t.adventure, t.hash)]);
+
+/** The parts of a file that the DM reads one at a time. */
+export const adventureSections = pgTable('adventure_sections', {
+  seq: seq(),
+  file: bigint('file', { mode: 'number' }).notNull().references(() => adventureFiles.seq, { onDelete: 'cascade' }),
+  /** Its place in the file, counted from 1. */
+  number: integer('number').notNull(),
+  title: text('title').notNull(),
+  above: jsonb('above').$type<string[]>().notNull(),
+  /** Other titles that lead here. */
+  also: jsonb('also').$type<string[]>().notNull(),
+  page: integer('page').notNull(),
+  lastPage: integer('last_page').notNull(),
+  text: text('text').notNull(),
+}, (t) => [unique('adventure_sections_once').on(t.file, t.number)]);

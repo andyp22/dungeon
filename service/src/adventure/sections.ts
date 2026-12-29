@@ -26,6 +26,8 @@ interface Cut {
 const LONGEST = 12_000;
 /** The part of a page's height, at the top and at the bottom, where headers and footers are. */
 const MARGIN = 0.07;
+/** A line in a margin that comes back on this share of the pages, and on four at least, is a running header or footer. */
+const RUNNING = 0.4;
 
 const letters = (text: string) => text.replace(/[^\p{L}]/gu, '');
 
@@ -46,11 +48,13 @@ function body({ pages }: Pdf): Placed[] {
   };
 
   const seen = new Map<string, number>();
+  const clear = new Map<string, number>();
   const offsets = new Map<number, number>();
   const count = <K>(map: Map<K, number>, of: K) => map.set(of, (map.get(of) ?? 0) + 1);
   pages.forEach(({ height, lines }, i) => {
     const margin = lines.filter((line) => inMargin(line, height));
     for (const found of new Set(margin.map(key))) count(seen, found);
+    for (const found of new Set(margin.filter((line) => apart(line, lines, height)).map(key))) count(clear, found);
     for (const line of margin) {
       const number = BARE_NUMBER.exec(line.text)?.[1];
       if (number) count(offsets, i + 1 - Number(number));
@@ -65,7 +69,11 @@ function body({ pages }: Pdf): Placed[] {
       const number = BARE_NUMBER.exec(line.text)?.[1];
       if (number) return (times >= 3 && i + 1 - Number(number) === offset) || apart(line, lines, height);
       if (!/[\p{L}\p{N}]/u.test(line.text)) return true;
-      return key(line) !== '' && seen.get(key(line))! >= 3 && apart(line, lines, height);
+      const found = key(line);
+      const on = seen.get(found)!;
+      if (found === '' || on < 3) return false;
+      // Close to the text it may be a heading that begins a few pages, unless it is on many, or mostly stands clear.
+      return on >= Math.max(4, pages.length * RUNNING) || (clear.get(found) ?? 0) > on / 2 || apart(line, lines, height);
     };
     return lines.filter((line) => !furniture(line)).map((line) => ({ ...line, page: i + 1 }));
   });
@@ -103,10 +111,14 @@ function bodySize(lines: Line[]): number {
   return [...chars].sort((a, b) => b[1] - a[1])[0]?.[0] ?? 0;
 }
 
+/** "A" or "I" as a word: another word follows it, and not one such as "of", which follows a letter that marks. */
+const ARTICLE = /(?<![\p{L}\p{N}])[aAI](?=\s+(?!(?:of|OF|and|AND|or|OR|to|TO)(?!\p{L}))\p{L}{2})/gu;
+
 /** The numbers and single letters of a title, which tell one "Area 1" or "Cave B" from another. */
 const marking = (text: string) =>
   text
     .replace(/['’]/g, '')
+    .replace(ARTICLE, '')
     .split(/[^\p{L}\p{N}]+/u)
     .filter((word) => /^(?:\p{L}|\p{L}?\d+\p{L}?|[lIO\d]+)$/u.test(word))
     .map((word) => word.replace(/[lIi]/g, '1').replace(/[Oo]/g, '0').toUpperCase())

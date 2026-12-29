@@ -1,0 +1,67 @@
+/**
+ * The imported adventures. They belong to no game (see the schema), so every query here names its
+ * adventure.
+ */
+import { and, eq, inArray, notInArray } from 'drizzle-orm';
+import type { AdventureFile } from '../adventure/folder';
+import { nameKey } from '../dm/plan';
+import type { Database } from './client';
+import { adventureFiles, adventureSections, adventures } from './schema';
+
+export interface Saved {
+  /** An adventure of this name was there before. */
+  replaced: boolean;
+  /** How many of the files have not changed since. */
+  unchanged: number;
+}
+
+/** Sections a statement. Postgres takes 65,534 values at most. */
+const AT_ONCE = 1_000;
+
+/** Postgres refuses a NUL, and in `jsonb` half of a pair of surrogates. */
+const storable = (text: string) => text.replaceAll('\u0000', '').toWellFormed();
+
+export function adventureStore(db: Database) {
+  return {
+    /** All or nothing: what fails leaves the earlier import as it was. */
+    replace(name: string, files: AdventureFile[]): Promise<Saved> {
+      const clean = storable(name);
+      const key = nameKey(clean);
+      return db.transaction(async (tx) => {
+        const [earlier] = await tx.select({ seq: adventures.seq }).from(adventures).where(eq(adventures.key, key));
+        // It also locks the row, so that two imports of one adventure follow each other.
+        const [adventure] = await tx
+          .insert(adventures)
+          .values({ key, name: clean })
+          .onConflictDoUpdate({ target: adventures.key, set: { name: clean, importedAt: new Date() } })
+          .returning({ seq: adventures.seq });
+        const ours = eq(adventureFiles.adventure, adventure!.seq);
+        const hashes = files.map((file) => file.hash);
+        await tx.delete(adventureFiles).where(and(ours, notInArray(adventureFiles.hash, hashes)));
+        const kept = await tx.select({ seq: adventureFiles.seq }).from(adventureFiles).where(ours);
+        // The text is read again even of an unchanged file: the reading may have got better.
+        await tx.delete(adventureSections).where(inArray(adventureSections.file, kept.map((file) => file.seq)));
+
+        for (const { hash, path, pages, role, sections } of files) {
+          const [file] = await tx
+            .insert(adventureFiles)
+            .values({ adventure: adventure!.seq, hash, path: storable(path), pages, role })
+            .onConflictDoUpdate({ target: [adventureFiles.adventure, adventureFiles.hash], set: { path: storable(path), pages, role } })
+            .returning({ seq: adventureFiles.seq });
+          const rows = sections.map((section, i) => ({
+            file: file!.seq,
+            number: i + 1,
+            title: storable(section.title),
+            above: section.above.map(storable),
+            also: section.also.map(storable),
+            page: section.page,
+            lastPage: section.lastPage,
+            text: storable(section.text),
+          }));
+          for (let at = 0; at < rows.length; at += AT_ONCE) await tx.insert(adventureSections).values(rows.slice(at, at + AT_ONCE));
+        }
+        return { replaced: earlier !== undefined, unchanged: kept.length };
+      });
+    },
+  };
+}
