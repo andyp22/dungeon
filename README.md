@@ -351,6 +351,8 @@ You do not normally run these yourself.
 
 `spikes/phase0/` holds throwaway experiments from phase 0, with their own `package.json` (`install-world`, `server`, `probe`, `soak`). The product does not use them. To run one, follow [its README](spikes/phase0/README.md). `FOUNDRY_APP_DIR` and `FOUNDRY_DATA_DIR` override where they look for Foundry, and `MINUTES` how long `soak` runs.
 
+`spikes/phase7/probe.ts` tries the commands on installed adventure modules in the disposable test world, and prints counts and settings only. Run `npm run build`, close Foundry, set `FOUNDRY_APP_PATH` and `FOUNDRY_DATA_PATH` as for `test:e2e`, then run `node scripts/run-from-real-path.mjs node_modules/tsx/dist/cli.mjs spikes/phase7/probe.ts <module id>...`.
+
 ## Layout
 
 - `shared/`: the messages between service and module, as Zod schemas. To add a command, add an entry to `shared/src/commands.ts`.
@@ -361,7 +363,7 @@ You do not normally run these yourself.
 - `.claude/skills/`: the `/prepare-session` command.
 - `e2e/`: tests that drive the real Foundry.
 - `scripts/`: helpers for the npm scripts.
-- `spikes/`: throwaway phase 0 code, outside the workspaces and the checks.
+- `spikes/`: throwaway experiments of phases 0 and 7, outside the workspaces and the checks.
 
 ## Licences
 

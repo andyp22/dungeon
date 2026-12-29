@@ -1,0 +1,32 @@
+# Phase 7, step 1: installed adventures in the test world
+
+Run on 2026-12-28 with Foundry 13.351 and `dnd5e` 5.2.5, on the disposable world, against `the-island-adventure`, `jail-break-adventure` and `cult-of-the-marsh-dragon-adventure`. Code: [spikes/phase7](../../spikes/phase7/probe.ts). No names or text of the adventures were printed.
+
+**Verdict: the existing commands work with all three. Nothing blocks the design; five things need fixing.**
+
+## What works
+
+| Tried | Result |
+|---|---|
+| `activate_scene` from the Adventure compendium | All 31 scenes copied, every picture found, no page errors |
+| `read_compendium` | All 24 journal pages, all actors and a table |
+| `spawn` and `create_companion` | Monsters and character-built actors, on a map and without |
+| Hex map coordinates | Every hex goes to a point and back. All labels lie on the map |
+| Table formulas | All 56 are valid |
+
+## What needs fixing
+
+1. **Most scenes are dark.** 25 of the 31 have token vision on, no global light and no lights, as their authors left them. A player would see nothing past darkvision. Proposed: a copied scene with none of the three is lit.
+2. **Monsters give no experience value.** Actors inside an Adventure compendium have a challenge rating but no `details.xp.value`, so the planner would refuse all 33 monsters as "not a monster with a challenge rating". An imported one has it. Fix: work it out from the rating, as `dnd5e` does.
+3. **Part of the hex map cannot be reached.** The module counts columns as picture width over grid size: 40 on a hex map that has 46. `move_token` and `spawn` treat the last six as off the map.
+4. **Tables have a face without a row.** In 46 of the 55 island tables one face of the die has no result. `roll_table` must roll again.
+5. **A character's experience points are reported as its worth.** `read_compendium` gives `xp` for a character-built actor, which is what it has earned.
+
+## Notes
+
+- Dice in table results are written `[[1d4]]`, with 14 results of another form and 2 that Foundry does not accept. Those are left as written.
+- A table of the island adventure can run to 81 pages of `read_compendium`, so rolling it in the module is needed, not only cheaper.
+- A copied scene has none of the text labels, as intended. There are 12 on the island's hex map and 23 on the marsh dragon's.
+- A copied scene keeps the adventure's folder id, which the world does not have. No harm was seen.
+- Distance on the hex map matched Foundry's measurement for the one move tried. The module counts as on squares, which is not right for every hex path, so the design's change stands.
+- Not tried: what a player sees on screen.
