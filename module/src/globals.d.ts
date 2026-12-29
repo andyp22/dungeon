@@ -280,6 +280,7 @@ interface FoundryScene {
   _stats?: { compendiumSource?: string | null };
   tokens: FoundryCollection<FoundryToken>;
   walls: FoundryCollection<FoundryWall>;
+  drawings: FoundryCollection<{ id: string }>;
   /** In pixels. The map lies inside the padding. */
   dimensions: { sceneX: number; sceneY: number; sceneWidth: number; sceneHeight: number };
   grid: {
@@ -295,6 +296,7 @@ interface FoundryScene {
   };
   activate(): Promise<unknown>;
   createEmbeddedDocuments(type: 'Token', data: object[], options: { keepId: true }): Promise<FoundryToken[]>;
+  createEmbeddedDocuments(type: 'Drawing', data: object[], options: { keepId: true }): Promise<unknown[]>;
   deleteEmbeddedDocuments(type: 'Token', ids: string[]): Promise<unknown[]>;
 }
 

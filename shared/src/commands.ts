@@ -242,8 +242,8 @@ export const commands = {
         perSquare: z.number(), units: title,
         /** Of a hex map: how its hexes lie. */
         hexes: title.optional(),
-        /** The words written on the map it was copied from, which players do not see, and where. */
-        labels: z.array(z.strictObject({ text: title, at: placeSchema })).max(LIMITS.creatures).optional(),
+        /** The words written on the map it was copied from, where, and whether players see them yet. */
+        labels: z.array(z.strictObject({ id: foundryIdSchema, text: title, at: placeSchema, shown: z.boolean() })).max(LIMITS.creatures).optional(),
         /** The file of the picture, if the scene was made of a map. */
         map: mapFileSchema.nullable(),
         /** Those nobody has found, each at a square that touches it. For the DM alone. */
@@ -275,6 +275,11 @@ export const commands = {
   reveal_door: {
     args: z.strictObject({ sceneId: foundryIdSchema, doorId: foundryIdSchema }),
     data: z.strictObject({ at: placeSchema, locked: z.boolean() }),
+  },
+  /** Draws one of the words of the map it was copied from, for everyone. One that is there already stays as it is. */
+  reveal_label: {
+    args: z.strictObject({ sceneId: foundryIdSchema, labelId: foundryIdSchema }),
+    data: z.strictObject({ text: title, at: placeSchema }),
   },
   /** Unlocks a locked door, which stays shut. One that is unlocked already stays so. */
   unlock_door: {

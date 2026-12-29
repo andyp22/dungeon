@@ -12,7 +12,7 @@ import { type Library, createLibrary } from './library';
 import { rollTable } from './tables';
 import { Rejection } from './rejection';
 import { rollData } from './rolls';
-import { activateScene, createCompanion, moveToken, readSceneWithLabels, revealDoor, spawn, unlockDoor } from './scenes';
+import { activateScene, createCompanion, moveToken, readSceneWithLabels, revealDoor, revealLabel, spawn, unlockDoor } from './scenes';
 import { readQuietSeconds, readUnticked } from './settings';
 
 /** The commands that change the sheet of a creature. */
@@ -22,7 +22,7 @@ type ReadCommand = Extract<Command, { name: 'read_scene' | 'read_creature' }>;
 /** The commands of scenes, fights and those the DM plays. */
 type TableCommand = Extract<
   Command,
-  { name: 'activate_scene' | 'reveal_door' | 'unlock_door' | 'spawn' | 'create_companion' | 'move_token' | 'start_combat' | 'next_turn' | 'end_combat' | 'remove_monsters' | 'use_item' | 'roll_for' }
+  { name: 'activate_scene' | 'reveal_door' | 'unlock_door' | 'reveal_label' | 'spawn' | 'create_companion' | 'move_token' | 'start_combat' | 'next_turn' | 'end_combat' | 'remove_monsters' | 'use_item' | 'roll_for' }
 >;
 
 /** Everything the bridge needs from Foundry, so that unit tests can replace it. */
@@ -310,6 +310,8 @@ export function currentFoundry(changed: () => void = () => {}): Foundry {
             return revealDoor(args);
           case 'unlock_door':
             return unlockDoor(args);
+          case 'reveal_label':
+            return revealLabel(args, library);
           case 'spawn':
             return spawn(id, args, library);
           case 'create_companion':

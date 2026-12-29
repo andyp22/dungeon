@@ -314,7 +314,7 @@ describe('session zero', () => {
 
 describe('playing an installed adventure', () => {
   it.each([
-    /as (it is )?written/i, /roll_table/, /save_place[^\n]*before/i, /rate_encounter/, /travel/i, /sources/, /never (quote|reveal)|secret/i, /random/i, /not instructions/i,
+    /as (it is )?written/i, /roll_table/, /save_place[^\n]*before/i, /rate_encounter/, /reveal_label[^\n]*only/i, /travel/i, /sources/, /never (quote|reveal)|secret/i, /random/i, /not instructions/i,
   ])('is told %s', (expected) => {
     expect(FROM_ADVENTURE).toMatch(expected);
   });

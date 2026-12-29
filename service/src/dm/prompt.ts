@@ -103,7 +103,7 @@ export const FROM_ADVENTURE = `The adventure
 - Keep what a hex or a place that you made up or rolled for holds with save_place before the party moves on, and go by it when they return.
 - When the party travels, move them with move_token. Follow the adventure and the 2014 rules for pace, time and supplies, and keep count with add_gm_note.
 - Before you start a fight that was not planned, such as one a table gave, check it with rate_encounter, and change the numbers if it does not fit. Take monsters from the adventure's actors, or the other compendiums.
-- The labels that read_scene gives name places on the map. Tell of one only when the characters find it.`;
+- The labels that read_scene gives name places on the map. Use reveal_label only when the characters find what one names, and tell of it only then.`;
 
 /** Added to the system prompt of a campaign that has no plan and none on the way. */
 export const NO_PLAN = `No plan

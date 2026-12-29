@@ -211,7 +211,7 @@ export const FIGHT_TOOLS: readonly ToolDefinition[] = [
   look({
     name: 'read_scene',
     description:
-      'Reads what is on the map now, and everyone you can name in your tools: the party, and all who are here, with their id, position, hit points, armour class, speed and conditions; the secret doors nobody has found and the locked doors, each with its id and a square beside it; the scenes of this world; and the fight, with whose turn it is. For a drawn map also its rooms, doors and openings. Squares are counted from 0,0 at the top left; on a hex map they are hexes, and hexes says how they lie. labels are the words written on the map, which the players do not see. For you alone: how monsters stand, where a secret door is and the rooms the characters have not seen are not for the players.',
+      'Reads what is on the map now, and everyone you can name in your tools: the party, and all who are here, with their id, position, hit points, armour class, speed and conditions; the secret doors nobody has found and the locked doors, each with its id and a square beside it; the scenes of this world; and the fight, with whose turn it is. For a drawn map also its rooms, doors and openings. Squares are counted from 0,0 at the top left; on a hex map they are hexes, and hexes says how they lie. labels are the words written on the map; the players see only those marked shown. For you alone: how monsters stand, where a secret door is and the rooms the characters have not seen are not for the players.',
     schema: z.strictObject({}),
     run: async (ask, _input, records) => {
       const answer = await ask('read_scene', {});
@@ -320,6 +320,22 @@ export const FIGHT_TOOLS: readonly ToolDefinition[] = [
     run: async ({ id, change }, { prepared }) => {
       const found = await change(id, 'unlock_door', prepared);
       return { value: { ...found, note: 'It is unlocked and still shut. Players can open it.' }, events: [shared('door_unlocked', {})] };
+    },
+  }),
+  act({
+    name: 'reveal_label',
+    description:
+      'Writes one of the labels of the map where everyone sees it. Use it at the moment the characters discover what it names, and not before.',
+    schema: z.strictObject({ label: z.string().min(1).max(100).describe('The id that read_scene gives with the labels') }),
+    same: ({ label }) => ({ label }),
+    prepare: async (ask, { label }) => {
+      const { scene } = await ask('read_scene', {});
+      if (!scene?.labels?.some(({ id }) => id === label)) throw new Refused('There is no label with that id on this map. See read_scene');
+      return { sceneId: scene.id, labelId: label };
+    },
+    run: async ({ id, change }, { prepared }) => {
+      const shown = await change(id, 'reveal_label', prepared);
+      return { value: { ...shown, note: 'Everyone sees it on the map now.' }, events: [shared('label_shown', { label: shown.text })] };
     },
   }),
   act({

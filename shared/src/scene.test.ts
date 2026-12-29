@@ -28,6 +28,7 @@ describe('the commands of a scene and a fight', () => {
     ['move_token', { creatureId: TOKEN, path: [{ col: 1, row: 0 }] }],
     ['reveal_door', { sceneId: 'scene00000000001', doorId: 'wall000000000001' }],
     ['unlock_door', { sceneId: 'scene00000000001', doorId: 'wall000000000001' }],
+    ['reveal_label', { sceneId: 'scene00000000001', labelId: 'label00000000001' }],
     ['start_combat', { fighters: [{ creatureId: ACTOR, initiative: 14 }, { creatureId: TOKEN }], surprised: [TOKEN] }],
     ['next_turn', { fightId: 'fight00000000001', round: 1, combatant: 'combatant0000001' }],
     ['end_combat', { fightId: 'fight00000000001' }],

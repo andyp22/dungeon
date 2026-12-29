@@ -38,7 +38,7 @@ const json = ({ content }: { content: string }) => JSON.parse(content) as Record
 it('offers the tools of this phase', () => {
   expect(TOOLS.map(({ name }) => name).sort()).toEqual([
     'activate_scene', 'add_gm_note', 'apply_damage', 'complete_chapter', 'create_companion', 'create_map', 'end_combat', 'find_clue', 'grant_reward', 'heal', 'list_compendiums', 'move_token', 'next_turn',
-    'pause_fight', 'plan_campaign', 'rate_encounter', 'read_characters', 'read_compendium', 'read_creature', 'read_encounter', 'read_scene', 'remove_monsters', 'request_roll', 'rest_companion', 'reveal_secret_door', 'roll_npc', 'roll_table', 'save_place', 'search_compendium', 'search_maps', 'set_condition',
+    'pause_fight', 'plan_campaign', 'rate_encounter', 'read_characters', 'read_compendium', 'read_creature', 'read_encounter', 'read_scene', 'remove_monsters', 'request_roll', 'rest_companion', 'reveal_label', 'reveal_secret_door', 'roll_npc', 'roll_table', 'save_place', 'search_compendium', 'search_maps', 'set_condition',
     'spawn_tokens', 'start_campaign', 'start_combat', 'unlock_door', 'update_npc', 'use_item',
   ]);
 });

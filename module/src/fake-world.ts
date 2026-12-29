@@ -122,7 +122,7 @@ function makeWall(data: { c: number[]; door?: number; ds?: number }) {
 export function makeScene(changes: { name?: string; active?: boolean; blocks?: (from: FoundryPoint, to: FoundryPoint) => boolean; walls?: { c: number[]; door?: number; ds?: number }[]; flags?: FoundryFlags; dimensions?: object; grid?: object } = {}) {
   const { blocks = () => false, walls = [], ...rest } = changes;
   const scene = {
-    id: newId('scene'), name: 'Cave', active: true, flags: {} as FoundryFlags, tokens: collection<FoundryToken>(),
+    id: newId('scene'), name: 'Cave', active: true, flags: {} as FoundryFlags, tokens: collection<FoundryToken>(), drawings: collection<{ id: string }>(),
     dimensions: { sceneX: 500, sceneY: 400, sceneWidth: 2_000, sceneHeight: 1_500 },
     grid: { size: 100, distance: 5, isHexagonal: false },
     blocks,
@@ -134,8 +134,14 @@ export function makeScene(changes: { name?: string; active?: boolean; blocks?: (
         Object.assign(canvas, { ready: true, scene });
       }),
     ),
-    createEmbeddedDocuments: vi.fn((_type: string, data: Record<string, unknown>[], { keepId = false }: { keepId?: boolean } = {}) =>
-      later(() => data.map(({ _id, ...token }) => addToken(scene as unknown as FoundryScene, { ...token, ...(keepId && _id ? { id: _id } : {}) })))),
+    createEmbeddedDocuments: vi.fn((type: string, data: Record<string, unknown>[], { keepId = false }: { keepId?: boolean } = {}) =>
+      later((): unknown[] => data.map(({ _id, ...made }) => {
+        const kept = keepId && _id ? { id: _id as string } : {};
+        if (type === 'Token') return addToken(scene as unknown as FoundryScene, { ...made, ...kept });
+        const drawing = { id: newId('drawing'), ...made, ...kept };
+        (scene.drawings as Collection<{ id: string }>).set(drawing.id, drawing);
+        return drawing;
+      }))),
     deleteEmbeddedDocuments: vi.fn((_type: string, ids: string[]) => later(() => ids.map((id) => (scene.tokens as unknown as Map<string, unknown>).delete(id)))),
     ...rest,
   };

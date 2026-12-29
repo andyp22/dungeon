@@ -49,3 +49,7 @@ Checked on 2026-12-29 on the island's and the marsh dragon's hex maps. Both have
 ## Finding an adventure (step 6)
 
 Checked on 2026-12-29: a search of type `Adventure` finds all three, and each is read as an `Adventure`. The island's list of what it holds is 2 pages long.
+
+## Revealing labels (step 7)
+
+Checked on 2026-12-29 on the island's and the marsh dragon's hex maps, with the same probe. All 12 and 20 labels were drawn with `reveal_label`, one of each a second time without adding anything, with no page errors. A player's client has them all and shows them. They are drawn above the fog of war, as the adventures made them, so a revealed label is seen even where no character can see the map.

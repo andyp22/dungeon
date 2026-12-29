@@ -254,6 +254,28 @@ try {
         },
         { sceneId: scene.id, collection: pack.id },
       ));
+
+      // Reveal every label, one of them twice, and see what a player is sent.
+      const { data: seen } = await run('read_scene', {});
+      const labels: any[] = seen.scene.labels ?? [];
+      const revealed: any[] = [];
+      for (const { id } of [...labels, ...labels.slice(0, 1)]) revealed.push(await run('reveal_label', { sceneId: scene.id, labelId: id }));
+      const after = await run('read_scene', {});
+      say('labels revealed', {
+        labels: labels.length, shownBefore: labels.filter((each) => each.shown).length,
+        ok: revealed.filter((each) => each.ok).length, failed: tally(revealed.filter((each) => !each.ok), (each) => scrub(each.error)),
+        shownAfter: (after.data.scene.labels ?? []).filter((each: any) => each.shown).length,
+      });
+      const player = await visit(browser, 'Test Player', PASSWORD);
+      say('as a player has them', await player.evaluate((id) => {
+        const g = globalThis as any;
+        const drawings = [...g.game.scenes.get(id).drawings];
+        return {
+          viewing: g.canvas.scene?.id === id, drawings: drawings.length, hidden: drawings.filter((each: any) => each.hidden).length,
+          aboveFog: drawings.filter((each: any) => each.interface).length, onCanvasVisible: g.canvas.drawings.placeables.filter((each: any) => each.visible).length,
+        };
+      }, scene.id));
+      await player.context().close();
     }
 
     // Tables: can each be read, does its die find a row, and how are dice written in the rows.

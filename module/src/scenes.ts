@@ -108,25 +108,44 @@ export async function activateScene(args: CommandArgs<'activate_scene'>, library
   return { id: scene.id, name: named(scene.name) };
 }
 
-type Drawing = { x: number; y: number; text?: string; shape?: { width?: number | null; height?: number | null } };
+type Drawing = { _id: string; x: number; y: number; text?: string; hidden?: boolean; shape?: { width?: number | null; height?: number | null } };
 
 /**
- * The words on the map a scene was copied from, each with its square. They are read from the
- * compendium each time, as whatever is kept on the scene is sent to every player.
+ * The words on the map a scene was copied from. They are read from the compendium each time, as
+ * whatever is kept on the scene is sent to every player.
  */
-async function labelsOf(scene: FoundryScene, library: Pick<Library, 'entry'>) {
+async function wordsOf(scene: FoundryScene, library: Pick<Library, 'entry'>): Promise<Drawing[]> {
   const entry = flagOf(scene, 'copyOf');
   if (typeof entry !== 'string') return [];
+  const { document } = await library.entry(entry, 'Scene');
+  const { drawings = [] } = document.toObject() as { drawings?: Drawing[] };
+  return drawings.filter(({ text }) => text);
+}
+
+const squareOf = (scene: FoundryScene, { x, y, shape }: Drawing) => squares(scene).under({ x: x + (shape?.width ?? 0) / 2, y: y + (shape?.height ?? 0) / 2 });
+
+/** Each with its square. A label is on the scene under the same id, once it was revealed. */
+async function labelsOf(scene: FoundryScene, library: Pick<Library, 'entry'>) {
   try {
-    const { document } = await library.entry(entry, 'Scene');
-    const { drawings = [] } = document.toObject() as { drawings?: Drawing[] };
-    return drawings
-      .flatMap(({ x, y, text, shape }) => (text ? [{ text: named(text), at: squares(scene).under({ x: x + (shape?.width ?? 0) / 2, y: y + (shape?.height ?? 0) / 2 }) }] : []))
-      .slice(0, LIMITS.creatures);
+    return (await wordsOf(scene, library))
+      .slice(0, LIMITS.creatures)
+      .map((word) => ({ id: word._id, text: named(word.text), at: squareOf(scene, word), shown: scene.drawings.get(word._id) !== undefined }));
   } catch {
     // Its compendium has been closed or removed. The scene is still there.
     return [];
   }
+}
+
+export async function revealLabel({ sceneId, labelId }: CommandArgs<'reveal_label'>, library: Pick<Library, 'entry'>): Promise<CommandData<'reveal_label'>> {
+  const scene = game.scenes.get(sceneId);
+  const word = scene && (await wordsOf(scene, library)).find(({ _id }) => _id === labelId);
+  if (!scene || !word) throw new Rejection('There is no label with that id on this map');
+  if (word.hidden) throw new Rejection('That one is a note of the map\'s maker, and not for the players');
+  if (!scene.drawings.get(labelId)) {
+    const made = await scene.createEmbeddedDocuments('Drawing', [{ ...word, author: game.user.id, locked: true, flags: {} }], { keepId: true });
+    if (!made.length) throw new Error('Foundry did not draw the label');
+  }
+  return { text: named(word.text), at: squareOf(scene, word) };
 }
 
 export async function readSceneWithLabels(library: Pick<Library, 'entry'>): Promise<CommandData<'read_scene'>> {

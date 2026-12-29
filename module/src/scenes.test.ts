@@ -1,9 +1,9 @@
 import type { MapScene } from '@dungeon/shared';
 import { afterEach, describe, expect, it, vi } from 'vitest';
 import { findCreature } from './creatures';
-import { addToken, compendiumDocument, companionFlags, hexMap, makeActor, makeScene, stubWorld } from './fake-world';
+import { DM, addToken, compendiumDocument, companionFlags, hexMap, makeActor, makeScene, stubWorld } from './fake-world';
 import { Rejection } from './rejection';
-import { activateScene, createCompanion, moveToken, readSceneWithLabels, revealDoor, spawn, unlockDoor } from './scenes';
+import { activateScene, createCompanion, moveToken, readSceneWithLabels, revealDoor, revealLabel, spawn, unlockDoor } from './scenes';
 
 afterEach(() => vi.unstubAllGlobals());
 
@@ -212,14 +212,25 @@ describe('showing a scene', () => {
 });
 
 describe('the labels of a map', () => {
-  const drawing = (text: string, x: number, y: number) => ({ text, x, y, shape: { width: 200, height: 100 } });
-  const source = compendiumDocument('Wilds', { drawings: [drawing('Old <b>Mill</b>', 500, 400), drawing('', 900, 900), { x: 0, y: 0 }] });
+  const drawing = (_id: string, text: string, x: number, y: number, changes: object = {}) => ({ _id, text, x, y, shape: { width: 200, height: 100 }, hidden: false, ...changes });
+  const MILL = 'label00000000001';
+  const NOTE = 'label00000000002';
+  const source = compendiumDocument('Wilds', {
+    drawings: [
+      drawing(MILL, 'Old <b>Mill</b>', 500, 400, { author: 'somebodyElse0001', locked: false, flags: { x: 'TRAITOR' } }),
+      drawing(NOTE, 'Ambush', 700, 400, { hidden: true }),
+      drawing('label00000000003', '', 900, 900),
+    ],
+  });
   const copy = () => makeScene({ flags: { 'claude-dungeon-master': { copyOf: 'e' } } });
 
-  it('are given with their squares, from the scene it was copied from', async () => {
+  it('are given with their squares, from the scene it was copied from, and whether players see them', async () => {
     stubWorld({ scenes: [copy()] });
     const library = from(source);
-    expect((await readSceneWithLabels(library)).scene?.labels).toEqual([{ text: 'Old <b>Mill</b>', at: { col: 1, row: 0 } }]);
+    expect((await readSceneWithLabels(library)).scene?.labels).toEqual([
+      { id: MILL, text: 'Old <b>Mill</b>', at: { col: 1, row: 0 }, shown: false },
+      { id: NOTE, text: 'Ambush', at: { col: 3, row: 0 }, shown: false },
+    ]);
     expect(library.entry).toHaveBeenCalledWith('e', 'Scene');
   });
 
@@ -231,6 +242,31 @@ describe('the labels of a map', () => {
     const read = await readSceneWithLabels(library());
     expect(read.scene?.name).toBe('Cave');
     expect(read.scene).not.toHaveProperty('labels');
+  });
+
+  it('is drawn where the adventure has it, for everyone, once', async () => {
+    const scene = copy();
+    stubWorld({ scenes: [scene] });
+    const args = { sceneId: scene.id, labelId: MILL };
+    const shown = { text: 'Old <b>Mill</b>', at: { col: 1, row: 0 } };
+    expect(await revealLabel(args, from(source))).toEqual(shown);
+    expect(await revealLabel(args, from(source))).toEqual(shown);
+    expect(scene.createEmbeddedDocuments).toHaveBeenCalledExactlyOnceWith('Drawing', [expect.objectContaining({
+      _id: MILL, text: 'Old <b>Mill</b>', x: 500, y: 400, hidden: false, locked: true, author: DM, flags: {},
+    })], { keepId: true });
+    expect(JSON.stringify(vi.mocked(scene.createEmbeddedDocuments).mock.calls)).not.toContain('TRAITOR');
+    expect((await readSceneWithLabels(from(source))).scene?.labels?.map(({ shown: on }) => on)).toEqual([true, false]);
+  });
+
+  it.each([
+    ['one the map keeps hidden', { labelId: NOTE }, /not for the players/],
+    ['one that is not there', { labelId: 'label99999999999' }, /no label/],
+    ['one of a scene that is gone', { labelId: MILL, sceneId: 'scene99999999999' }, /no label/],
+  ])('does not show %s', async (_, args, why) => {
+    const scene = copy();
+    stubWorld({ scenes: [scene] });
+    await expect(revealLabel({ sceneId: scene.id, ...args }, from(source))).rejects.toThrow(why);
+    expect(scene.createEmbeddedDocuments).not.toHaveBeenCalled();
   });
 });
 
