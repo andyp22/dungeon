@@ -1,6 +1,6 @@
 # Phase 6 design: generated campaigns
 
-Status: **approved on 2026-12-28 and built** on `feat/campaigns`, all six steps of "Build order". Not yet checked by hand in Foundry with the real model ([checklist](../verifications/verification-phase-6.md)), and no map has been painted with OpenArt yet. Where the build differs from or adds to the design is listed under "As built".
+Status: **approved on 2026-12-28 and built** on `feat/campaigns`, all six steps of "Build order". Checked by hand in Foundry with the real model on 2026-12-28 ([checklist](../verifications/verification-phase-6.md)), including maps painted with OpenArt. Where the build differs from or adds to the design is listed under "As built".
 
 ## What you get
 
