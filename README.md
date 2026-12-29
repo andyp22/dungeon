@@ -360,6 +360,7 @@ You do not normally run these yourself.
 `spikes/phase0/` holds throwaway experiments from phase 0, with their own `package.json` (`install-world`, `server`, `probe`, `soak`). The product does not use them. To run one, follow [its README](spikes/phase0/README.md). `FOUNDRY_APP_DIR` and `FOUNDRY_DATA_DIR` override where they look for Foundry, and `MINUTES` how long `soak` runs.
 
 `spikes/phase7/probe.ts` tries the commands on installed adventure modules in the disposable test world, and prints counts and settings only. Run `npm run build`, close Foundry, set `FOUNDRY_APP_PATH` and `FOUNDRY_DATA_PATH` as for `test:e2e`, then run `node scripts/run-from-real-path.mjs node_modules/tsx/dist/cli.mjs spikes/phase7/probe.ts <module id>...`.
+`spikes/phase8/` measures the files of an adventure to be imported. Run each with `node` from the repository root, after `npm install`. `inventory.mjs <folder>` comes first: it numbers the files, and the others take those numbers. `structure.mjs`, `headings.mjs`, `anchors.mjs` and `match.mjs <number>` count how a PDF is laid out; `grids.mjs` finds the grid spacing of the maps. `page.mjs <number> <page>...` and `sheet.mjs images` or `sheet.mjs pdf <number>...` write pages and thumbnails to `data/phase8/`. Those files are spoilers if you are the player; `page.mjs` and `sheet.mjs` print only their paths and counts.
 
 ## Layout
 
@@ -371,7 +372,7 @@ You do not normally run these yourself.
 - `.claude/skills/`: the `/prepare-session` command.
 - `e2e/`: tests that drive the real Foundry.
 - `scripts/`: helpers for the npm scripts.
-- `spikes/`: throwaway experiments of phases 0 and 7, outside the workspaces and the checks.
+- `spikes/`: throwaway experiments of phases 0, 7 and 8, outside the workspaces and the checks.
 
 ## Licences
 

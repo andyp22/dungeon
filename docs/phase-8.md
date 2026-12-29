@@ -1,0 +1,82 @@
+# Phase 8 design: adventures from PDFs
+
+Status: **approved on 2026-12-29**, after step 1 studied the files ([spikes/phase-8.md](spikes/phase-8.md)).
+
+## What you get
+
+In a world with no campaign, the DM also offers the book adventure you imported. It studies it in secret and runs it as it runs an installed adventure ([phase-7.md](phase-7.md)): the story as written, adapted to what you do and to the size of your party, with maps.
+
+First target: Storm King's Thunder, from your own files.
+
+## What is in `reference/`
+
+Gitignored, about 352 MB. File names and contents are spoilers: do not repeat them to the user. Details: [spikes/phase-8.md](spikes/phase-8.md).
+
+| What | Measured | Role |
+|---|---|---|
+| The book | 258 pages, scanned with OCR, 87 bookmarks | The adventure |
+| A guide to running it | 64 pages of text, 46 bookmarks | Advice for the DM |
+| Text documents | 7, 66 pages, two columns, no bookmarks | Optional additions |
+| Picture documents with a text version | 3 | Not imported; the text version is |
+| Picture documents with no text version | 4, 35 pages | Read as images |
+| Map images | 36 | Scenes |
+| Character sheets | 7, blank templates | Not imported |
+| Other | 1 text file of numbers | Not imported |
+
+## Design
+
+### 1. Import
+`npm run adventure:import -- <folder>`, run by you, once. It reads the PDFs on this PC, splits them into sections (by bookmarks, or by headings where there are none) and stores them in Postgres. It prints counts and failures only, never names or text. Running it again replaces what it imported, and keeps what a model already read from a file that has not changed. Derived files go in `data/`.
+
+- Text is extracted with `pdfjs-dist`. Text sections need no model.
+- OCR mistakes in numbers and dice (`l` for `1`, `O` for `0`) are put right by rule.
+- Pages that are read as images go through the existing providers, which need image input added. What they read is checked against a schema. Tests use the fake.
+- Cost, estimated: about 170,000 input and 65,000 output tokens, plus instructions, once.
+
+### 2. Reading it in play
+Two look tools, `search_adventure` and `read_adventure`, in the manner of the compendium ones. The guides are attached to the part of the book they are about. Random tables stay text; the DM rolls with `roll_dice`.
+
+### 3. Choosing and preparing
+As phase 7: offered in session zero, then a planning turn per chapter. The plan, places and fight ratings work as they do now.
+
+### 4. Maps
+The service copies a map to `Data/assets/claude-dungeon-master/maps/` when it is first shown, and Foundry makes a scene from it. No walls at first, so no fog that follows walls.
+
+- **Only a version the player may see is ever shown.** At import the model looks at each image once and records whether it is for players, which place it is and its scale.
+- **Image files:** the gridless, unmarked version is shown where there is one, with Foundry's grid at 72 pixels a square.
+- **Places whose only map is printed in the book:** the marks for the DM are painted out. A model finds them, code paints over them. It is first tried on two or three maps, and the build session checks the results itself, so the user does not see them.
+- **Where painting out does not give a clean map:** a new one is drawn, with OpenArt tried first and the map generator (`create_map`) otherwise. Each OpenArt run needs its cost shown and a yes. Uploading a book map to OpenArt as a reference needs its own yes, since it sends the publisher's art to another service.
+- A map that is none of these is not shown.
+
+### 5. Monsters
+SRD ones come from your compendiums by name. Ones only in the book are read from the page images (their text is shuffled) into a checked schema, and created as actors when they are about to be met.
+
+## Secrets
+
+- Book text, book maps and everything derived from them stays in `reference/`, `data/`, Postgres and Foundry's assets folder. Nothing of it is committed, including names, in code, tests, documents or commit messages.
+- Tests use small made-up PDFs built for the purpose.
+- Build sessions print no names or text to the user. Tool output can be expanded, so say so before a step that shows any.
+- Unlike an installed module, an imported adventure is not sent to the player's browser until something is shown.
+
+## Build order
+
+Each step test first. Branch `feat/pdf-import`, one pull request.
+
+1. Study the files. *Done.*
+2. Text extraction, number repair and sections, on made-up PDFs.
+3. Storage, the import command, README.
+4. `search_adventure` and `read_adventure`.
+5. Session zero, preparation and play instructions.
+6. Image input for the providers; maps as scenes, including the trial of painting out.
+7. Monsters from the book.
+8. Guides, text documents and picture documents.
+9. `docs/plan.md`, `verifications/verification-phase-8.md`, end-to-end test.
+
+Steps 2 to 7 give a playable adventure.
+
+## Not in this phase
+
+- Adventures that are not in PDF form.
+- Pre-generated characters: the sheets found are blank. Session zero could later offer them as ideas for a character.
+- Walls traced on map images.
+- Art and audio (phase 8a), except the OpenArt maps above.

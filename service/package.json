@@ -10,6 +10,7 @@
     "@dungeon/shared": "^0.1.0",
     "@modelcontextprotocol/sdk": "^1.32.3",
     "drizzle-orm": "^0.45.4",
+    "pdfjs-dist": "^6.5.438",
     "playwright": "^1.66.1",
     "postgres": "^4.4.0",
     "ws": "^8.23.4",

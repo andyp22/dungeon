@@ -91,7 +91,7 @@ Same as Paranoia: one provider interface with Agent SDK (local, your sign-in), M
 6. Generated campaigns: session zero, plot and encounter planning, map library. Design: [phase-6.md](phase-6.md). `/prepare-session` starts here, for painting maps only; 8a extends it. *Built; hand check: [checklist](../verifications/verification-phase-6.md).*
 6a. Map generator: layout, drawing, walls, `create_map`. Starts with one dungeon style, approved from samples before more are added. Design: [phase-6a.md](phase-6a.md). *Built; hand check: [checklist](../verifications/verification-phase-6a.md).*
 7. Run an installed Foundry adventure module (read its journals and scenes). Its content cannot be hidden from a player who looks. Design: [phase-7.md](phase-7.md). *Built; hand check: [checklist](../verifications/verification-phase-7.md).*
-8. Import adventure PDFs into Postgres; journals, actors and encounters are created in Foundry at reveal.
+8. Import adventure PDFs into Postgres; journals, actors and encounters are created in Foundry at reveal. Design: [phase-8.md](phase-8.md).
 8a. Art and audio: style guide, `/prepare-session`, asset library, picture and sound tools. Needs only phase 4, so it can be moved earlier.
 9. Later, on request: multiplayer, then hosting for friends (API key; Anthropic does not allow serving others on your subscription).
 
