@@ -58,6 +58,14 @@ describe('reading the scene', () => {
     expect(readScene().scene?.secretDoors).toEqual([{ id: first?.id, at: { col: 4, row: 0 } }, { id: last?.id, at: { col: 7, row: 5 } }]);
   });
 
+  it('names the file of the map that the scene was made of', () => {
+    const drawn = makeScene({ flags: { 'claude-dungeon-master': { map: `${'0'.repeat(32)}.webp` } } });
+    stubWorld({ scenes: [drawn] });
+    expect(readScene().scene?.map).toBe(`${'0'.repeat(32)}.webp`);
+    stubWorld({ scenes: [makeScene()] });
+    expect(readScene().scene?.map).toBeNull();
+  });
+
   it('names the locked doors, but not those that are secret', () => {
     const cellar = makeScene({ walls: [{ c: [900, 400, 900, 500], door: 1, ds: 2 }, { c: [1000, 400, 1000, 500], door: 1 }, { c: [1100, 900, 1300, 900], door: 2, ds: 2 }] });
     stubWorld({ scenes: [cellar] });

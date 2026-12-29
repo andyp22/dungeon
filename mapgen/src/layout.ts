@@ -63,6 +63,8 @@ export interface Layout {
   start: Square;
 }
 
+/** Raised when the same description and seed come to give another layout. */
+export const GENERATOR = 1;
 const ATTEMPTS = 300;
 const PLACINGS = 60;
 /** Rock kept around everything, inside the edge of the map. */

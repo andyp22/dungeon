@@ -1,6 +1,7 @@
 import { existsSync, readFileSync, readdirSync, symlinkSync, writeFileSync } from 'node:fs';
 import { readFile } from 'node:fs/promises';
 import { join } from 'node:path';
+import { draw, dungeonSchema, layOut, summarise, toScene } from '@dungeon/mapgen';
 import { mapSceneSchema } from '@dungeon/shared';
 import { describe, expect, it, vi } from 'vitest';
 import { folder, jpeg, jpegExif, png, pngChunk, uvtt } from './fixtures';
@@ -294,7 +295,7 @@ describe('painted maps', () => {
     folder: folder(options.own),
     paintedFolder: folder(options.files ?? { [FORD.painted.file]: png(1_536, 1_024, [pngChunk('tEXt', 'prompt\0A ford at dusk')]) }),
     foundryData: options.data,
-  }).withPainted(() => Promise.resolve([FORD, UNPAINTED]));
+  }).forGame({ painted: () => Promise.resolve([FORD, UNPAINTED]) });
 
   it('are found among the others, by what they show, and have no walls', async () => {
     const maps = library({ own: { 'cellar.dd2vtt': uvtt() } });
@@ -328,8 +329,47 @@ describe('painted maps', () => {
     // The picture is there, so only the check of its name keeps it from being opened.
     const root = folder({ 'escape.png': png(1_536, 1_024), 'painted/other': 'x' });
     const maps = createMaps({ folder: folder(), paintedFolder: join(root, 'painted') })
-      .withPainted(() => Promise.resolve([{ ...FORD, painted: { ...FORD.painted, file: '../escape.png' } }]));
+      .forGame({ painted: () => Promise.resolve([{ ...FORD, painted: { ...FORD.painted, file: '../escape.png' } }]) });
     expect(await maps.has(ID)).toBe(false);
     expect((await maps.search('', 1)).maps).toEqual([]);
+  });
+});
+
+describe('the drawn maps of a game', () => {
+  const spec = dungeonSchema.parse({ rooms: [{ key: 'hall', size: 'medium' }, { key: 'vault', size: 'small' }], links: [{ from: 'hall', to: 'vault', kind: 'secret' }], entrance: 'hall' });
+  const DRAWN = { name: 'c'.repeat(32), spec, seed: 'a seed', layout: layOut(spec, 'a seed') };
+  const ID = `drawn:${DRAWN.name}`;
+  const FILE = `${DRAWN.name}.webp`;
+  const library = (data?: string) => createMaps({ folder: folder(), foundryData: data }).forGame({ drawn: () => Promise.resolve([DRAWN]) });
+  const picture = (data: string) => join(data, 'Data', 'assets', 'claude-dungeon-master', 'maps', FILE);
+
+  it('are found by the keys of their rooms, and have walls', async () => {
+    const maps = library();
+    expect((await maps.search('vault', 1)).maps).toEqual([{ map: ID, description: 'A drawn dungeon with the rooms hall, vault', tags: ['drawn'], squares: `${DRAWN.layout.columns} x ${DRAWN.layout.rows}`, walls: true }]);
+    expect(await maps.has(ID)).toBe(true);
+  });
+
+  it('are drawn into Foundry under their own name when they are shown, and that once', async () => {
+    const data = foundry();
+    const nameFor = vi.fn(names());
+    const scene = await library(data).scene(ID, nameFor);
+    expect(mapSceneSchema.parse(scene)).toEqual({ file: FILE, ...toScene(DRAWN.layout) });
+    expect(readFileSync(picture(data)).equals((await draw(DRAWN.layout, DRAWN.seed)).image)).toBe(true);
+    // A picture that is there is left, so that a later version of the drawing makes no new scene of the map.
+    writeFileSync(picture(data), 'as it was first drawn');
+    expect((await library(data).scene(ID, nameFor)).file).toBe(FILE);
+    expect(readFileSync(picture(data), 'utf8')).toBe('as it was first drawn');
+    expect(nameFor).not.toHaveBeenCalled();
+  });
+
+  it('cannot be shown without a Foundry data folder', async () => {
+    await expect(library().scene(ID, names())).rejects.toThrow(/FOUNDRY_DATA_PATH/);
+  });
+
+  it('tell of their rooms, by their id or the file of their picture', async () => {
+    const maps = library();
+    for (const known of [ID, FILE]) expect(await maps.rooms(known)).toEqual(summarise(spec, DRAWN.layout));
+    expect(await maps.rooms(`${'d'.repeat(32)}.webp`)).toBeUndefined();
+    expect(await maps.rooms('cellar.dd2vtt')).toBeUndefined();
   });
 });

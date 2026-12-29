@@ -99,7 +99,7 @@ const searchMaps = TOOLS.find((candidate) => candidate.name === 'search_maps');
 if (searchMaps?.kind !== 'recall') throw new Error('There is no tool to search the maps with');
 
 interface Planning {
-  maps: Pick<Maps, 'search' | 'has'>;
+  maps: Pick<Maps, 'search' | 'has' | 'rooms'>;
   draft: Draft;
   party: Party;
   look: Look;
@@ -233,7 +233,7 @@ export function createPlanExecutor({ turnId, store, maps = NO_MAPS, command, par
   /** The plan as it is, when a later chapter is to be planned. */
   plan?: SavedPlan | undefined;
   /** The map library, if there is one. */
-  maps?: Pick<Maps, 'search' | 'has'> | undefined;
+  maps?: Pick<Maps, 'search' | 'has' | 'rooms'> | undefined;
   command: RunCommand;
   party: Party;
   signal: AbortSignal;
@@ -243,7 +243,7 @@ export function createPlanExecutor({ turnId, store, maps = NO_MAPS, command, par
 }) {
   const tools = current ? NEXT_PLAN_TOOLS : PLAN_TOOLS;
   /** Reading large files is not the model's time. */
-  const held: Pick<Maps, 'search' | 'has'> = { search: (query, page) => hold(() => maps.search(query, page)), has: (id) => hold(() => maps.has(id)) };
+  const held: Pick<Maps, 'search' | 'has' | 'rooms'> = { search: (query, page) => hold(() => maps.search(query, page)), has: (id) => hold(() => maps.has(id)), rooms: (id) => hold(() => maps.rooms(id)) };
   let party = atStart;
   let calls = 0;
   /** Once the plan is finished, nothing more is saved in this run. */

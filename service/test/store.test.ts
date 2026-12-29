@@ -2,6 +2,7 @@ import { sql } from 'drizzle-orm';
 import { afterAll, beforeAll, beforeEach, describe, expect, it } from 'vitest';
 import { migrateDatabase } from '../src/db/migrate';
 import type { ChapterPlan, Plan } from '../src/dm/plan';
+import { dungeonSchema, layOut } from '@dungeon/mapgen';
 import type { Fight } from '@dungeon/shared';
 import { fightKey } from '../src/dm/fight';
 import { type DoneAction, type GameChanges, MESSAGES_PER_TURN, type NewMessage, gameStore, gamesWithWishes } from '../src/db/store';
@@ -37,7 +38,7 @@ beforeAll(async () => {
 });
 afterAll(() => connection.close());
 beforeEach(async () => {
-  await connection.db.execute(sql`truncate turns, player_messages, tool_calls, gm_notes, token_usage, roll_requests, events, npcs, summaries, player_actions, campaigns, chapters, encounters, clues, map_files, map_wishes`);
+  await connection.db.execute(sql`truncate turns, player_messages, tool_calls, gm_notes, token_usage, roll_requests, events, npcs, summaries, player_actions, campaigns, chapters, encounters, clues, map_files, map_wishes, drawn_maps`);
   store = gameStore(connection.db, GAME);
 });
 
@@ -1280,6 +1281,20 @@ describe('going on with a fight', () => {
     expect(await next(fight('Goblin', 100))).toBeNull();
     await play('Go on', 'x');
     expect(await next(fight('Goblin', 100))).not.toBeNull();
+  });
+});
+
+describe('a drawn map', () => {
+  const spec = dungeonSchema.parse({ rooms: [{ key: 'hall', size: 'medium' }], links: [], entrance: 'hall' });
+  const map = { spec, seed: 'a seed', layout: layOut(spec, 'a seed') };
+
+  it('is kept with a name that says nothing, for its game alone', async () => {
+    await store.addMessage(said('A cellar'));
+    const { id } = await open();
+    const name = (await store.runStep(id, { key: 'k', name: 'create_map', input: spec }, (changes) => changes.addDrawnMap(map))) as string;
+    expect(name).toMatch(/^[a-f0-9]{32}$/);
+    expect(await store.drawnMaps()).toEqual([{ name, ...map }]);
+    for (const [, other] of OTHERS) expect(await gameStore(connection.db, other).drawnMaps()).toEqual([]);
   });
 });
 

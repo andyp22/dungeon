@@ -28,6 +28,8 @@ export interface Acting {
   ask: (actorId: string, request: AskedRoll & { reason?: string | undefined }, part?: string) => Promise<Asked>;
   /** Puts the picture of a map of the library into Foundry and gives what its scene is made of. Throws `Refused` when it cannot. */
   mapScene: (map: string) => Promise<MapScene>;
+  /** Where the rooms of a drawn map are. Nothing for other maps. */
+  mapRooms: Maps['rooms'];
 }
 
 export type Asked = {
@@ -42,7 +44,7 @@ export type Asked = {
 export type Look = <Name extends CommandName>(name: Name, args: CommandArgs<Name>) => Promise<CommandData<Name>>;
 
 /** What a tool may read of the records, all of the same game, and of the map library. */
-export type Records = Pick<GameStore, 'plan'> & { maps: Pick<Maps, 'search' | 'has'> };
+export type Records = Pick<GameStore, 'plan'> & { maps: Pick<Maps, 'search' | 'has' | 'rooms'> };
 
 /** The fields that name creatures, one or a list, and who may be named. They are found before the tool runs. */
 type Refs = Record<string, 'any' | 'party' | 'player'>;
@@ -52,7 +54,7 @@ export type ToolDefinition = DmTool &
   (
     | { kind: 'save'; run: (changes: GameChanges, input: unknown) => Promise<unknown> }
     | { kind: 'recall'; run: (records: Records, input: unknown) => Promise<unknown> }
-    | { kind: 'look'; refs: Refs; run: (look: Look, input: unknown) => Promise<unknown> }
+    | { kind: 'look'; refs: Refs; run: (look: Look, input: unknown, records?: Records) => Promise<unknown> }
     | {
         refs: Refs;
         kind: 'act';
@@ -98,9 +100,9 @@ export const recall = <Schema extends z.ZodObject>(tool: Parts<Schema> & { run: 
 });
 /** Reads from Foundry, afresh each time. */
 export const look = <Schema extends z.ZodObject, Fields extends Refs = Record<never, never>>(
-  tool: Parts<Schema> & { refs?: Fields; run: (ask: Look, input: Found<z.infer<Schema>, Fields>) => Promise<unknown> },
+  tool: Parts<Schema> & { refs?: Fields; run: (ask: Look, input: Found<z.infer<Schema>, Fields>, records?: Records) => Promise<unknown> },
 ): ToolDefinition => ({
-  ...tool, refs: tool.refs ?? {}, kind: 'look', run: (ask, input) => tool.run(ask, input as Found<z.infer<Schema>, Fields>),
+  ...tool, refs: tool.refs ?? {}, kind: 'look', run: (ask, input, records) => tool.run(ask, input as Found<z.infer<Schema>, Fields>, records),
 });
 
 /** An item used or an attack, damage or healing rolled, as opposed to a check or a move. */

@@ -1,3 +1,4 @@
+import { type Dungeon, GENERATOR, type Layout } from '@dungeon/mapgen';
 import type { Fight, PlayerAction, RollData, RollLacks } from '@dungeon/shared';
 import { randomBytes } from 'node:crypto';
 import { type SQL, and, asc, desc, eq, gt, gte, inArray, isNotNull, isNull, ne, or, sql } from 'drizzle-orm';
@@ -9,7 +10,7 @@ import type { Agreement } from '../dm/campaign';
 import type { TokenCounts } from '../dm/providers/types';
 import type { AskedRoll, Verdict } from '../dm/rolls';
 import type { Database } from './client';
-import { type TurnKind, campaigns, chapters, clues, encounters, events, gmNotes, mapFiles, mapWishes, npcs, playerActions, playerMessages, rollRequests, summaries, tokenUsage, toolCalls, turns } from './schema';
+import { type TurnKind, campaigns, chapters, clues, drawnMaps, encounters, events, gmNotes, mapFiles, mapWishes, npcs, playerActions, playerMessages, rollRequests, summaries, tokenUsage, toolCalls, turns } from './schema';
 
 /** What waits beyond this is left to the next turn. */
 export const MESSAGES_PER_TURN = 20;
@@ -163,6 +164,18 @@ export interface PaintedPicture {
   rows: number;
 }
 
+/** A dungeon the DM described. It is secret until it is shown. */
+export interface DrawnMap {
+  /** Random: the picture is put into Foundry under it. */
+  name: string;
+  spec: Dungeon;
+  seed: string;
+  layout: Layout;
+}
+
+/** The id of a drawn map among the maps of the library. */
+export const drawnId = (name: string) => `drawn:${name}`;
+
 /** The id of a painted map among the maps of the library. */
 export const paintedId = (name: string) => `painted:${name}`;
 
@@ -191,6 +204,8 @@ export interface GameChanges {
   completeChapter: (number: number, ending: string) => Promise<ChapterEnd>;
   /** Asks again for the plan of a campaign, or of its chapter now, that has none. False, and nothing changes, if there is nothing to ask for. */
   requestPlan: () => Promise<boolean>;
+  /** Keeps a drawn map and gives the name made up for it. */
+  addDrawnMap: (map: Omit<DrawnMap, 'name'>) => Promise<string>;
   /** Has the fight wait for a player after this turn. */
   pauseFight: () => Promise<void>;
 }
@@ -372,6 +387,12 @@ export function gameStore(db: Database, { worldId, userId }: ModuleClient) {
       paint && mapId === undefined ? [{ ...game, chapter, key: nameKey(name), name: randomBytes(16).toString('hex'), ...paint }] : []);
     // A wish that was begun keeps its place, as it may have been paid for.
     if (wished.length) await tx.insert(mapWishes).values(wished).onConflictDoNothing({ target: [mapWishes.worldId, mapWishes.userId, mapWishes.chapter, mapWishes.key] });
+  }
+
+  async function addDrawnMap(into: Pick<Database, 'insert'>, map: Omit<DrawnMap, 'name'>): Promise<string> {
+    const name = randomBytes(16).toString('hex');
+    await into.insert(drawnMaps).values({ ...game, name, generator: GENERATOR, ...map });
+    return name;
   }
 
   const thisWish = (name: string) => mine(mapWishes, eq(mapWishes.name, name));
@@ -591,6 +612,7 @@ export function gameStore(db: Database, { worldId, userId }: ModuleClient) {
           addNote: async (text) => {
             await tx.insert(gmNotes).values({ ...game, turnId, text });
           },
+          addDrawnMap: (map) => addDrawnMap(tx, map),
           pauseFight: async () => {
             await tx.update(turns).set({ paused: true }).where(thisTurn(turnId));
           },
@@ -962,6 +984,10 @@ export function gameStore(db: Database, { worldId, userId }: ModuleClient) {
           }),
       };
     },
+
+    /** The drawn maps of this game, in the order they were made. */
+    drawnMaps: (): Promise<DrawnMap[]> =>
+      db.select({ name: drawnMaps.name, spec: drawnMaps.spec, seed: drawnMaps.seed, layout: drawnMaps.layout }).from(drawnMaps).where(mine(drawnMaps)).orderBy(asc(drawnMaps.seq)),
 
     /** The name of the copy of a map, made up the first time and the same ever after. */
     async mapFile(hash: string, kind: string): Promise<string> {

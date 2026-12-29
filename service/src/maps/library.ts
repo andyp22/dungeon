@@ -1,10 +1,11 @@
 /** The maps the user supplies, in one folder, those painted for a game, and how one gets into Foundry. */
+import { draw, summarise, toScene, type RoomsSummary } from '@dungeon/mapgen';
 import { MAPS_FOLDER, type MapScene, mapFileSchema } from '@dungeon/shared';
 import { createHash, randomUUID } from 'node:crypto';
 import { mkdir, readdir, rename, rm, stat, writeFile } from 'node:fs/promises';
 import { extname, join } from 'node:path';
-import type { MapWish } from '../db/store';
-import { paintedId } from '../db/store';
+import type { DrawnMap, MapWish } from '../db/store';
+import { drawnId, paintedId } from '../db/store';
 import { type Described, MapProblem, type MapData, readExport, readPainted, readPicture } from './files';
 
 export { MapProblem } from './files';
@@ -36,17 +37,28 @@ export type NameFor = (hash: string, kind: string) => Promise<string>;
 /** The maps wished for in one game. Their descriptions are in the database, and only that game's. */
 export type PaintedSource = () => Promise<Pick<MapWish, 'name' | 'picture' | 'painted'>[]>;
 
+/** The drawn maps of one game. */
+export type DrawnSource = () => Promise<DrawnMap[]>;
+
+/** Where the maps of one game come from. */
+export interface GameMaps {
+  painted?: PaintedSource | undefined;
+  drawn?: DrawnSource | undefined;
+}
+
 export interface Maps {
   search(query: string, page: number): Promise<{ maps: MapHit[]; total: number; pages: number }>;
   has(id: string): Promise<boolean>;
+  /** Where the rooms of a drawn map are, by its id or the file of its picture. Nothing for other maps. */
+  rooms(map: string): Promise<RoomsSummary | undefined>;
   /** Copies the picture into Foundry's data folder and gives what its scene is made of. Throws `MapProblem`. */
   scene(id: string, nameFor: NameFor): Promise<MapScene>;
   check(): Promise<MapCheck>;
 }
 
 export interface MapLibrary extends Maps {
-  /** The library as one game has it: with the maps painted for it. */
-  withPainted(painted: PaintedSource): Maps;
+  /** The library as one game has it: with the maps painted and drawn for it. */
+  forGame(sources: GameMaps): Maps;
 }
 
 interface Found {
@@ -162,8 +174,11 @@ export function createMaps({ folder, paintedFolder, foundryData, log = () => {} 
     return { hits, problems: problems.sort((a, b) => a.file.localeCompare(b.file)) };
   }
 
-  /** Writes the picture under its name in Foundry's data folder, and nowhere else. */
-  async function publish(file: string, image: Buffer): Promise<void> {
+  /**
+   * Writes the picture under its name in Foundry's data folder, and nowhere else. A picture that is
+   * made on demand is left as it is when it is there.
+   */
+  async function publish(file: string, picture: Buffer | (() => Promise<Buffer>)): Promise<void> {
     if (!foundryData) throw new MapProblem('FOUNDRY_DATA_PATH is not set in .env, so no map can be shown');
     const data = await stat(join(foundryData, 'Data')).catch(() => null);
     if (!data?.isDirectory()) throw new MapProblem('FOUNDRY_DATA_PATH is not a Foundry user data folder: it has no Data folder');
@@ -173,7 +188,8 @@ export function createMaps({ folder, paintedFolder, foundryData, log = () => {} 
     try {
       await mkdir(into, { recursive: true });
       const there = await stat(target).catch(() => null);
-      if (there?.isFile() && there.size === image.length) return;
+      if (there?.isFile() && (typeof picture === 'function' || there.size === picture.length)) return;
+      const image = typeof picture === 'function' ? await picture() : picture;
       // Foundry never serves half a picture.
       await writeFile(partial, image);
       await rename(partial, target);
@@ -198,8 +214,30 @@ export function createMaps({ folder, paintedFolder, foundryData, log = () => {} 
     return found;
   }
 
-  /** The library, with the painted maps of one game if it is given them. */
-  function view(source?: PaintedSource): Maps {
+  const drawnHit = ({ name, layout }: DrawnMap): MapHit => ({
+    map: drawnId(name),
+    description: `A drawn dungeon with the rooms ${layout.rooms.map(({ key }) => key).join(', ')}`,
+    tags: ['drawn'],
+    squares: `${layout.columns} x ${layout.rows}`,
+    walls: true,
+  });
+
+  /** The library, with the maps of one game if it is given them. */
+  function view({ painted: source, drawn: drawings }: GameMaps = {}): Maps {
+    const drawn = async () => (await drawings?.()) ?? [];
+    const drawnById = async (id: string) => (await drawn()).find(({ name }) => drawnId(name) === id);
+
+    async function showDrawn({ name, layout, seed }: DrawnMap): Promise<MapScene> {
+      const file = `${name}.webp`;
+      try {
+        await publish(file, async () => (await draw(layout, seed)).image);
+      } catch (error) {
+        if (error instanceof MapProblem) log(`A map could not be shown. ${error.message}`);
+        throw error;
+      }
+      return { file, ...toScene(layout) };
+    }
+
     /** A map is only ever opened by an id that is in a listing: what the model gives is never made into a path. */
     async function find(id: string): Promise<{ open: () => Promise<MapData>; usable: () => Promise<boolean> } | undefined> {
       const painted = (await paintedMaps(source)).find(({ hit }) => hit.map === id);
@@ -218,17 +256,25 @@ export function createMaps({ folder, paintedFolder, foundryData, log = () => {} 
           const text = [map, description, ...tags].join('\n').toLowerCase();
           return wanted.filter((word) => text.includes(word)).length;
         };
-        const all = [...(await survey(await listed())).hits, ...(await paintedMaps(source)).map(({ hit }) => hit)];
+        const all = [...(await survey(await listed())).hits, ...(await paintedMaps(source)).map(({ hit }) => hit), ...(await drawn()).map(drawnHit)];
         const found = wanted.length ? all.map((hit) => ({ hit, score: score(hit) })).filter((each) => each.score).sort((a, b) => b.score - a.score).map(({ hit }) => hit) : all;
         return { maps: found.slice((page - 1) * PAGE, page * PAGE), total: found.length, pages: Math.max(1, Math.ceil(found.length / PAGE)) };
       },
 
+      async rooms(map) {
+        const found = (await drawn()).find(({ name }) => map === drawnId(name) || map === `${name}.webp`);
+        return found && summarise(found.spec, found.layout);
+      },
+
       async has(id) {
+        if (await drawnById(id)) return true;
         const map = await find(id);
         return !!map && (await map.usable());
       },
 
       async scene(id, nameFor) {
+        const drawing = await drawnById(id);
+        if (drawing) return showDrawn(drawing);
         const found = await find(id);
         if (!found) throw new MapProblem('There is no map with that id. Find one with search_maps');
         let map: MapData;
@@ -257,13 +303,14 @@ export function createMaps({ folder, paintedFolder, foundryData, log = () => {} 
     };
   }
 
-  return { ...view(), withPainted: view };
+  return { ...view(), forGame: view };
 }
 
 /** For a DM that was given no library. */
 export const NO_MAPS: Maps = {
   search: () => Promise.resolve({ maps: [], total: 0, pages: 1 }),
   has: () => Promise.resolve(false),
+  rooms: () => Promise.resolve(undefined),
   scene: () => Promise.reject(new MapProblem('There is no map library')),
   check: () => Promise.resolve({ usable: 0, problems: [] }),
 };

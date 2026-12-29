@@ -1,5 +1,5 @@
 import {
-  type CommandData, type Creature, type CreatureKind, type Fight, type Fighter, type HpChange, LIMITS, MODULE_ID, clip, creatureSchema, fightSchema,
+  type CommandData, type Creature, type CreatureKind, type Fight, type Fighter, type HpChange, LIMITS, MODULE_ID, clip, creatureSchema, mapFileSchema, fightSchema,
 } from '@dungeon/shared';
 import { Rejection } from './rejection';
 
@@ -151,7 +151,7 @@ export function readScene(): CommandData<'read_scene'> {
   });
   const creatures = readable.slice(0, LIMITS.creatures);
   return {
-    scene: scene && { id: scene.id, name: named(scene.name), columns: squares(scene).columns, rows: squares(scene).rows, feetPerSquare: scene.grid.distance, secretDoors: doorsThat(scene, ({ door }) => door === SECRET_DOOR), lockedDoors: doorsThat(scene, ({ door, ds }) => door === DOOR && ds === LOCKED) },
+    scene: scene && { id: scene.id, map: mapFileSchema.safeParse(flagOf(scene, 'map')).data ?? null, name: named(scene.name), columns: squares(scene).columns, rows: squares(scene).rows, feetPerSquare: scene.grid.distance, secretDoors: doorsThat(scene, ({ door }) => door === SECRET_DOOR), lockedDoors: doorsThat(scene, ({ door, ds }) => door === DOOR && ds === LOCKED) },
     scenes: [...game.scenes].slice(0, LIMITS.creatures).map(({ id, name }) => ({ id, name: named(name) })),
     creatures,
     leftOut: everyone.size - creatures.length,

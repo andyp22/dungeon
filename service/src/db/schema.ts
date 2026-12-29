@@ -1,3 +1,4 @@
+import type { Dungeon, Layout } from '@dungeon/mapgen';
 /**
  * Every row belongs to a game: a Foundry world, and the DM user the module signed in as. A row that
  * belongs to a turn has a foreign key on all three, so the database refuses one of another game.
@@ -292,6 +293,22 @@ export const mapWishes = pgTable('map_wishes', {
   unique('map_wishes_name').on(t.worldId, t.userId, t.name),
   ofCampaign('map_wishes_campaign', t),
 ]);
+
+/**
+ * A dungeon the DM described, and what was made of it. It is secret until it is shown. The layout is
+ * kept, and not only what it was made from, so that a later generator does not change a map.
+ */
+export const drawnMaps = pgTable('drawn_maps', {
+  seq: seq(),
+  ...game(),
+  /** Random: the picture is put into Foundry under it. */
+  name: text('name').notNull(),
+  spec: jsonb('spec').$type<Dungeon>().notNull(),
+  seed: text('seed').notNull(),
+  layout: jsonb('layout').$type<Layout>().notNull(),
+  generator: integer('generator').notNull(),
+  createdAt: createdAt(),
+}, (t) => [unique('drawn_maps_name').on(t.worldId, t.userId, t.name)]);
 
 /**
  * The story of the older turns. What everyone saw and what one player saw in private are kept

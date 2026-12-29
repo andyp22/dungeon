@@ -5,7 +5,7 @@ import { foundryIdSchema, requestIdSchema } from './ids';
 import { type CommandEnvelope, type CommandResult, rollSchema } from './messages';
 import { describeIssues, shorten } from './issues';
 import { LIMITS } from './limits';
-import { mapSceneSchema } from './map';
+import { mapFileSchema, mapSceneSchema } from './map';
 import { abilitySchema, coinsSchema, conditionSchema, damageTypeSchema, skillSchema } from './rules';
 import { creatureIdSchema, creatureKindSchema, creatureSchema, dispositionSchema, fightSchema, placeSchema, squareSchema } from './scene';
 
@@ -230,6 +230,8 @@ export const commands = {
     data: z.strictObject({
       scene: z.strictObject({
         id: foundryIdSchema, name: title, columns: z.number(), rows: z.number(), feetPerSquare: z.number(),
+        /** The file of the picture, if the scene was made of a map. */
+        map: mapFileSchema.nullable(),
         /** Those nobody has found, each at a square that touches it. For the DM alone. */
         secretDoors: z.array(z.strictObject({ id: foundryIdSchema, at: placeSchema })).max(LIMITS.creatures),
         /** Those that are locked and not secret. */
