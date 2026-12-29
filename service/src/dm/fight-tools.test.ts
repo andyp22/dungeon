@@ -516,6 +516,12 @@ describe('the scene', () => {
     expect(json(await executor().call('move_token', { character: 'Goblin 1', path: [{ col: 4, row: 0 }] }))).toMatchObject({ alreadyDone: true });
   });
 
+  it.each([['m', 12, true], ['meters', 9, false]])('compares %s with a walking speed in feet: %s', async (units, distance, far) => {
+    foundry.answers.move_token = () => ({ name: 'Goblin 1', from: { col: 0, row: 0 }, to: { col: 8, row: 0 }, distance, units, speed: 30 });
+    const outcome = json(await executor().call('move_token', { character: 'Goblin 1', path: [{ col: 8, row: 0 }] }));
+    expect(outcome.note !== undefined).toBe(far);
+  });
+
   it('does not compare miles with a walking speed', async () => {
     foundry.answers.move_token = () => ({ name: 'Goblin 1', from: { col: 0, row: 0 }, to: { col: 30, row: 0 }, distance: 90, units: 'miles', speed: 30 });
     const outcome = await executor().call('move_token', { character: 'Goblin 1', path: [{ col: 30, row: 0 }] });

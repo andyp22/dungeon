@@ -110,6 +110,8 @@ export interface Npc {
 export interface KnownPlace {
   name?: string | null | undefined;
   hex?: Square | null | undefined;
+  /** The map a hex is counted on. */
+  map?: { id: string; name: string } | null | undefined;
   holds: string;
 }
 
@@ -373,11 +375,19 @@ export function gameStore(db: Database, { worldId, userId }: ModuleClient) {
       .onConflictDoUpdate({ target: [npcs.worldId, npcs.userId, npcs.key], set: { ...known, updatedAt: sql`clock_timestamp()` } });
   }
 
-  async function savePlaceOf(into: Pick<Database, 'insert'>, { name, hex, holds }: KnownPlace) {
-    const known = { holds, ...(name != null && { name: name.trim() }), ...(hex && { col: hex.col, row: hex.row }) };
+  async function savePlaceOf(into: Pick<Database, 'select' | 'insert' | 'delete'>, { name, hex, map, holds }: KnownPlace) {
+    const known = { holds, ...(name != null && { name: name.trim() }), ...(hex && { col: hex.col, row: hex.row, map: map?.id, mapName: map?.name }) };
+    let key = hex ? `${map?.id ?? ''}:${hex.col},${hex.row}` : nameKey(name ?? '');
+    if (hex && name != null) {
+      // What was kept of it by its name alone is this place.
+      await into.delete(places).where(mine(places, eq(places.key, nameKey(name))));
+    } else if (!hex) {
+      const onMaps = await into.select({ key: places.key, name: places.name }).from(places).where(mine(places, isNotNull(places.col)));
+      key = onMaps.find((each) => each.name !== null && nameKey(each.name) === key)?.key ?? key;
+    }
     await into
       .insert(places)
-      .values({ ...game, key: hex ? `${hex.col},${hex.row}` : nameKey(name ?? ''), ...known })
+      .values({ ...game, key, ...known })
       .onConflictDoUpdate({ target: [places.worldId, places.userId, places.key], set: { ...known, updatedAt: sql`clock_timestamp()` } });
   }
 
@@ -897,12 +907,14 @@ export function gameStore(db: Database, { worldId, userId }: ModuleClient) {
     /** Those that were changed last, the latest at the end. */
     async places(limit: number): Promise<KnownPlace[]> {
       const rows = await db
-        .select({ name: places.name, col: places.col, row: places.row, holds: places.holds })
+        .select({ name: places.name, col: places.col, row: places.row, map: places.map, mapName: places.mapName, holds: places.holds })
         .from(places)
         .where(mine(places))
         .orderBy(desc(places.updatedAt), desc(places.seq))
         .limit(limit);
-      return rows.reverse().map(({ name, col, row, holds }) => ({ name, hex: col === null || row === null ? null : { col, row }, holds }));
+      return rows.reverse().map(({ name, col, row, map, mapName, holds }) => ({
+        name, hex: col === null || row === null ? null : { col, row }, map: map === null ? null : { id: map, name: mapName ?? '' }, holds,
+      }));
     },
 
     async campaign(): Promise<Campaign | null> {

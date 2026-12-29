@@ -8,6 +8,7 @@ import { agreementSchema } from './campaign';
 import { PLAN_PLAY_TOOLS } from './campaign-tools';
 import { monster, partyOf, weigh } from './encounter';
 import { FIGHT_TOOLS, comeOf } from './fight-tools';
+import { PLACES } from './prompt';
 import { describeRoll } from './rolls';
 import { Refused, type Target, type ToolDefinition, act, character, further_to, isUse, look, reason, save, shared, why } from './tool';
 
@@ -73,9 +74,36 @@ export const TOOLS: readonly ToolDefinition[] = [
         holds: z.string().min(1).max(2_000).describe('What is there, and what has happened to it'),
       })
       .refine(({ hex, name }) => hex ?? name, 'give the hex or the name of the place'),
+    // A hex says little without its map, which is the one that is shown.
+    check: async (ask, { hex }) => {
+      if (!hex) return;
+      const { scene } = await ask('read_scene', {});
+      if (!scene?.hexes) throw new Refused('Not kept: there is no hex map on the table to count that hex on. Show it, or give the name of the place instead');
+      return { map: { id: scene.id, name: scene.name } };
+    },
     run: async ({ savePlace }, place) => {
       await savePlace(place);
       return 'saved';
+    },
+  }),
+  look({
+    name: 'read_place',
+    description:
+      'Reads what you have kept of a hex or a named place with save_place. Use it for those that are listed as kept and not written out, before you decide what is there.',
+    schema: z
+      .strictObject({
+        hex: squareSchema.optional().describe('A hex of the map that is shown, as read_scene counts it'),
+        name: z.string().trim().min(1).max(100).optional().describe('What the place is called'),
+      })
+      .refine(({ hex, name }) => hex ?? name, 'give the hex or the name of the place'),
+    run: async (ask, { hex, name }, records) => {
+      const known = (await records?.places(PLACES)) ?? [];
+      const shown = hex && (await ask('read_scene', {})).scene?.id;
+      const found = known.filter((place) =>
+        hex
+          ? place.hex?.col === hex.col && place.hex.row === hex.row && (place.map?.id ?? shown) === shown
+          : place.name?.trim().toLowerCase() === name?.toLowerCase());
+      return { places: found.map(({ name: called, hex: at, map, holds }) => ({ ...(at && { hex: at }), ...(map && { map: map.name }), ...(called != null && { name: called }), holds })) };
     },
   }),
   save({

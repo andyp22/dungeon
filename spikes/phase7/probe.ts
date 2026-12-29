@@ -298,7 +298,7 @@ try {
         const g = globalThis as any;
         const [adventure] = await g.game.packs.get(collection).getDocuments();
         const all = [...adventure.tables].map((t: any) => (t.toObject ? t.toObject() : t));
-        const out = { tables: all.length, formulaFails: 0, facesWithoutARow: 0, tablesWithGaps: 0, facesWithTwoRows: 0, inline: {} as Record<string, number>, inlineFails: 0 };
+        const out = { links: {} as Record<string, number>, tables: all.length, formulaFails: 0, facesWithoutARow: 0, tablesWithGaps: 0, facesWithTwoRows: 0, inline: {} as Record<string, number>, inlineFails: 0 };
         for (const table of all) {
           let top = 0;
           try {
@@ -316,6 +316,13 @@ try {
           out.facesWithoutARow += gaps;
           if (gaps) out.tablesWithGaps++;
           for (const result of table.results) {
+            // What a row points to: only the shape of the id, and whether it is in the adventure.
+            const link: string | undefined = result.documentUuid;
+            if (link) {
+              const [first, ...rest] = link.split('.');
+              const shape = first === 'Compendium' ? 'compendium' : `world ${first}, ${[...adventure.tables, ...adventure.actors, ...adventure.items, ...adventure.journal, ...adventure.scenes].some((each: any) => each._id === rest[0]) ? 'held by the adventure' : 'not in it'}`;
+              out.links[shape] = (out.links[shape] ?? 0) + 1;
+            }
             for (const [, command, formula] of [result.name, result.text, result.description].filter(Boolean).join(' ').matchAll(/\[\[(\/\w+ )?([^\]]*)\]\]/g)) {
               const plain = /^[\dd+\-*/ ().]+$/.test(formula);
               const shape = `[[${command ?? ''}${plain ? formula.replace(/\d+/g, '#') : 'other'}]]`;

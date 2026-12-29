@@ -185,11 +185,14 @@ export const npcs = pgTable('npcs', {
 export const places = pgTable('places', {
   seq: seq(),
   ...game(),
-  /** The hex, or the name in lower case, by which it is known. */
+  /** The hex and its map, or the name in lower case, by which it is known. */
   key: text('key').notNull(),
   name: text('name'),
   col: integer('col'),
   row: integer('row'),
+  /** The scene a hex is counted on, and its name. */
+  map: text('map'),
+  mapName: text('map_name'),
   holds: text('holds').notNull(),
   updatedAt: timestamp('updated_at', { withTimezone: true }).notNull().defaultNow(),
 }, (t) => [unique('places_once').on(t.worldId, t.userId, t.key)]);

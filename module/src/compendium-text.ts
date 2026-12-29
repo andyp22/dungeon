@@ -62,8 +62,13 @@ function describeActor(actor: FoundryDocument, source: Data): string {
   const system = isData(source.system) ? source.system : {};
   const formula = shown(worked('attributes', 'hp', 'formula'));
   const items = list((actor as unknown as { items?: unknown }).items) as FoundryDocument[];
+  /** What a class item says of its level. Characters have no rating, so their levels are what they are judged by. */
+  const levelOf = (item: FoundryDocument) => (item.toObject() as { type?: string; system?: { levels?: number } });
+  const levels = items.reduce((sum, item) => sum + (levelOf(item).type === 'class' ? (levelOf(item).system?.levels ?? 0) : 0), 0);
+  const character = source.type === 'character';
   return lines(
     shown(source.type),
+    titled('Level', character ? shown(worked('details', 'level') || levels || undefined) : ''),
     titled('CR', shown(worked('details', 'cr') ?? inside(system, 'details', 'cr'))),
     `AC ${shown(worked('attributes', 'ac', 'value')) || 'unknown'}`,
     `HP ${shown(worked('attributes', 'hp', 'max')) || 'unknown'}${formula && ` (${formula})`}`,
@@ -73,11 +78,13 @@ function describeActor(actor: FoundryDocument, source: Data): string {
       .join('; '),
     ...facts({ movement: inside(system, 'attributes', 'movement'), senses: inside(system, 'attributes', 'senses') }),
     ...facts({ skills: inside(system, 'skills'), traits: system.traits, details: system.details, resources: system.resources, spells: system.spells })
-      .filter((fact) => !/^(details\.cr|skills\.\w+\.ability):/.test(fact)),
+      // A character's experience is what it has earned, and is not to be given out again.
+      .filter((fact) => !/^(details\.cr|skills\.\w+\.ability):/.test(fact) && !(character && /^details\.(xp|level)\b/.test(fact))),
     shown(inside(system, 'details', 'biography', 'value')),
     ...items.map((item) => {
       const data = item.toObject();
-      return `\n- ${shown(item.name)}\n${lines(...activities(item), shown(inside(data, 'system', 'description', 'value')))}`;
+      const { type, system: own } = levelOf(item);
+      return `\n- ${shown(item.name)}${type === 'class' && own?.levels ? ` (level ${own.levels})` : ''}\n${lines(...activities(item), shown(inside(data, 'system', 'description', 'value')))}`;
     }),
   );
 }

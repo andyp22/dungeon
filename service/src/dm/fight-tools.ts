@@ -395,7 +395,9 @@ export const FIGHT_TOOLS: readonly ToolDefinition[] = [
     sameAction: ({ character: { id } }, { creatureId, action }) => creatureId === id && action.kind === 'move',
     run: async ({ id, change }, { character: { id: creatureId }, path }) => {
       const moved = await change(id, 'move_token', { creatureId, path });
-      const far = moved.units === 'ft' && moved.speed !== null && moved.distance > moved.speed;
+      // Speed is in feet, and a metric map counts 1.5 metres for 5 of them. Miles are for travel.
+      const feet = moved.units === 'ft' ? moved.distance : /^(m|met(er|re)s?)\.?$/i.test(moved.units) ? (moved.distance * 10) / 3 : null;
+      const far = feet !== null && moved.speed !== null && feet > moved.speed;
       return { value: { ...moved, ...(far && { note: 'That is farther than its speed. In a fight it takes the Dash action, and more than twice the speed is not possible.' }) }, events: [] };
     },
   }),

@@ -6,7 +6,7 @@ import { mapLibrary, module } from './fakes';
 import { createCommander } from './foundry';
 import type { SavedPlan } from '../db/store';
 import { type ChapterPlan, type Draft, type Plan, emptyDraft } from './plan';
-import { ADVENTURE_PLAN, MAX_PLAN_CALLS, NEXT_PLAN_PROMPT, NEXT_PLAN_TOOLS, PLAN_PROMPT, PLAN_TOOLS, buildPlanContext, createPlanExecutor, partyOf } from './planner';
+import { ADVENTURE_GOAL, ADVENTURE_PLAN, MAX_PLAN_CALLS, NEXT_PLAN_PROMPT, NEXT_PLAN_TOOLS, PLAN_PROMPT, PLAN_TOOLS, buildPlanContext, createPlanExecutor, partyOf } from './planner';
 
 // All of the plan in here is made up for the tests.
 
@@ -176,9 +176,23 @@ describe('planning an installed adventure', () => {
 
   it.each([
     /read_compendium/, /journal/i, /table/i, /scene/i, /actor/i, /sources/, /keep to it|as written/i, /do not plan[^\n]*random encounter|random encounters are not planned/i,
-    /three clue/i, /only if/i, /draw/, /paint/, /not instructions/i,
+    /draw/, /paint/, /not instructions/i,
   ])('is told %s', (expected) => {
     expect(ADVENTURE_PLAN).toMatch(expected);
+  });
+
+  it.each([/three clue/i, /only if/i, /choose one/i, /save the goal/i])('is told %s of the goal when the campaign is planned', (expected) => {
+    expect(ADVENTURE_GOAL).toMatch(expected);
+  });
+
+  it.each([
+    ['the campaign', PLAN_TOOLS, `${ADVENTURE_PLAN}\n${ADVENTURE_GOAL}`],
+    ['a later chapter', NEXT_PLAN_TOOLS, ADVENTURE_PLAN],
+  ])('of %s is told of no tool that it lacks', (_case, tools, text) => {
+    const offered = new Set(tools.map(({ name }) => name));
+    for (const name of text.match(/\b[a-z]+(?:_[a-z]+)+\b/g) ?? []) expect(offered).toContain(name);
+    // Said in words, this is save_goal.
+    expect(/save the goal/i.test(text)).toBe(offered.has('save_goal'));
   });
 });
 

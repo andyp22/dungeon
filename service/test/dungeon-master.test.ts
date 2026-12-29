@@ -9,7 +9,7 @@ import { type GameStore, gameStore } from '../src/db/store';
 import { ENDED_UNTOLD, GAVE_UP, LOST, MAPS_WANTED, NEXT_PLANNED, NEXT_PLANNING, NEXT_PLAN_FAILED, NOTHING_YET, PLANNED, PLANNING as NOTICE, PLAN_FAILED, createDungeonMaster } from '../src/dm/dungeon-master';
 import { type FakeStep, createFakeProvider } from '../src/dm/providers/fake';
 import type { MemoryLimits } from '../src/dm/memory';
-import { ADVENTURE_PLAN, NEXT_PLAN_PROMPT, NEXT_PLAN_TOOLS, PLAN_PROMPT, PLAN_TOOLS } from '../src/dm/planner';
+import { ADVENTURE_GOAL, ADVENTURE_PLAN, NEXT_PLAN_PROMPT, NEXT_PLAN_TOOLS, PLAN_PROMPT, PLAN_TOOLS } from '../src/dm/planner';
 import { FROM_ADVENTURE, FROM_PLAN, NO_PLAN, SESSION_ZERO, SYSTEM_PROMPT } from '../src/dm/prompt';
 import type { DmProvider } from '../src/dm/providers/types';
 import { openEmptyTestDatabase } from './database';
@@ -429,7 +429,7 @@ describe('a world with no campaign', () => {
     const { dm, requests } = start([[{ tool: 'start_campaign', input: { ...agreement, adventure } }, { text: 'Agreed.' }], WHOLE, OPENING]);
     await dm.receive(chat('Yes, that one'), GAME);
     await posted(4);
-    expect(requests[1]?.system).toBe(`${PLAN_PROMPT}\n\n${ADVENTURE_PLAN}`);
+    expect(requests[1]?.system).toBe(`${PLAN_PROMPT}\n\n${ADVENTURE_PLAN}\n${ADVENTURE_GOAL}`);
     expect(requests[1]?.context).toContain(adventure);
     expect(requests[2]?.system).toBe(`${PLANNED_SYSTEM}\n\n${FROM_ADVENTURE}`);
   });

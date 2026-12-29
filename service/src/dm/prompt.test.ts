@@ -130,6 +130,16 @@ describe('the context', () => {
     expect(text).not.toContain('Bob');
   });
 
+  it('lists the places too old to be written out, so that none is taken for unvisited', () => {
+    const map = { id: 'scene00000000001', name: 'Vale' };
+    const old = [{ map, hex: { col: 1, row: 2 }, holds: 'x' }, { map, hex: { col: 3, row: 4 }, holds: 'y' }, { name: 'Old Mill', hex: null, holds: 'z' }];
+    const newer = Array.from({ length: 30 }, (_, row) => ({ map, hex: { col: 9, row }, holds: 'long '.repeat(400) }));
+    const text = context({ places: [...old, ...newer] });
+    expect(text).toContain('{"map":"Vale","hexes":["1,2","3,4"');
+    expect(text).toContain('{"places":["Old Mill"]}');
+    expect(text).toMatch(/read_place/);
+  });
+
   it('gives the DM what places turned out to hold', () => {
     const text = context({ places: [{ hex: { col: 3, row: 4 }, holds: 'A ruined tower' }, { name: 'The Old Mill', hex: null, holds: 'Empty' }] });
     expect(text).toContain('## What places turned out to hold (secret)\n{"hex":{"col":3,"row":4},"holds":"A ruined tower"}\n{"name":"The Old Mill","holds":"Empty"}');

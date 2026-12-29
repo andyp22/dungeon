@@ -180,6 +180,16 @@ describe('a monster', () => {
     vi.unstubAllGlobals();
   });
 
+  it('gives a character its level, and nothing of what it has earned', async () => {
+    const fighter = doc('Fighter', { type: 'class', system: { levels: 7 } });
+    const hero = doc('Hero', { type: 'character', system: { details: { xp: { value: 23000 } } } }, { items: [fighter], system: { details: { level: 7 } } });
+    const at = createLibrary({ packs: () => [pack('mod.cast', 'Actor', [hero])] as never, unticked: () => [] });
+    const { text } = await at.read({ entry: `Compendium.mod.cast.Actor.${hero._id}`, page: 1 });
+    expect(text).toContain('Level: 7');
+    expect(text).toContain('Fighter (level 7)');
+    expect(text).not.toMatch(/23000|xp/i);
+  });
+
   it('is told from a character, whose experience is what it has earned', async () => {
     const hero = doc('Hero', { type: 'character' }, { system: { details: { xp: { value: 900 } } } });
     const at = createLibrary({ packs: () => [pack('mod.cast', 'Actor', [hero])] as never, unticked: () => [] });

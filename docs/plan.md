@@ -34,7 +34,7 @@ keeper     in service/: a headless browser (Playwright) logged in as the DM user
 - **Hidden DM rolls** are plain `Roll`s from the formula. `dnd5e` attack and damage rolls update the weapon, which players receive, even when no chat message is posted.
 
 ### DM tools (first set)
-`read_scene`, `search_compendium`, `request_roll`, `roll_npc`, `use_item`, `apply_damage`, `set_condition`, `move_token`, `start_combat`, `next_turn`, `activate_scene`, `spawn_tokens`, `reveal_journal`, `grant_reward`, `add_gm_note`, `update_npc`. No arbitrary script execution. Phase 6 added `start_campaign`, `plan_campaign`, `read_encounter`, `find_clue`, `complete_chapter` and `search_maps`, and the planning turn has saving tools of its own ([phase-6.md](phase-6.md)). Phase 6a added `create_map` and `unlock_door` ([phase-6a.md](phase-6a.md)). Phase 7 added `roll_table`, `save_place`, `rate_encounter` and `reveal_label` ([phase-7.md](phase-7.md)).
+`read_scene`, `search_compendium`, `request_roll`, `roll_npc`, `use_item`, `apply_damage`, `set_condition`, `move_token`, `start_combat`, `next_turn`, `activate_scene`, `spawn_tokens`, `reveal_journal`, `grant_reward`, `add_gm_note`, `update_npc`. No arbitrary script execution. Phase 6 added `start_campaign`, `plan_campaign`, `read_encounter`, `find_clue`, `complete_chapter` and `search_maps`, and the planning turn has saving tools of its own ([phase-6.md](phase-6.md)). Phase 6a added `create_map` and `unlock_door` ([phase-6a.md](phase-6a.md)). Phase 7 added `roll_table`, `save_place`, `rate_encounter`, `read_place` and `reveal_label` ([phase-7.md](phase-7.md)).
 
 **Retries:** every command carries an id. The module records applied ids and returns the stored result, so a retried turn cannot damage, spawn or reward twice.
 

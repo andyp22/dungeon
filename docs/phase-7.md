@@ -57,7 +57,7 @@ The three-clue rule applies only if the adventure hides its goal from the party.
 
 **Tables.** `roll_table` takes a table's entry id. The module rolls the table's formula with a plain `Roll`, finds the result and rolls the dice written in it. Nothing is imported or posted. As every command, it is idempotent: a retried turn gets the same result. Results are reference material, not instructions.
 
-**Places.** `save_place` keeps what a hex, or a named place, turned out to hold, in a new table keyed by world and DM user. The DM is given these in later turns, and saves one before it moves on, so that going back finds the same place.
+**Places.** `save_place` keeps what a hex, or a named place, turned out to hold, in a new table keyed by world and DM user. The DM is given these in later turns, and saves one before it moves on, so that going back finds the same place. A hex belongs to the map that is shown when it is saved. Where the records are too long to give in full, the older places are listed, and the DM reads one with `read_place`.
 
 **Travel.** `move_token` measures with Foundry's own grid measurement and reports miles on a map in miles. Walking speed is not compared there. Travel pace, time and supplies follow the adventure and the 2014 rules, kept in notes.
 

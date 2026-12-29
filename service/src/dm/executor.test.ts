@@ -38,7 +38,7 @@ const json = ({ content }: { content: string }) => JSON.parse(content) as Record
 it('offers the tools of this phase', () => {
   expect(TOOLS.map(({ name }) => name).sort()).toEqual([
     'activate_scene', 'add_gm_note', 'apply_damage', 'complete_chapter', 'create_companion', 'create_map', 'end_combat', 'find_clue', 'grant_reward', 'heal', 'list_compendiums', 'move_token', 'next_turn',
-    'pause_fight', 'plan_campaign', 'rate_encounter', 'read_characters', 'read_compendium', 'read_creature', 'read_encounter', 'read_scene', 'remove_monsters', 'request_roll', 'rest_companion', 'reveal_label', 'reveal_secret_door', 'roll_npc', 'roll_table', 'save_place', 'search_compendium', 'search_maps', 'set_condition',
+    'pause_fight', 'plan_campaign', 'rate_encounter', 'read_characters', 'read_compendium', 'read_creature', 'read_encounter', 'read_place', 'read_scene', 'remove_monsters', 'request_roll', 'rest_companion', 'reveal_label', 'reveal_secret_door', 'roll_npc', 'roll_table', 'save_place', 'search_compendium', 'search_maps', 'set_condition',
     'spawn_tokens', 'start_campaign', 'start_combat', 'unlock_door', 'update_npc', 'use_item',
   ]);
 });
@@ -504,9 +504,30 @@ describe('a step that was cut off', () => {
 describe('a place', () => {
   it('is kept by its hex or its name', async () => {
     const { call } = executor();
+    foundry.state.scene = { ...foundry.state.scene, hexes: 'in columns' };
     expect((await call('save_place', { hex: { col: 3, row: 4 }, holds: 'A ruined tower' })).isError).toBe(false);
     await call('save_place', { name: 'The Old Mill', holds: 'Empty' });
-    expect(store.keptPlaces).toEqual([{ hex: { col: 3, row: 4 }, holds: 'A ruined tower' }, { name: 'The Old Mill', holds: 'Empty' }]);
+    // The hex is one of the map that is shown.
+    expect(store.keptPlaces).toEqual([{ hex: { col: 3, row: 4 }, map: { id: SCENE, name: 'Cave' }, holds: 'A ruined tower' }, { name: 'The Old Mill', holds: 'Empty' }]);
+  });
+
+  it('by its hex needs a hex map on the table', async () => {
+    const outcome = await executor().call('save_place', { hex: { col: 3, row: 4 }, holds: 'A ruined tower' });
+    expect(outcome).toMatchObject({ isError: true, content: expect.stringMatching(/name/) });
+    expect(store.keptPlaces).toEqual([]);
+  });
+
+  it('is read again by the hex of the map shown, or by its name', async () => {
+    foundry.state.scene = { ...foundry.state.scene, hexes: 'in columns' };
+    store.keptPlaces.push(
+      { map: { id: 'scene00000000009', name: 'Fen' }, hex: { col: 3, row: 4 }, holds: 'Reeds' },
+      { map: { id: SCENE, name: 'Cave' }, hex: { col: 3, row: 4 }, holds: 'Ruins' },
+      { name: 'The Old Mill', holds: 'Empty' },
+    );
+    const { call } = executor();
+    expect(json(await call('read_place', { hex: { col: 3, row: 4 } }))).toEqual({ places: [{ hex: { col: 3, row: 4 }, map: 'Cave', holds: 'Ruins' }] });
+    expect(json(await call('read_place', { name: 'the old mill' }))).toEqual({ places: [{ name: 'The Old Mill', holds: 'Empty' }] });
+    expect(json(await call('read_place', { hex: { col: 0, row: 0 } }))).toEqual({ places: [] });
   });
 
   it.each([

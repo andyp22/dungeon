@@ -55,6 +55,7 @@ export function memory() {
     rolls,
     saved: null as SavedPlan | null,
     plan: vi.fn(() => Promise.resolve(store.saved)),
+    places: (limit: number) => Promise.resolve(places.slice(-limit)),
     mapFile: vi.fn((_hash: string, kind: string) => Promise.resolve(`${'0'.repeat(32)}.${kind}`)),
     found: [] as string[],
     drawn: [] as DrawnMap[],
@@ -143,7 +144,7 @@ export function memory() {
 export function module() {
   const applied = new Map<string, unknown>();
   const creatures: Creature[] = [TORDEK, MIALEE, MIRA, ...GOBLINS];
-  const state = { fight: null as Fight | null, scene: { id: SCENE, name: 'Cave', columns: 20, rows: 15, perSquare: 5, units: 'ft', map: null as string | null, secretDoors: [] as { id: string; at: Place }[], lockedDoors: [] as { id: string; at: Place }[], labels: undefined as { id: string; text: string; at: Place; shown: boolean }[] | undefined } };
+  const state = { fight: null as Fight | null, scene: { id: SCENE, name: 'Cave', columns: 20, rows: 15, perSquare: 5, units: 'ft', map: null as string | null, secretDoors: [] as { id: string; at: Place }[], lockedDoors: [] as { id: string; at: Place }[], labels: undefined as { id: string; text: string; at: Place; shown: boolean }[] | undefined, hexes: undefined as string | undefined } };
   const answers: Record<string, (args: never) => unknown> = {
     read_characters: () => ({ characters: [], leftOut: 0 }),
     read_scene: () => ({ scene: state.scene, scenes: [{ id: SCENE, name: 'Cave' }], creatures, leftOut: 0, fight: state.fight }),
