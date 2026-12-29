@@ -143,6 +143,14 @@ export const commands = {
     }),
     data: z.strictObject({ roll: rollSchema }),
   },
+  /**
+   * Rolls a table of a compendium, unseen, and gives the one result, with the dice written in it
+   * rolled. Nothing is imported or posted.
+   */
+  roll_table: {
+    args: z.strictObject({ entry: z.string().max(LIMITS.name) }),
+    data: z.strictObject({ name: title, total: z.number(), text: z.string().max(LIMITS.pageText) }),
+  },
   /** The characters that players own, and the companions. */
   read_characters: {
     args: z.strictObject({}),
@@ -229,7 +237,13 @@ export const commands = {
     args: z.strictObject({}),
     data: z.strictObject({
       scene: z.strictObject({
-        id: foundryIdSchema, name: title, columns: z.number(), rows: z.number(), feetPerSquare: z.number(),
+        id: foundryIdSchema, name: title, columns: z.number(), rows: z.number(),
+        /** How far it is across one square or hex, in `units`: ft, or such as miles on a map of a country. */
+        perSquare: z.number(), units: title,
+        /** Of a hex map: how its hexes lie. */
+        hexes: title.optional(),
+        /** The words written on the map it was copied from, where, and whether players see them yet. */
+        labels: z.array(z.strictObject({ id: foundryIdSchema, text: title, at: placeSchema, shown: z.boolean() })).max(LIMITS.creatures).optional(),
         /** The file of the picture, if the scene was made of a map. */
         map: mapFileSchema.nullable(),
         /** Those nobody has found, each at a square that touches it. For the DM alone. */
@@ -262,6 +276,11 @@ export const commands = {
     args: z.strictObject({ sceneId: foundryIdSchema, doorId: foundryIdSchema }),
     data: z.strictObject({ at: placeSchema, locked: z.boolean() }),
   },
+  /** Draws one of the words of the map it was copied from, for everyone. One that is there already stays as it is. */
+  reveal_label: {
+    args: z.strictObject({ sceneId: foundryIdSchema, labelId: foundryIdSchema }),
+    data: z.strictObject({ text: title, at: placeSchema }),
+  },
   /** Unlocks a locked door, which stays shut. One that is unlocked already stays so. */
   unlock_door: {
     args: z.strictObject({ sceneId: foundryIdSchema, doorId: foundryIdSchema }),
@@ -292,7 +311,7 @@ export const commands = {
   /** Walks a token along straight lines from square to square. Refused where a wall or someone else is in the way. */
   move_token: {
     args: z.strictObject({ creatureId: creatureIdSchema, path: z.array(squareSchema).min(1).max(LIMITS.path) }),
-    data: z.strictObject({ name: title, from: placeSchema, to: placeSchema, feet: z.number(), speed: z.number().nullable() }),
+    data: z.strictObject({ name: title, from: placeSchema, to: placeSchema, distance: z.number(), units: title, speed: z.number().nullable() }),
   },
   /** Starts a fight. Rolls initiative, unseen, for those it is not given for. */
   start_combat: {

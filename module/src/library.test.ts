@@ -156,6 +156,45 @@ describe('a monster', () => {
     expect(unrated).not.toHaveProperty('cr');
     expect(unrated).not.toHaveProperty('xp');
   });
+
+  it('is read with the numbers dnd5e works out, though an Adventure holds its actors without them', async () => {
+    // Foundry 13.351 gives the actors inside an Adventure no class of the system, so nothing is derived.
+    const bare = doc('Beast', { type: 'npc', system: { details: { cr: 3 } } }, { system: { details: { cr: 3 } } });
+    const built: object[] = [];
+    class SystemActor {
+      type = 'npc';
+      system = { attributes: { ac: { value: 17 } }, details: { cr: 3, xp: { value: 700 } } };
+      constructor(private data: object) {
+        built.push(data);
+      }
+      toObject = () => structuredClone(this.data);
+    }
+    vi.stubGlobal('CONFIG', { Actor: { documentClass: SystemActor } });
+    const hoard = pack('adv.hoard', 'Adventure', [doc('The Hoard', {}, { actors: new Set([bare]) })]);
+    const at = createLibrary({ packs: () => [hoard] as never, unticked: () => [] });
+    const [hit] = (await at.search({ query: 'beast', page: 1 })).hits;
+    const read = await at.read({ entry: hit?.entry ?? '', page: 1 });
+    expect(read).toMatchObject({ name: 'The Hoard > Beast', cr: 3, xp: 700 });
+    expect(read.text).toContain('AC 17');
+    expect(built).toEqual([bare.toObject()]);
+    vi.unstubAllGlobals();
+  });
+
+  it('gives a character its level, and nothing of what it has earned', async () => {
+    const fighter = doc('Fighter', { type: 'class', system: { levels: 7 } });
+    const hero = doc('Hero', { type: 'character', system: { details: { xp: { value: 23000 } } } }, { items: [fighter], system: { details: { level: 7 } } });
+    const at = createLibrary({ packs: () => [pack('mod.cast', 'Actor', [hero])] as never, unticked: () => [] });
+    const { text } = await at.read({ entry: `Compendium.mod.cast.Actor.${hero._id}`, page: 1 });
+    expect(text).toContain('Level: 7');
+    expect(text).toContain('Fighter (level 7)');
+    expect(text).not.toMatch(/23000|xp/i);
+  });
+
+  it('is told from a character, whose experience is what it has earned', async () => {
+    const hero = doc('Hero', { type: 'character' }, { system: { details: { xp: { value: 900 } } } });
+    const at = createLibrary({ packs: () => [pack('mod.cast', 'Actor', [hero])] as never, unticked: () => [] });
+    expect(await at.read({ entry: `Compendium.mod.cast.Actor.${hero._id}`, page: 1 })).not.toHaveProperty('xp');
+  });
 });
 
 describe('reading', () => {

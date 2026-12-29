@@ -181,6 +181,22 @@ export const npcs = pgTable('npcs', {
   updatedAt: timestamp('updated_at', { withTimezone: true }).notNull().defaultNow(),
 }, (t) => [unique('npcs_once').on(t.worldId, t.userId, t.key)]);
 
+/** What the DM has found or made up of the places of the world. Never sent to Foundry. */
+export const places = pgTable('places', {
+  seq: seq(),
+  ...game(),
+  /** The hex and its map, or the name in lower case, by which it is known. */
+  key: text('key').notNull(),
+  name: text('name'),
+  col: integer('col'),
+  row: integer('row'),
+  /** The scene a hex is counted on, and its name. */
+  map: text('map'),
+  mapName: text('map_name'),
+  holds: text('holds').notNull(),
+  updatedAt: timestamp('updated_at', { withTimezone: true }).notNull().defaultNow(),
+}, (t) => [unique('places_once').on(t.worldId, t.userId, t.key)]);
+
 /** The campaign of a game, of which there is one at most. */
 export const campaigns = pgTable('campaigns', {
   seq: seq(),

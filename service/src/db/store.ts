@@ -1,5 +1,5 @@
 import { type Dungeon, GENERATOR, type Layout, layOut } from '@dungeon/mapgen';
-import type { Fight, PlayerAction, RollData, RollLacks } from '@dungeon/shared';
+import type { Fight, PlayerAction, RollData, RollLacks, Square } from '@dungeon/shared';
 import { randomBytes } from 'node:crypto';
 import { type SQL, and, asc, desc, eq, gt, gte, inArray, isNotNull, isNull, ne, or, sql } from 'drizzle-orm';
 import type { PgColumn } from 'drizzle-orm/pg-core';
@@ -10,7 +10,7 @@ import type { Agreement } from '../dm/campaign';
 import type { TokenCounts } from '../dm/providers/types';
 import type { AskedRoll, Verdict } from '../dm/rolls';
 import type { Database } from './client';
-import { type TurnKind, campaigns, chapters, clues, drawnMaps, encounters, events, gmNotes, mapFiles, mapWishes, npcs, playerActions, playerMessages, rollRequests, summaries, tokenUsage, toolCalls, turns } from './schema';
+import { type TurnKind, campaigns, chapters, clues, drawnMaps, encounters, events, gmNotes, mapFiles, mapWishes, npcs, places, playerActions, playerMessages, rollRequests, summaries, tokenUsage, toolCalls, turns } from './schema';
 
 /** What waits beyond this is left to the next turn. */
 export const MESSAGES_PER_TURN = 20;
@@ -106,6 +106,15 @@ export interface Npc {
   agenda?: string | null | undefined;
 }
 
+/** What the DM knows of a hex or a named place. */
+export interface KnownPlace {
+  name?: string | null | undefined;
+  hex?: Square | null | undefined;
+  /** The map a hex is counted on. */
+  map?: { id: string; name: string } | null | undefined;
+  holds: string;
+}
+
 /** A note of the DM's, with the turn that saved it. */
 export interface Note {
   turnId: string;
@@ -196,6 +205,8 @@ export interface GameChanges {
   addNote: (text: string) => Promise<void>;
   /** Makes a person known, or changes what is given of one. */
   saveNpc: (npc: Npc) => Promise<void>;
+  /** In place of what was known of that hex or name. */
+  savePlace: (place: KnownPlace) => Promise<void>;
   /** Starts the campaign of this game and asks for its plan. False, and nothing changes, if there is one. */
   startCampaign: (agreement: Agreement) => Promise<boolean>;
   /** Marks a clue as found. If there is none of that name, gives the names there are. */
@@ -362,6 +373,22 @@ export function gameStore(db: Database, { worldId, userId }: ModuleClient) {
       .insert(npcs)
       .values({ ...game, key: nameKey(name), name: name.trim(), ...known })
       .onConflictDoUpdate({ target: [npcs.worldId, npcs.userId, npcs.key], set: { ...known, updatedAt: sql`clock_timestamp()` } });
+  }
+
+  async function savePlaceOf(into: Pick<Database, 'select' | 'insert' | 'delete'>, { name, hex, map, holds }: KnownPlace) {
+    const known = { holds, ...(name != null && { name: name.trim() }), ...(hex && { col: hex.col, row: hex.row, map: map?.id, mapName: map?.name }) };
+    let key = hex ? `${map?.id ?? ''}:${hex.col},${hex.row}` : nameKey(name ?? '');
+    if (hex && name != null) {
+      // What was kept of it by its name alone is this place.
+      await into.delete(places).where(mine(places, eq(places.key, nameKey(name))));
+    } else if (!hex) {
+      const onMaps = await into.select({ key: places.key, name: places.name }).from(places).where(mine(places, isNotNull(places.col)));
+      key = onMaps.find((each) => each.name !== null && nameKey(each.name) === key)?.key ?? key;
+    }
+    await into
+      .insert(places)
+      .values({ ...game, key, ...known })
+      .onConflictDoUpdate({ target: [places.worldId, places.userId, places.key], set: { ...known, updatedAt: sql`clock_timestamp()` } });
   }
 
   /** The chapter now: the first that has not ended. Undefined once the campaign is over. */
@@ -623,6 +650,7 @@ export function gameStore(db: Database, { worldId, userId }: ModuleClient) {
             await tx.update(turns).set({ paused: true }).where(thisTurn(turnId));
           },
           saveNpc: (npc) => savePerson(tx, npc),
+          savePlace: (place) => savePlaceOf(tx, place),
           requestPlan: async () => {
             const campaign = await heldCampaign(tx);
             if (!campaign || campaign.planRequestedAt) return false;
@@ -874,6 +902,19 @@ export function gameStore(db: Database, { worldId, userId }: ModuleClient) {
         .orderBy(desc(npcs.updatedAt), desc(npcs.seq))
         .limit(limit);
       return rows.reverse();
+    },
+
+    /** Those that were changed last, the latest at the end. */
+    async places(limit: number): Promise<KnownPlace[]> {
+      const rows = await db
+        .select({ name: places.name, col: places.col, row: places.row, map: places.map, mapName: places.mapName, holds: places.holds })
+        .from(places)
+        .where(mine(places))
+        .orderBy(desc(places.updatedAt), desc(places.seq))
+        .limit(limit);
+      return rows.reverse().map(({ name, col, row, map, mapName, holds }) => ({
+        name, hex: col === null || row === null ? null : { col, row }, map: map === null ? null : { id: map, name: mapName ?? '' }, holds,
+      }));
     },
 
     async campaign(): Promise<Campaign | null> {

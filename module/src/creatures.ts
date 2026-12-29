@@ -39,9 +39,13 @@ export const tokenCreatureId = (token: FoundryToken) => (token.actorLink && toke
 /** Turns pixels into squares and back. Rows and columns of a hex map count from the same corner. */
 export function squares({ grid, dimensions: { sceneX, sceneY, sceneWidth, sceneHeight } }: FoundryScene) {
   const corner = grid.isHexagonal ? grid.getOffset({ x: sceneX + grid.size / 2, y: sceneY + grid.size / 2 }) : { i: 0, j: 0 };
+  // Hexes overlap, so more of them fit than the size of one says. The last is at the far corner.
+  const last = grid.isHexagonal ? grid.getOffset({ x: sceneX + sceneWidth - 1, y: sceneY + sceneHeight - 1 }) : null;
   return {
-    columns: Math.round(sceneWidth / grid.size),
-    rows: Math.round(sceneHeight / grid.size),
+    columns: last ? last.j - corner.j + 1 : Math.round(sceneWidth / grid.size),
+    rows: last ? last.i - corner.i + 1 : Math.round(sceneHeight / grid.size),
+    /** As Foundry knows a square, for its own measurements. */
+    offset: ({ col, row }: { col: number; row: number }) => ({ i: row + corner.i, j: col + corner.j }),
     at({ x, y }: FoundryPoint) {
       if (!grid.isHexagonal) return { col: Math.round((x - sceneX) / grid.size), row: Math.round((y - sceneY) / grid.size) };
       const { i, j } = grid.getOffset({ x: x + grid.size / 2, y: y + grid.size / 2 });
@@ -59,6 +63,16 @@ export function squares({ grid, dimensions: { sceneX, sceneY, sceneWidth, sceneH
       return { x, y };
     },
   };
+}
+export const unitsOf = ({ grid: { units } }: FoundryScene) => (!units || /^(ft|feet|foot)\.?$/i.test(units) ? 'ft' : named(units));
+
+/** Which of the columns or rows of a hex map are shifted, without which its squares say little. */
+function lie(scene: FoundryScene) {
+  const map = squares(scene);
+  const [first, right, below] = [map.point({ col: 0, row: 0 }), map.point({ col: 1, row: 0 }), map.point({ col: 0, row: 1 })];
+  return right.y === first.y
+    ? `in rows; those with an ${below.x > first.x ? 'odd' : 'even'} row sit half a hex further right`
+    : `in columns; those with an ${right.y > first.y ? 'odd' : 'even'} col sit half a hex lower`;
 }
 /** `token.x` follows the animation, so the source is read. */
 export const placeOf = (token: FoundryToken) => squares(token.parent).at(token._source);
@@ -151,7 +165,7 @@ export function readScene(): CommandData<'read_scene'> {
   });
   const creatures = readable.slice(0, LIMITS.creatures);
   return {
-    scene: scene && { id: scene.id, map: mapFileSchema.safeParse(flagOf(scene, 'map')).data ?? null, name: named(scene.name), columns: squares(scene).columns, rows: squares(scene).rows, feetPerSquare: scene.grid.distance, secretDoors: doorsThat(scene, ({ door }) => door === SECRET_DOOR), lockedDoors: doorsThat(scene, ({ door, ds }) => door === DOOR && ds === LOCKED) },
+    scene: scene && { id: scene.id, map: mapFileSchema.safeParse(flagOf(scene, 'map')).data ?? null, name: named(scene.name), columns: squares(scene).columns, rows: squares(scene).rows, perSquare: scene.grid.distance, units: unitsOf(scene), ...(scene.grid.isHexagonal && { hexes: lie(scene) }), secretDoors: doorsThat(scene, ({ door }) => door === SECRET_DOOR), lockedDoors: doorsThat(scene, ({ door, ds }) => door === DOOR && ds === LOCKED) },
     scenes: [...game.scenes].slice(0, LIMITS.creatures).map(({ id, name }) => ({ id, name: named(name) })),
     creatures,
     leftOut: everyone.size - creatures.length,

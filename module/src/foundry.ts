@@ -6,12 +6,13 @@ import { type ChatLogEntry, isTyped, toChatHtml } from './chat';
 import { removeMonsters } from './cleanup';
 import { endCombat, nextTurn, passDefeated, startCombat } from './combat';
 import { describe, paginate } from './compendium-text';
-import { findCreature, kindOf, named, readFight, readScene } from './creatures';
+import { findCreature, kindOf, named, readFight } from './creatures';
 import { rollForCreature, useItem } from './items';
 import { type Library, createLibrary } from './library';
+import { rollTable } from './tables';
 import { Rejection } from './rejection';
 import { rollData } from './rolls';
-import { activateScene, createCompanion, moveToken, revealDoor, spawn, unlockDoor } from './scenes';
+import { activateScene, createCompanion, moveToken, readSceneWithLabels, revealDoor, revealLabel, spawn, unlockDoor } from './scenes';
 import { readQuietSeconds, readUnticked } from './settings';
 
 /** The commands that change the sheet of a creature. */
@@ -21,7 +22,7 @@ type ReadCommand = Extract<Command, { name: 'read_scene' | 'read_creature' }>;
 /** The commands of scenes, fights and those the DM plays. */
 type TableCommand = Extract<
   Command,
-  { name: 'activate_scene' | 'reveal_door' | 'unlock_door' | 'spawn' | 'create_companion' | 'move_token' | 'start_combat' | 'next_turn' | 'end_combat' | 'remove_monsters' | 'use_item' | 'roll_for' }
+  { name: 'activate_scene' | 'reveal_door' | 'unlock_door' | 'reveal_label' | 'spawn' | 'create_companion' | 'move_token' | 'start_combat' | 'next_turn' | 'end_combat' | 'remove_monsters' | 'use_item' | 'roll_for' }
 >;
 
 /** Everything the bridge needs from Foundry, so that unit tests can replace it. */
@@ -42,11 +43,13 @@ export interface Foundry {
   closeRollRequest(args: CommandArgs<'close_roll_request'>): Promise<CommandData<'close_roll_request'>>;
   /** Rolls, unless a roll with this id was shown before. */
   rollDice(id: string, args: CommandArgs<'roll_dice'>): Promise<CommandData<'roll_dice'>>;
+  /** Unseen. */
+  rollTable(args: CommandArgs<'roll_table'>): Promise<CommandData<'roll_table'>>;
   readCharacters(): CommandData<'read_characters'>;
   changeCharacter(command: CharacterCommand): Promise<CommandData<CharacterCommand['name']>>;
   library: Pick<Library, 'list' | 'search' | 'read'>;
   table: {
-    read(command: ReadCommand): CommandData<ReadCommand['name']>;
+    read(command: ReadCommand): Promise<CommandData<ReadCommand['name']>>;
     run(command: TableCommand): Promise<CommandData<TableCommand['name']>>;
   };
   /** How long the DM is to wait for a player who acts in Foundry. */
@@ -274,6 +277,7 @@ export function currentFoundry(changed: () => void = () => {}): Foundry {
       return { found: !!card };
     },
     rollDice,
+    rollTable: (args) => rollTable(args, library),
     readCharacters: () => readCharacters(game.actors, game.users),
     async changeCharacter({ name, args }) {
       const found = findCreature(args.actorId);
@@ -296,7 +300,7 @@ export function currentFoundry(changed: () => void = () => {}): Foundry {
     },
     library,
     table: {
-      read: (command) => (command.name === 'read_scene' ? readScene() : readCreature(command.args)),
+      read: async (command) => (command.name === 'read_scene' ? readSceneWithLabels(library) : readCreature(command.args)),
        
       run: async ({ id, name, args }) => {
         switch (name) {
@@ -306,6 +310,8 @@ export function currentFoundry(changed: () => void = () => {}): Foundry {
             return revealDoor(args);
           case 'unlock_door':
             return unlockDoor(args);
+          case 'reveal_label':
+            return revealLabel(args, library);
           case 'spawn':
             return spawn(id, args, library);
           case 'create_companion':

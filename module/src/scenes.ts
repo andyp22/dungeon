@@ -1,5 +1,5 @@
-import { type CommandArgs, type CommandData, MAPS_FOLDER, MODULE_ID, type MapScene, type Square, squareSchema } from '@dungeon/shared';
-import { CLOSED, DOOR, LOCKED, SECRET_DOOR, activeScene, besideWall, findCreature, flagOf, inParty, named, placeOf, squares, startedCombat, tokenCreatureId } from './creatures';
+import { type CommandArgs, type CommandData, LIMITS, MAPS_FOLDER, MODULE_ID, type MapScene, type Square, squareSchema } from '@dungeon/shared';
+import { CLOSED, DOOR, LOCKED, SECRET_DOOR, activeScene, besideWall, findCreature, flagOf, inParty, named, placeOf, readScene, squares, startedCombat, tokenCreatureId, unitsOf } from './creatures';
 import type { Library } from './library';
 import { Rejection } from './rejection';
 import { withoutSecrets } from './sheets';
@@ -40,6 +40,11 @@ const WALLS: Record<MapScene['walls'][number]['kind'], object> = {
   locked: { door: DOOR, ds: LOCKED },
 };
 const FEET = 5;
+
+/** A scene with no light of its own would show a character without darkvision nothing at all. */
+function lighting({ globalLight, ...environment }: { globalLight?: { enabled?: boolean } } = {}, lights: unknown[]) {
+  return { ...environment, globalLight: { ...globalLight, enabled: Boolean(globalLight?.enabled) || !lights.length } };
+}
 
 /**
  * The scene of a map, made when it is first shown and found again by the random name of its picture.
@@ -84,12 +89,13 @@ async function sceneFor(args: CommandArgs<'activate_scene'>, library: Pick<Libra
   const copied = [...game.scenes].find((scene) => flagOf(scene, 'copyOf') === entry);
   if (copied) return copied;
   const data = game.scenes.fromCompendium(document);
+  const lights = visible(data.lights);
   // Every player's client is sent all of a scene, hidden or not, so what could tell of the adventure stays behind.
   // Secret doors come along: Foundry draws them as walls for players.
   const made = await Scene.implementation.create({
     ...data,
     active: false, tokens: [], notes: [], regions: [], drawings: [], templates: [], journal: null, journalEntryPage: null, playlist: null, playlistSound: null,
-    walls: visible(data.walls), tiles: visible(data.tiles), lights: visible(data.lights), sounds: visible(data.sounds), flags: { [MODULE_ID]: { copyOf: entry } },
+    walls: visible(data.walls), tiles: visible(data.tiles), lights, environment: lighting(data.environment as Parameters<typeof lighting>[0], lights), sounds: visible(data.sounds), flags: { [MODULE_ID]: { copyOf: entry } },
   });
   if (!made) throw new Error('Foundry did not make the scene');
   return made;
@@ -100,6 +106,53 @@ export async function activateScene(args: CommandArgs<'activate_scene'>, library
   if (!scene.active) await scene.activate();
   await drawn(scene);
   return { id: scene.id, name: named(scene.name) };
+}
+
+type Drawing = { _id: string; x: number; y: number; text?: string; hidden?: boolean; shape?: { width?: number | null; height?: number | null } };
+
+/**
+ * The words on the map a scene was copied from. They are read from the compendium each time, as
+ * whatever is kept on the scene is sent to every player.
+ */
+async function wordsOf(scene: FoundryScene, library: Pick<Library, 'entry'>): Promise<Drawing[]> {
+  const entry = flagOf(scene, 'copyOf');
+  if (typeof entry !== 'string') return [];
+  const { document } = await library.entry(entry, 'Scene');
+  const { drawings = [] } = document.toObject() as { drawings?: Drawing[] };
+  return drawings.filter(({ text }) => text);
+}
+
+const squareOf = (scene: FoundryScene, { x, y, shape }: Drawing) => squares(scene).under({ x: x + (shape?.width ?? 0) / 2, y: y + (shape?.height ?? 0) / 2 });
+
+/** Each with its square. A label is on the scene under the same id, once it was revealed. */
+async function labelsOf(scene: FoundryScene, library: Pick<Library, 'entry'>) {
+  try {
+    return (await wordsOf(scene, library))
+      .slice(0, LIMITS.creatures)
+      .map((word) => ({ id: word._id, text: named(word.text), at: squareOf(scene, word), shown: scene.drawings.get(word._id) !== undefined }));
+  } catch {
+    // Its compendium has been closed or removed. The scene is still there.
+    return [];
+  }
+}
+
+export async function revealLabel({ sceneId, labelId }: CommandArgs<'reveal_label'>, library: Pick<Library, 'entry'>): Promise<CommandData<'reveal_label'>> {
+  const scene = game.scenes.get(sceneId);
+  const word = scene && (await wordsOf(scene, library)).find(({ _id }) => _id === labelId);
+  if (!scene || !word) throw new Rejection('There is no label with that id on this map');
+  if (word.hidden) throw new Rejection('That one is a note of the map\'s maker, and not for the players');
+  if (!scene.drawings.get(labelId)) {
+    const made = await scene.createEmbeddedDocuments('Drawing', [{ ...word, author: game.user.id, locked: true, flags: {} }], { keepId: true });
+    if (!made.length) throw new Error('Foundry did not draw the label');
+  }
+  return { text: named(word.text), at: squareOf(scene, word) };
+}
+
+export async function readSceneWithLabels(library: Pick<Library, 'entry'>): Promise<CommandData<'read_scene'>> {
+  const read = readScene();
+  const scene = activeScene();
+  const labels = scene ? await labelsOf(scene, library) : [];
+  return read.scene && labels.length ? { ...read, scene: { ...read.scene, labels } } : read;
 }
 
 export async function revealDoor({ sceneId, doorId }: CommandArgs<'reveal_door'>): Promise<CommandData<'reveal_door'>> {
@@ -285,7 +338,8 @@ export async function moveToken({ creatureId, path }: CommandArgs<'move_token'>)
   const from = placeOf(token);
   const to = path.at(-1) ?? from;
   const speed = actor.system.attributes.movement?.walk ?? null;
-  if (to.col === from.col && to.row === from.row && path.length === 1) return { name, from, to, feet: 0, speed };
+  const units = unitsOf(scene);
+  if (to.col === from.col && to.row === from.row && path.length === 1) return { name, from, to, distance: 0, units, speed };
   await drawn(scene);
 
   let last = from;
@@ -302,5 +356,7 @@ export async function moveToken({ creatureId, path }: CommandArgs<'move_token'>)
   await token.move(path.map((square) => squares(scene).point(square)), { showRuler: false });
   const there = placeOf(token);
   if (there.col !== to.col || there.row !== to.row) throw new Error(`${name} was stopped on the way, at ${there.col},${there.row}`);
-  return { name, from, to, feet: steps * scene.grid.distance, speed };
+  // On squares every step costs the same, as above. Hexes are Foundry's to measure.
+  const distance = scene.grid.isHexagonal ? scene.grid.measurePath([from, ...path].map(squares(scene).offset)).distance : steps * scene.grid.distance;
+  return { name, from, to, distance, units, speed };
 }

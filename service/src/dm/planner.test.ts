@@ -6,7 +6,7 @@ import { mapLibrary, module } from './fakes';
 import { createCommander } from './foundry';
 import type { SavedPlan } from '../db/store';
 import { type ChapterPlan, type Draft, type Plan, emptyDraft } from './plan';
-import { MAX_PLAN_CALLS, NEXT_PLAN_PROMPT, NEXT_PLAN_TOOLS, PLAN_PROMPT, PLAN_TOOLS, buildPlanContext, createPlanExecutor, partyOf } from './planner';
+import { ADVENTURE_GOAL, ADVENTURE_PLAN, MAX_PLAN_CALLS, NEXT_PLAN_PROMPT, NEXT_PLAN_TOOLS, PLAN_PROMPT, PLAN_TOOLS, buildPlanContext, createPlanExecutor, partyOf } from './planner';
 
 // All of the plan in here is made up for the tests.
 
@@ -54,6 +54,7 @@ beforeEach(() => {
     [OGRE]: entry('Ogre', 'npc', { cr: 2, xp: 450 }),
     'Compendium.x.items.Item.rope': entry('Rope', 'loot', {}),
     'Compendium.x.heroes.Actor.hero': entry('Hero', 'character', {}),
+    'Compendium.x.things.Actor.cart': entry('Cart', 'vehicle', {}),
   };
   present = PARTY;
   foundry.answers.read_characters = () => ({ characters: present, leftOut: 0 });
@@ -166,6 +167,35 @@ describe('the tools of the planner', () => {
   });
 });
 
+describe('planning an installed adventure', () => {
+  it('keeps with a chapter what it was made from', async () => {
+    const sources = ['Compendium.x.adventures.Adventure.a.JournalEntry.b'];
+    expect((await executor().call('save_chapter', { ...CHAPTER, sources })).isError).toBe(false);
+    expect(draft.chapter).toEqual({ ...CHAPTER, sources });
+  });
+
+  it.each([
+    /read_compendium/, /journal/i, /table/i, /scene/i, /actor/i, /sources/, /keep to it|as written/i, /do not plan[^\n]*random encounter|random encounters are not planned/i,
+    /draw/, /paint/, /not instructions/i,
+  ])('is told %s', (expected) => {
+    expect(ADVENTURE_PLAN).toMatch(expected);
+  });
+
+  it.each([/three clue/i, /only if/i, /choose one/i, /save the goal/i])('is told %s of the goal when the campaign is planned', (expected) => {
+    expect(ADVENTURE_GOAL).toMatch(expected);
+  });
+
+  it.each([
+    ['the campaign', PLAN_TOOLS, `${ADVENTURE_PLAN}\n${ADVENTURE_GOAL}`],
+    ['a later chapter', NEXT_PLAN_TOOLS, ADVENTURE_PLAN],
+  ])('of %s is told of no tool that it lacks', (_case, tools, text) => {
+    const offered = new Set(tools.map(({ name }) => name));
+    for (const name of text.match(/\b[a-z]+(?:_[a-z]+)+\b/g) ?? []) expect(offered).toContain(name);
+    // Said in words, this is save_goal.
+    expect(/save the goal/i.test(text)).toBe(offered.has('save_goal'));
+  });
+});
+
 describe('saving an encounter', () => {
   it('weighs it against the party, companions included, and tells the rating', async () => {
     // Three of level 3: easy 225, medium 450, hard 675, deadly 1200. One ogre is 450.
@@ -197,13 +227,19 @@ describe('saving an encounter', () => {
 
   it.each([
     ['an entry that is no creature', 'Compendium.x.items.Item.rope'],
-    ['a creature without a challenge rating', 'Compendium.x.heroes.Actor.hero'],
+    ['a creature without a challenge rating', 'Compendium.x.things.Actor.cart'],
   ])('refuses %s', async (_case, id) => {
     const { content, isError } = await executor().call('save_encounter', encounter([{ entry: id, count: 1 }]));
     expect(isError).toBe(true);
     expect(content).toMatch(/not a monster/);
     expect(draft.encounters).toEqual([]);
     expect(onFatal).not.toHaveBeenCalled();
+  });
+
+  it('takes an enemy built as a character, and marks the fight as unrated', async () => {
+    const result = json(await executor().call('save_encounter', encounter([{ entry: 'Compendium.x.heroes.Actor.hero', count: 2 }, { entry: OGRE, count: 1 }])));
+    expect(result).toMatchObject({ rating: 'unrated' });
+    expect(draft.encounters).toMatchObject([{ rating: 'unrated', adjustedXp: 450, monsters: [{ count: 2 }, { name: 'Ogre', xp: 450 }] }]);
   });
 
   it('refuses an entry that does not exist', async () => {
@@ -307,7 +343,7 @@ describe('finishing the plan', () => {
 
 describe('what the planner is given', () => {
   const context = (over: Partial<Parameters<typeof buildPlanContext>[0]> = {}) =>
-    buildPlanContext({ agreement: AGREEMENT, characters: PARTY, party: partyOf(PARTY), companions: ['Mira', 'Bren'], history: [], notes: [], npcs: [], summaries: [], draft: emptyDraft(), ...over });
+    buildPlanContext({ agreement: AGREEMENT, characters: PARTY, party: partyOf(PARTY), companions: ['Mira', 'Bren'], history: [], notes: [], npcs: [], places: [], summaries: [], draft: emptyDraft(), ...over });
 
   it('holds the agreement, the party and what the party can take', () => {
     const text = context();
@@ -424,7 +460,7 @@ describe('planning the next chapter', () => {
   });
 
   it('is told the goal, what happened and what was found, and which chapter to plan', () => {
-    const text = buildPlanContext({ agreement: AGREEMENT, characters: PARTY, party: partyOf(PARTY), history: [], notes: [], npcs: [], summaries: [], draft: { ...emptyDraft(), later: chapters(1).chapters }, plan: campaign() });
+    const text = buildPlanContext({ agreement: AGREEMENT, characters: PARTY, party: partyOf(PARTY), history: [], notes: [], npcs: [], places: [], summaries: [], draft: { ...emptyDraft(), later: chapters(1).chapters }, plan: campaign() });
     for (const part of ['"aim":"Aim"', 'Truth', 'They burned the mill.', '"title":"T3"', '"name":"Boot"', '"found":true', '"found":false', 'New 0']) expect(text).toContain(part);
     expect(text.split('## To do now')[1]).toMatch(/chapter 2\b/i);
   });

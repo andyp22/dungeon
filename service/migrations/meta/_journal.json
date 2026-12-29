@@ -85,6 +85,20 @@
       "when": 1798512420325,
       "tag": "0011_drawn_maps",
       "breakpoints": true
+    },
+    {
+      "idx": 12,
+      "version": "7",
+      "when": 1798553868892,
+      "tag": "0012_aspiring_vampiro",
+      "breakpoints": true
+    },
+    {
+      "idx": 13,
+      "version": "7",
+      "when": 1798561381854,
+      "tag": "0013_marvelous_eternals",
+      "breakpoints": true
     }
   ]
 }

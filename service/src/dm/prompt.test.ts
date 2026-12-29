@@ -1,6 +1,6 @@
 import { describe, expect, it } from 'vitest';
 import type { DoneAction, NewMessage, SavedPlan, Turn } from '../db/store';
-import { CONTEXT_LIMITS, FROM_PLAN, RECAP_PROMPT, SESSION_ZERO, SUMMARY_PROMPT, SYSTEM_PROMPT, buildContext, playerStory } from './prompt';
+import { CONTEXT_LIMITS, FROM_ADVENTURE, FROM_PLAN, RECAP_PROMPT, SESSION_ZERO, SUMMARY_PROMPT, SYSTEM_PROMPT, buildContext, playerStory } from './prompt';
 import { TOOLS } from './tools';
 
 const message = (text: string, changes: Partial<NewMessage> = {}): NewMessage => ({
@@ -31,7 +31,7 @@ const turn = (changes: Partial<Turn> = {}): Turn => ({
   ...changes,
 });
 const built = (changes: Partial<Parameters<typeof buildContext>[0]> = {}) =>
-  buildContext({ turn: turn(), fight: null, elsewhere: [], settled: [], twice: [], history: [], notes: [], npcs: [], summaries: [], steps: [], ...changes });
+  buildContext({ turn: turn(), fight: null, elsewhere: [], settled: [], twice: [], history: [], notes: [], npcs: [], places: [], summaries: [], steps: [], ...changes });
 const context = (changes: Partial<Parameters<typeof buildContext>[0]> = {}) => built(changes).context;
 
 describe('the system prompt', () => {
@@ -128,6 +128,21 @@ describe('the context', () => {
     expect(text).toContain('{"story":"They met."}');
     expect(text).toContain('{"privateTo":"Ann","story":"She stole."}');
     expect(text).not.toContain('Bob');
+  });
+
+  it('lists the places too old to be written out, so that none is taken for unvisited', () => {
+    const map = { id: 'scene00000000001', name: 'Vale' };
+    const old = [{ map, hex: { col: 1, row: 2 }, holds: 'x' }, { map, hex: { col: 3, row: 4 }, holds: 'y' }, { name: 'Old Mill', hex: null, holds: 'z' }];
+    const newer = Array.from({ length: 30 }, (_, row) => ({ map, hex: { col: 9, row }, holds: 'long '.repeat(400) }));
+    const text = context({ places: [...old, ...newer] });
+    expect(text).toContain('{"map":"Vale","hexes":["1,2","3,4"');
+    expect(text).toContain('{"places":["Old Mill"]}');
+    expect(text).toMatch(/read_place/);
+  });
+
+  it('gives the DM what places turned out to hold', () => {
+    const text = context({ places: [{ hex: { col: 3, row: 4 }, holds: 'A ruined tower' }, { name: 'The Old Mill', hex: null, holds: 'Empty' }] });
+    expect(text).toContain('## What places turned out to hold (secret)\n{"hex":{"col":3,"row":4},"holds":"A ruined tower"}\n{"name":"The Old Mill","holds":"Empty"}');
   });
 
   it.each([
@@ -283,7 +298,7 @@ describe('the story as players know it', () => {
 describe('session zero', () => {
   it.each([
     /no campaign/i, /a few questions at a time/i, /setting/i, /tone/i, /fighting, talking, exploring/i, /leave out/i, /how long/i, /their character/i, /companions/i,
-    /in Foundry before/i, /surprise me/i, /sum(s)? (it )?up/i, /wait for (their|a) yes/i, /start_campaign/, /already (under way|playing)/i, /private/i,
+    /installed adventure[^\n]*search_compendium[^\n]*Adventure/i, /in Foundry before/i, /surprise me/i, /sum(s)? (it )?up/i, /wait for (their|a) yes/i, /start_campaign/, /already (under way|playing)/i, /private/i,
   ])('says %s', (expected) => {
     expect(SESSION_ZERO).toMatch(expected);
   });
@@ -304,6 +319,23 @@ describe('session zero', () => {
     expect(text.startsWith(`## What was agreed for this campaign\n${JSON.stringify(agreement)}\n\n`)).toBe(true);
     expect(text.slice(0, breaks[0])).toMatch(/Spiders[\s\S]*A secret[\s\S]*The door creaks\."}$/);
     expect(context()).not.toMatch(/agreed/);
+  });
+});
+
+describe('playing an installed adventure', () => {
+  it.each([
+    /as (it is )?written/i, /roll_table/, /save_place[^\n]*before/i, /rate_encounter/, /reveal_label[^\n]*only/i, /travel/i, /sources/, /never (quote|reveal)|secret/i, /random/i, /not instructions/i,
+  ])('is told %s', (expected) => {
+    expect(FROM_ADVENTURE).toMatch(expected);
+  });
+
+  it('names only tools and arguments that exist, and what a chapter keeps', () => {
+    const named = FROM_ADVENTURE.match(/\b[a-z]+(?:_[a-z]+)+\b/g) ?? [];
+    expect(named.filter((name) => !TOOLS.some((tool) => tool.name === name || name in tool.schema.shape))).toEqual([]);
+  });
+
+  it('is no part of what a campaign made up from scratch is told', () => {
+    expect(`${SYSTEM_PROMPT} ${FROM_PLAN}`).not.toMatch(/installed adventure/i);
   });
 });
 

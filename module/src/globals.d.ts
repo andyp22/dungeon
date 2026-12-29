@@ -280,6 +280,7 @@ interface FoundryScene {
   _stats?: { compendiumSource?: string | null };
   tokens: FoundryCollection<FoundryToken>;
   walls: FoundryCollection<FoundryWall>;
+  drawings: FoundryCollection<{ id: string }>;
   /** In pixels. The map lies inside the padding. */
   dimensions: { sceneX: number; sceneY: number; sceneWidth: number; sceneHeight: number };
   grid: {
@@ -289,9 +290,13 @@ interface FoundryScene {
     isHexagonal: boolean;
     getOffset(point: FoundryPoint): { i: number; j: number };
     getTopLeftPoint(offset: { i: number; j: number }): FoundryPoint;
+    /** In `units`, along straight lines between the spaces. */
+    measurePath(waypoints: { i: number; j: number }[]): { distance: number };
+    units?: string;
   };
   activate(): Promise<unknown>;
   createEmbeddedDocuments(type: 'Token', data: object[], options: { keepId: true }): Promise<FoundryToken[]>;
+  createEmbeddedDocuments(type: 'Drawing', data: object[], options: { keepId: true }): Promise<unknown[]>;
   deleteEmbeddedDocuments(type: 'Token', ids: string[]): Promise<unknown[]>;
 }
 
@@ -376,6 +381,8 @@ declare const CONFIG: {
     ) => FoundryRoll;
   };
   sounds: { notification: string };
+  /** The system's actor, which works out its numbers as it is made. Nothing is saved by making one. */
+  Actor: { documentClass: new (data: object) => FoundryDocument };
   DND5E: {
     abilities: Record<string, { label: string }>;
     skills: Record<string, { label: string }>;

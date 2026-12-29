@@ -38,7 +38,7 @@ beforeAll(async () => {
 });
 afterAll(() => connection.close());
 beforeEach(async () => {
-  await connection.db.execute(sql`truncate turns, player_messages, tool_calls, gm_notes, token_usage, roll_requests, events, npcs, summaries, player_actions, campaigns, chapters, encounters, clues, map_files, map_wishes, drawn_maps`);
+  await connection.db.execute(sql`truncate turns, player_messages, tool_calls, gm_notes, token_usage, roll_requests, events, npcs, summaries, player_actions, campaigns, chapters, encounters, clues, map_files, map_wishes, drawn_maps, places`);
   store = gameStore(connection.db, GAME);
 });
 
@@ -583,6 +583,44 @@ describe('the people of the world', () => {
   it.each(OTHERS)('are not those of %s', async (_case, other) => {
     await save({ name: 'Old Meg', notes: 'x' }, 'a');
     expect(await gameStore(connection.db, other).npcs(10)).toEqual([]);
+  });
+});
+
+describe('the places of the world', () => {
+  const VALE = { id: 'scene00000000001', name: 'Vale' };
+  const save = async (place: { name?: string; hex?: { col: number; row: number }; map?: typeof VALE; holds: string }, key: string) => {
+    if (!(await store.openTurn())) await store.addMessage(said('one'));
+    return store.runStep((await open()).id, { key, name: 'save_place', input: {} }, ({ savePlace }) => savePlace(place).then(() => null));
+  };
+
+  it('are kept by their hex, or by their name, and saying more replaces what was there', async () => {
+    await save({ map: VALE, hex: { col: 3, row: 4 }, name: 'Tower', holds: 'Ruins' }, 'a');
+    await save({ name: 'Old Mill', holds: 'Empty' }, 'b');
+    await save({ map: VALE, hex: { col: 3, row: 4 }, holds: 'Ruins, searched' }, 'c');
+    await save({ name: 'old mill ', holds: 'Burnt' }, 'd');
+    expect(await store.places(10)).toEqual([
+      { name: 'Tower', hex: { col: 3, row: 4 }, map: VALE, holds: 'Ruins, searched' },
+      { name: 'old mill', hex: null, map: null, holds: 'Burnt' },
+    ]);
+    expect(await store.places(1)).toHaveLength(1);
+  });
+
+  it('keep the same hex of two maps apart', async () => {
+    await save({ map: VALE, hex: { col: 3, row: 4 }, holds: 'Ruins' }, 'a');
+    await save({ map: { id: 'scene00000000002', name: 'Fen' }, hex: { col: 3, row: 4 }, holds: 'Reeds' }, 'b');
+    expect((await store.places(10)).map(({ holds }) => holds)).toEqual(['Ruins', 'Reeds']);
+  });
+
+  it('are one place, whether it is saved by its name or its hex', async () => {
+    await save({ name: 'Tower', holds: 'Heard of' }, 'a');
+    await save({ map: VALE, hex: { col: 3, row: 4 }, name: 'tower', holds: 'Ruins' }, 'b');
+    await save({ name: 'Tower', holds: 'Burnt' }, 'c');
+    expect(await store.places(10)).toEqual([{ name: 'Tower', hex: { col: 3, row: 4 }, map: VALE, holds: 'Burnt' }]);
+  });
+
+  it.each(OTHERS)('are not those of %s', async (_case, other) => {
+    await save({ name: 'Old Mill', holds: 'x' }, 'a');
+    expect(await gameStore(connection.db, other).places(10)).toEqual([]);
   });
 });
 

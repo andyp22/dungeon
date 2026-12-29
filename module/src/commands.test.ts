@@ -175,6 +175,23 @@ describe('reading', () => {
   });
 });
 
+describe('rolling a table', () => {
+  const command = { type: 'command' as const, id: 'c1', name: 'roll_table', args: { entry: 'Compendium.a.b.RollTable.c' } };
+
+  it('gives a repeat the same result', async () => {
+    const first = await run(command);
+    expect(first).toMatchObject({ ok: true, data: { total: 3 } });
+    expect(await run(command)).toEqual(first);
+    expect(foundry.rollTable).toHaveBeenCalledExactlyOnceWith(command.args);
+  });
+
+  it('is rolled after all if it was cut off, as nobody saw the first', async () => {
+    store.commands.set('c1', { state: 'started' });
+    expect(await run(command)).toMatchObject({ ok: true });
+    expect(foundry.rollTable).toHaveBeenCalledOnce();
+  });
+});
+
 describe('a command of a fight', () => {
   const fightId = 'fight00000000001';
   it.each([
@@ -186,6 +203,7 @@ describe('a command of a fight', () => {
     ['end_combat', { fightId }],
     ['reveal_door', { sceneId: 'scene00000000001', doorId: 'wall000000000001' }],
     ['unlock_door', { sceneId: 'scene00000000001', doorId: 'wall000000000001' }],
+    ['reveal_label', { sceneId: 'scene00000000001', labelId: 'label00000000001' }],
     ['remove_monsters', { keep: [] }],
   ])('%s that was cut off is finished, as it can tell what it has done', async (name, args) => {
     store.commands.set('c1', { state: 'started' });

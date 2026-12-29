@@ -1,9 +1,9 @@
 import type { MapScene } from '@dungeon/shared';
 import { afterEach, describe, expect, it, vi } from 'vitest';
 import { findCreature } from './creatures';
-import { addToken, compendiumDocument, companionFlags, makeActor, makeScene, stubWorld } from './fake-world';
+import { DM, addToken, compendiumDocument, companionFlags, hexMap, makeActor, makeScene, stubWorld } from './fake-world';
 import { Rejection } from './rejection';
-import { activateScene, createCompanion, moveToken, revealDoor, spawn, unlockDoor } from './scenes';
+import { activateScene, createCompanion, moveToken, readSceneWithLabels, revealDoor, revealLabel, spawn, unlockDoor } from './scenes';
 
 afterEach(() => vi.unstubAllGlobals());
 
@@ -130,12 +130,24 @@ describe('moving', () => {
     const { id, token } = onMap();
     expect(await moveToken({ creatureId: id, path: [{ col: 2, row: 0 }, { col: 4, row: 3 }] })).toEqual({
       // Two straight, then three of which two are diagonal.
-      name: 'Goblin', from: { col: 0, row: 0 }, to: { col: 4, row: 3 }, feet: 25, speed: 30,
+      name: 'Goblin', from: { col: 0, row: 0 }, to: { col: 4, row: 3 }, distance: 25, units: 'ft', speed: 30,
     });
     expect(token._source).toEqual({ x: 900, y: 700 });
     // The same again, after a crash, goes nowhere.
-    expect(await moveToken({ creatureId: id, path: [{ col: 4, row: 3 }] })).toMatchObject({ feet: 0 });
+    expect(await moveToken({ creatureId: id, path: [{ col: 4, row: 3 }] })).toMatchObject({ distance: 0 });
     expect(token.move).toHaveBeenCalledOnce();
+  });
+
+  it('measures hexes as Foundry does, in the units of the map', async () => {
+    const hexes = hexMap();
+    const goblin = makeActor();
+    const wilds = makeScene(hexes);
+    stubWorld({ actors: [goblin], scenes: [wilds] });
+    const token = addToken(as(wilds), { actorId: goblin.id, x: 400, y: 450 });
+    const id = `${wilds.id}.${token.id}`;
+    // The far column, which the width over the size of a hex would leave off the map.
+    expect(await moveToken({ creatureId: id, path: [{ col: 9, row: 2 }] })).toMatchObject({ from: { col: 0, row: 0 }, to: { col: 9, row: 2 }, distance: 12, units: 'miles' });
+    expect(hexes.grid.measurePath).toHaveBeenCalledExactlyOnceWith([{ i: 4, j: 5 }, { i: 6, j: 14 }]);
   });
 
   it.each([
@@ -185,6 +197,76 @@ describe('showing a scene', () => {
     expect(JSON.stringify(create.scene.mock.calls)).not.toContain('TRAITOR');
     expect((await activateScene({ entry: 'e' }, from(map))).id).toBe(id);
     expect(create.scene).toHaveBeenCalledOnce();
+  });
+
+  it.each([
+    ['has no light at all', { lights: [] }, true],
+    ['has only lights that are switched off', { lights: [{ hidden: true }] }, true],
+    ['has a light of its own', { lights: [{ x: 1 }] }, false],
+  ])('lights a copy of one that %s: %o', async (_, data, enabled) => {
+    const { create } = stubWorld();
+    const map = compendiumDocument('Crypt', { ...data, environment: { darknessLevel: 0.2, globalLight: { enabled: false, bright: true } } });
+    await activateScene({ entry: 'e' }, from(map));
+    expect(create.scene.mock.calls[0]?.[0]).toMatchObject({ environment: { darknessLevel: 0.2, globalLight: { enabled, bright: true } } });
+  });
+});
+
+describe('the labels of a map', () => {
+  const drawing = (_id: string, text: string, x: number, y: number, changes: object = {}) => ({ _id, text, x, y, shape: { width: 200, height: 100 }, hidden: false, ...changes });
+  const MILL = 'label00000000001';
+  const NOTE = 'label00000000002';
+  const source = compendiumDocument('Wilds', {
+    drawings: [
+      drawing(MILL, 'Old <b>Mill</b>', 500, 400, { author: 'somebodyElse0001', locked: false, flags: { x: 'TRAITOR' } }),
+      drawing(NOTE, 'Ambush', 700, 400, { hidden: true }),
+      drawing('label00000000003', '', 900, 900),
+    ],
+  });
+  const copy = () => makeScene({ flags: { 'claude-dungeon-master': { copyOf: 'e' } } });
+
+  it('are given with their squares, from the scene it was copied from, and whether players see them', async () => {
+    stubWorld({ scenes: [copy()] });
+    const library = from(source);
+    expect((await readSceneWithLabels(library)).scene?.labels).toEqual([
+      { id: MILL, text: 'Old <b>Mill</b>', at: { col: 1, row: 0 }, shown: false },
+      { id: NOTE, text: 'Ambush', at: { col: 3, row: 0 }, shown: false },
+    ]);
+    expect(library.entry).toHaveBeenCalledWith('e', 'Scene');
+  });
+
+  it.each([
+    ['a scene that was not copied', makeScene(), () => from(source)],
+    ['one whose compendium is closed now', copy(), () => ({ entry: vi.fn(() => Promise.reject(new Rejection('closed'))) })],
+  ])('are left out of %s', async (_, scene, library) => {
+    stubWorld({ scenes: [scene] });
+    const read = await readSceneWithLabels(library());
+    expect(read.scene?.name).toBe('Cave');
+    expect(read.scene).not.toHaveProperty('labels');
+  });
+
+  it('is drawn where the adventure has it, for everyone, once', async () => {
+    const scene = copy();
+    stubWorld({ scenes: [scene] });
+    const args = { sceneId: scene.id, labelId: MILL };
+    const shown = { text: 'Old <b>Mill</b>', at: { col: 1, row: 0 } };
+    expect(await revealLabel(args, from(source))).toEqual(shown);
+    expect(await revealLabel(args, from(source))).toEqual(shown);
+    expect(scene.createEmbeddedDocuments).toHaveBeenCalledExactlyOnceWith('Drawing', [expect.objectContaining({
+      _id: MILL, text: 'Old <b>Mill</b>', x: 500, y: 400, hidden: false, locked: true, author: DM, flags: {},
+    })], { keepId: true });
+    expect(JSON.stringify(vi.mocked(scene.createEmbeddedDocuments).mock.calls)).not.toContain('TRAITOR');
+    expect((await readSceneWithLabels(from(source))).scene?.labels?.map(({ shown: on }) => on)).toEqual([true, false]);
+  });
+
+  it.each([
+    ['one the map keeps hidden', { labelId: NOTE }, /not for the players/],
+    ['one that is not there', { labelId: 'label99999999999' }, /no label/],
+    ['one of a scene that is gone', { labelId: MILL, sceneId: 'scene99999999999' }, /no label/],
+  ])('does not show %s', async (_, args, why) => {
+    const scene = copy();
+    stubWorld({ scenes: [scene] });
+    await expect(revealLabel({ sceneId: scene.id, ...args }, from(source))).rejects.toThrow(why);
+    expect(scene.createEmbeddedDocuments).not.toHaveBeenCalled();
   });
 });
 

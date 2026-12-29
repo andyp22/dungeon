@@ -185,7 +185,7 @@ describe('what the player did in Foundry already', () => {
     ['healing', { kind: 'hp', before: { value: 4, temp: 0 }, after: { value: 9, temp: 0 } }, 'heal', { character: 'Tordek', amount: 5 }],
   ] as const)('is not done again: %s', async (_case, done, tool, input) => {
     foundry.answers.use_item = () => used();
-    foundry.answers.move_token = () => ({ name: 'Tordek', from: { col: 0, row: 0 }, to: { col: 2, row: 0 }, feet: 10, speed: 30 });
+    foundry.answers.move_token = () => ({ name: 'Tordek', from: { col: 0, row: 0 }, to: { col: 2, row: 0 }, distance: 10, units: 'ft', speed: 30 });
     store.did(action(TORDEK.id, done as DoneAction['action']));
     const { call } = executor();
     const refused = await call(tool, input);
@@ -460,6 +460,26 @@ describe('the scene', () => {
     expect(foundry.sent('reveal_door')).toHaveLength(1);
   });
 
+  it('has a label of the map drawn for everyone, once, and only then tells the players of it', async () => {
+    const [mill, ford] = [{ id: 'label00000000001', text: 'Old Mill', at: { col: 4, row: 0 }, shown: false }, { id: 'label00000000002', text: 'Ford', at: { col: 7, row: 5 }, shown: false }];
+    foundry.state.scene = { ...foundry.state.scene, labels: [mill, ford] };
+    foundry.answers.reveal_label = () => ({ text: mill.text, at: mill.at });
+    const reveal = ['reveal_label', { label: mill.id }] as const;
+    expect(json(await executor().call(...reveal))).toMatchObject({ text: 'Old Mill', at: mill.at, note: expect.stringMatching(/everyone/i) });
+    expect(foundry.sent('reveal_label')).toEqual([{ id: 'turn-t-1', name: 'reveal_label', args: { sceneId: SCENE, labelId: mill.id } }]);
+    // Nothing of the other one reaches a recap.
+    expect(store.events).toEqual([{ kind: 'label_shown', data: { label: 'Old Mill' }, hidden: false }]);
+    expect(json(await executor().call(...reveal))).toMatchObject({ alreadyDone: true });
+    expect(foundry.sent('reveal_label')).toHaveLength(1);
+  });
+
+  it.each([['a label that is not on this map', [{ id: 'label00000000001', text: 'Old Mill', at: { col: 4, row: 0 }, shown: false }]], ['a label on a map without any', undefined]])(
+    'does not show %s', async (_case, labels) => {
+      foundry.state.scene = { ...foundry.state.scene, labels };
+      expect((await executor().call('reveal_label', { label: 'label00000000009' })).content).toMatch(/no label/i);
+      expect(foundry.sent('reveal_label')).toEqual([]);
+    });
+
   it('has a locked door opened that was picked or whose key was used, once', async () => {
     const door = { id: 'wall000000000001', at: { col: 4, row: 0 } };
     foundry.state.scene = { ...foundry.state.scene, lockedDoors: [door] };
@@ -488,12 +508,24 @@ describe('the scene', () => {
   });
 
   it('moves a token, once', async () => {
-    foundry.answers.move_token = () => ({ name: 'Goblin 1', from: { col: 0, row: 0 }, to: { col: 8, row: 0 }, feet: 40, speed: 30 });
+    foundry.answers.move_token = () => ({ name: 'Goblin 1', from: { col: 0, row: 0 }, to: { col: 8, row: 0 }, distance: 40, units: 'ft', speed: 30 });
     const move = ['move_token', { character: 'Goblin 1', path: [{ col: 8, row: 0 }] }] as const;
     const outcome = await executor().call(...move);
-    expect(json(outcome)).toMatchObject({ feet: 40, speed: 30 });
+    expect(json(outcome)).toMatchObject({ distance: 40, units: 'ft', speed: 30 });
     expect(outcome.content).toMatch(/Dash/);
     expect(json(await executor().call('move_token', { character: 'Goblin 1', path: [{ col: 4, row: 0 }] }))).toMatchObject({ alreadyDone: true });
+  });
+
+  it.each([['m', 12, true], ['meters', 9, false]])('compares %s with a walking speed in feet: %s', async (units, distance, far) => {
+    foundry.answers.move_token = () => ({ name: 'Goblin 1', from: { col: 0, row: 0 }, to: { col: 8, row: 0 }, distance, units, speed: 30 });
+    const outcome = json(await executor().call('move_token', { character: 'Goblin 1', path: [{ col: 8, row: 0 }] }));
+    expect(outcome.note !== undefined).toBe(far);
+  });
+
+  it('does not compare miles with a walking speed', async () => {
+    foundry.answers.move_token = () => ({ name: 'Goblin 1', from: { col: 0, row: 0 }, to: { col: 30, row: 0 }, distance: 90, units: 'miles', speed: 30 });
+    const outcome = await executor().call('move_token', { character: 'Goblin 1', path: [{ col: 30, row: 0 }] });
+    expect(outcome.content).not.toMatch(/Dash/);
   });
 
   it('is read afresh, and so is a sheet', async () => {

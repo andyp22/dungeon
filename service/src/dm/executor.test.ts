@@ -1,3 +1,4 @@
+import { ABILITIES, COINS, SKILLS } from '@dungeon/shared';
 import { beforeEach, describe, expect, it, vi } from 'vitest';
 import { MapProblem } from '../maps/library';
 import { ANN, D20, ROOMS, MAP_SCENE, MIALEE, MIRA, SCENE, TORDEK, mapLibrary, memory, module } from './fakes';
@@ -37,7 +38,7 @@ const json = ({ content }: { content: string }) => JSON.parse(content) as Record
 it('offers the tools of this phase', () => {
   expect(TOOLS.map(({ name }) => name).sort()).toEqual([
     'activate_scene', 'add_gm_note', 'apply_damage', 'complete_chapter', 'create_companion', 'create_map', 'end_combat', 'find_clue', 'grant_reward', 'heal', 'list_compendiums', 'move_token', 'next_turn',
-    'pause_fight', 'plan_campaign', 'read_characters', 'read_compendium', 'read_creature', 'read_encounter', 'read_scene', 'remove_monsters', 'request_roll', 'rest_companion', 'reveal_secret_door', 'roll_npc', 'search_compendium', 'search_maps', 'set_condition',
+    'pause_fight', 'plan_campaign', 'rate_encounter', 'read_characters', 'read_compendium', 'read_creature', 'read_encounter', 'read_place', 'read_scene', 'remove_monsters', 'request_roll', 'rest_companion', 'reveal_label', 'reveal_secret_door', 'roll_npc', 'roll_table', 'save_place', 'search_compendium', 'search_maps', 'set_condition',
     'spawn_tokens', 'start_campaign', 'start_combat', 'unlock_door', 'update_npc', 'use_item',
   ]);
 });
@@ -166,6 +167,26 @@ describe('starting a campaign', () => {
     expect((await call('plan_campaign', {})).content).toMatch(/nothing to plan/i);
     await call('start_campaign', agreement);
     expect((await call('plan_campaign', {})).content).toMatch(/planned (right )?after your reply/i);
+  });
+
+  const ADVENTURE = 'Compendium.x.adventures.Adventure.a';
+  const entry = (type: string) => () => ({ entry: ADVENTURE, name: 'Made up', type, compendium: 'x.adventures', rules: null, text: 'Text', page: 1, pages: 1 });
+
+  it('keeps the installed adventure that was chosen', async () => {
+    foundry.answers.read_compendium = entry('Adventure');
+    expect((await executor().call('start_campaign', { ...agreement, adventure: ADVENTURE })).isError).toBe(false);
+    expect(store.agreed).toEqual({ ...agreement, adventure: ADVENTURE });
+    expect(foundry.sent('read_compendium')).toMatchObject([{ args: { entry: ADVENTURE, page: 1 } }]);
+  });
+
+  it.each([
+    ['is no adventure', () => void (foundry.answers.read_compendium = entry('JournalEntry'))],
+    ['does not exist', () => foundry.refuseNext('read_compendium', 'rejected')],
+  ])('does not start with an adventure that %s, as it could never be planned', async (_, arrange) => {
+    arrange();
+    const { isError } = await executor().call('start_campaign', { ...agreement, adventure: ADVENTURE });
+    expect(isError).toBe(true);
+    expect(store.agreed).toBeNull();
   });
 
   it('needs all of the agreement', async () => {
@@ -477,6 +498,100 @@ describe('a step that was cut off', () => {
     store.rows.push({ key: 'k', name: 'gone', input: {}, seq: 1 });
     await settleSteps(table());
     expect(store.done()[0]?.done?.value).toMatchObject({ uncertain: true });
+  });
+});
+
+describe('a place', () => {
+  it('is kept by its hex or its name', async () => {
+    const { call } = executor();
+    foundry.state.scene = { ...foundry.state.scene, hexes: 'in columns' };
+    expect((await call('save_place', { hex: { col: 3, row: 4 }, holds: 'A ruined tower' })).isError).toBe(false);
+    await call('save_place', { name: 'The Old Mill', holds: 'Empty' });
+    // The hex is one of the map that is shown.
+    expect(store.keptPlaces).toEqual([{ hex: { col: 3, row: 4 }, map: { id: SCENE, name: 'Cave' }, holds: 'A ruined tower' }, { name: 'The Old Mill', holds: 'Empty' }]);
+  });
+
+  it('by its hex needs a hex map on the table', async () => {
+    const outcome = await executor().call('save_place', { hex: { col: 3, row: 4 }, holds: 'A ruined tower' });
+    expect(outcome).toMatchObject({ isError: true, content: expect.stringMatching(/name/) });
+    expect(store.keptPlaces).toEqual([]);
+  });
+
+  it('is read again by the hex of the map shown, or by its name', async () => {
+    foundry.state.scene = { ...foundry.state.scene, hexes: 'in columns' };
+    store.keptPlaces.push(
+      { map: { id: 'scene00000000009', name: 'Fen' }, hex: { col: 3, row: 4 }, holds: 'Reeds' },
+      { map: { id: SCENE, name: 'Cave' }, hex: { col: 3, row: 4 }, holds: 'Ruins' },
+      { name: 'The Old Mill', holds: 'Empty' },
+    );
+    const { call } = executor();
+    expect(json(await call('read_place', { hex: { col: 3, row: 4 } }))).toEqual({ places: [{ hex: { col: 3, row: 4 }, map: 'Cave', holds: 'Ruins' }] });
+    expect(json(await call('read_place', { name: 'the old mill' }))).toEqual({ places: [{ name: 'The Old Mill', holds: 'Empty' }] });
+    expect(json(await call('read_place', { hex: { col: 0, row: 0 } }))).toEqual({ places: [] });
+  });
+
+  it.each([
+    ['neither hex nor name', { holds: 'Something' }],
+    ['nothing in it', { name: 'Mill' }],
+  ])('with %s is not kept', async (_, input) => {
+    expect((await executor().call('save_place', input)).isError).toBe(true);
+    expect(store.keptPlaces).toEqual([]);
+  });
+});
+
+describe('rating a fight before it starts', () => {
+  const each = <Value>(keys: readonly string[], value: Value) => Object.fromEntries(keys.map((key) => [key, value]));
+  const hero = (name: string, level: number, companion = false) => ({
+    id: `actor${name.padStart(11, '0')}`, name, companion, players: [], race: 'Dwarf', classes: [], level, xp: null, hp: { value: 20, max: 20, temp: 0 }, ac: 15,
+    abilities: each(ABILITIES, { score: 10, modifier: 0, save: 0 }), skills: each(SKILLS, 0), passivePerception: 10, inspiration: false,
+    conditions: [], exhaustion: 0, deathSaves: { success: 0, failure: 0 }, spellSlots: [], spells: [], items: [], leftOut: 0, currency: each(COINS, 0),
+  });
+  const entries: Record<string, object> = {
+    ogre: { entry: 'ogre', name: 'Ogre', type: 'npc', cr: 2, xp: 450 },
+    rat: { entry: 'rat', name: 'Rat', type: 'npc', cr: 0, xp: 10 },
+    bandit: { entry: 'bandit', name: 'Bandit', type: 'character' },
+    rope: { entry: 'rope', name: 'Rope', type: 'loot' },
+  };
+  const rate = (...monsters: [string, number][]) => {
+    foundry.answers.read_characters = () => ({ characters: [hero('Tordek', 3), hero('Mira', 3, true), hero('Bren', 3, true)], leftOut: 0 });
+    foundry.answers.read_compendium = ({ entry }: { entry: string }) => ({ compendium: 'x.monsters', rules: '2014', text: 'Text', page: 1, pages: 1, ...entries[entry] });
+    return executor().call('rate_encounter', { monsters: monsters.map(([entry, count]) => ({ entry, count })) });
+  };
+
+  it('weighs the monsters against the party, and says when it is too much', async () => {
+    // Three of level 3: deadly is 1200. One ogre is 450.
+    expect(json(await rate(['ogre', 1]))).toMatchObject({ rating: 'medium', adjustedXp: 450, party: { deadly: 1200 } });
+    // Two ogres and four rats: 940, doubled. In play it is rated, not refused.
+    expect(json(await rate(['ogre', 2], ['rat', 4]))).toMatchObject({ rating: 'deadly', adjustedXp: 1880 });
+    expect(store.rows).toEqual([]);
+  });
+
+  it('leaves an enemy built as a character for the DM to judge', async () => {
+    expect(json(await rate(['ogre', 1], ['bandit', 2]))).toMatchObject({ rating: 'unrated', adjustedXp: 450, unrated: ['Bandit'] });
+  });
+
+  it('refuses what cannot fight', async () => {
+    const { content, isError } = await rate(['rope', 1]);
+    expect(isError).toBe(true);
+    expect(content).toMatch(/not a monster/);
+  });
+});
+
+describe('a roll on a table', () => {
+  const roll = ['roll_table', { entry: 'Compendium.a.b.Adventure.c.RollTable.d' }] as const;
+
+  it('gives the result to the DM and keeps it from the players', async () => {
+    expect(json(await executor().call(...roll))).toEqual({ table: 'Weather', total: 3, result: 'Rain' });
+    expect(foundry.sent('roll_table')).toEqual([{ id: 'turn-t-1', name: 'roll_table', args: { entry: roll[1].entry } }]);
+    expect(store.events).toMatchObject([{ kind: 'table_roll', data: { table: 'Weather', result: 'Rain' }, hidden: true }]);
+  });
+
+  it('is not rolled anew when the turn is tried again, but twice in one attempt is twice', async () => {
+    const first = executor();
+    await first.call(...roll);
+    await first.call(...roll);
+    expect(json(await executor().call(...roll))).toMatchObject({ alreadyDone: true });
+    expect(foundry.sent('roll_table')).toHaveLength(2);
   });
 });
 

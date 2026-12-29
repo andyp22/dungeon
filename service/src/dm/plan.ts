@@ -39,6 +39,7 @@ export const chapterSchema = z.strictObject({
   ifNothing: text.describe('What happens if the party does nothing'),
   onward: text.describe('The ways onward to the next chapter'),
   rewards: text,
+  sources: z.array(z.string().min(1).max(200)).max(40).optional().describe('Of an installed adventure: the entry ids of what this chapter was made from, to read again in play'),
 });
 
 export const clueSchema = z.strictObject({
@@ -94,8 +95,9 @@ export interface Monster {
   entry: string;
   name: string;
   count: number;
-  cr: number;
-  xp: number;
+  /** Neither for an enemy built as a character, which has no rating. */
+  cr?: number;
+  xp?: number;
 }
 
 export type Encounter = Omit<z.infer<typeof encounterSchema>, 'monsters'> & {

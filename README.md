@@ -66,7 +66,7 @@ The token lasts a year. Then make a new one.
 
 ### 4. Choose the compendiums (optional)
 
-The DM can search and read every compendium in the world, also those hidden from players, and can take items, monsters, companions and scenes from them. To keep it out of some:
+The DM can search and read every compendium in the world, also those hidden from players, and can take items, monsters, companions and scenes from them. It can roll on their tables without showing you the roll or the result. To keep it out of some:
 
 1. Sign in with your own Game Master user, never as the DM. Give yourself one if you do not have it.
 2. Open Game Settings, Configure Settings, Claude Dungeon Master, Choose compendiums.
@@ -85,10 +85,10 @@ What companions want and hide is kept in the database, not on their sheets.
 
 ### 6. Scenes (optional)
 
-The DM shows scenes that are already in the world, or from compendiums you have ticked. It finds them by name, so give yours names that say what they are, such as "Forest road". Draw the walls: tokens the DM moves are stopped by them. Use a square grid. Hexes have not been tried.
+The DM shows scenes that are already in the world, or from compendiums you have ticked. It finds them by name, so give yours names that say what they are, such as "Forest road". Draw the walls: tokens the DM moves are stopped by them. Use a square grid for places where there is fighting. A hex map works for travelling: the DM measures it in the scene's own units, such as miles, and for a scene copied from a compendium it is told what the labels on it say and where they are. A label is written on the copied map only when your characters discover what it names.
 
 - The DM puts the party and the monsters on the scene itself. Do not prepare hidden tokens: a player's browser is sent those too.
-- Of a scene from a compendium the DM copies the map, walls, lights and sounds. Tokens, notes, drawings, regions and everything hidden stay behind, as they could give the adventure away. Secret doors stay secret doors. Foundry draws them as walls for players and only a Game Master can open them, but a player with the browser's developer tools could find them. When your characters discover one, the DM turns it into an ordinary door that you can open. Once your characters pick a lock or use its key, the DM unlocks the door. In scenes that an earlier version copied, secret doors are plain walls: change them with your Game Master user, or delete the scene and let the DM copy it again.
+- Of a scene from a compendium the DM copies the map, walls, lights and sounds. Tokens, notes, drawings, regions and everything hidden stay behind, as they could give the adventure away. A copy that would have no light at all is lit all over, so that characters without darkvision can see. Secret doors stay secret doors. Foundry draws them as walls for players and only a Game Master can open them, but a player with the browser's developer tools could find them. When your characters discover one, the DM turns it into an ordinary door that you can open. Once your characters pick a lock or use its key, the DM unlocks the door. In scenes that an earlier version copied, secret doors are plain walls: change them with your Game Master user, or delete the scene and let the DM copy it again.
 - Without a fitting scene or map the DM describes who is where, and fights work without a map.
 
 ### 7. Your own maps (optional)
@@ -168,11 +168,19 @@ The DM then plans the campaign, in secret, with the model in `PLAN_MODEL`. It sa
 
 A planning that is interrupted starts again with what it had saved. After three failures the DM says so and plays without a plan; ask it in chat to try again. The service's window says how an attempt failed only in general terms, as the details could quote the plan: check `PLAN_MODEL` and your sign-in or API key.
 
+### Run an installed adventure
+
+The DM can run an adventure module instead of making a story up, if the module keeps its adventure in one Adventure compendium for `dnd5e`. Enable the module in the world and leave its compendium ticked; you do not have to import it. In session zero the DM offers it by name. You still agree the tone, what to leave out, your character and companions.
+
+The DM then reads the adventure and plans from it in secret, a chapter at a time, and runs it as written, fitted to your party and to what you do. It rolls on the adventure's tables without showing you, keeps a record of what each place held, and travels on its hex map in miles. The words on an adventure's maps appear only as you discover what they name. Foundry sends compendiums to every player's browser, so the adventure is not hidden from someone who looks with developer tools.
+
+Adventures that tie map pins to journal rooms, or come with monsters already placed on their maps, are not supported yet: neither is used.
+
 ### Play the campaign
 
 The DM plays from the plan, as a guide: it goes where you go. It notes what changed and which clues you have found, and reads an encounter when you come to it. A recap tells only what you have seen.
 
-A planned fight is weighed against your party, companions included, by the 2014 rules, and is at most 25% above the deadly threshold. That limits the plan, not the game: the DM can still change a fight as play calls for.
+A planned fight is weighed against your party, companions included, by the 2014 rules, and is at most 25% above the deadly threshold. That limits the plan, not the game: the DM can still change a fight as play calls for. It can check a fight it has not planned, such as one a random table gave, before it starts. Enemies that are built like characters have no challenge rating, so the DM judges those from their levels. It also keeps a secret record of what each place turned out to hold, so that going back finds the same.
 
 When a chapter ends, the DM closes its reply there, says that it needs a few minutes, and plans the next chapter from what you did. It may change later chapters, but never the goal of the campaign. It says when it is ready; write something to go on. If the planning fails three times, play goes on from the brief outline of that chapter, and you can ask the DM in chat to try again. After the last chapter the campaign is over.
 
@@ -351,6 +359,8 @@ You do not normally run these yourself.
 
 `spikes/phase0/` holds throwaway experiments from phase 0, with their own `package.json` (`install-world`, `server`, `probe`, `soak`). The product does not use them. To run one, follow [its README](spikes/phase0/README.md). `FOUNDRY_APP_DIR` and `FOUNDRY_DATA_DIR` override where they look for Foundry, and `MINUTES` how long `soak` runs.
 
+`spikes/phase7/probe.ts` tries the commands on installed adventure modules in the disposable test world, and prints counts and settings only. Run `npm run build`, close Foundry, set `FOUNDRY_APP_PATH` and `FOUNDRY_DATA_PATH` as for `test:e2e`, then run `node scripts/run-from-real-path.mjs node_modules/tsx/dist/cli.mjs spikes/phase7/probe.ts <module id>...`.
+
 ## Layout
 
 - `shared/`: the messages between service and module, as Zod schemas. To add a command, add an entry to `shared/src/commands.ts`.
@@ -361,7 +371,7 @@ You do not normally run these yourself.
 - `.claude/skills/`: the `/prepare-session` command.
 - `e2e/`: tests that drive the real Foundry.
 - `scripts/`: helpers for the npm scripts.
-- `spikes/`: throwaway phase 0 code, outside the workspaces and the checks.
+- `spikes/`: throwaway experiments of phases 0 and 7, outside the workspaces and the checks.
 
 ## Licences
 

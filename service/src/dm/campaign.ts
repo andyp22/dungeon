@@ -11,6 +11,7 @@ export const agreementSchema = z.strictObject({
   character: answer.describe('Their character, as made in Foundry'),
   companions: answer.describe('Whether they want companions, and what kind'),
   wishes: answer.optional().describe('Anything else they asked for'),
+  adventure: z.string().min(1).max(200).optional().describe('Only if they chose an installed adventure: its entry id, as search_compendium gave it'),
 });
 
 export type Agreement = z.infer<typeof agreementSchema>;

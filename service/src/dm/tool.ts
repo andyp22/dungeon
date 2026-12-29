@@ -44,7 +44,7 @@ export type Asked = {
 export type Look = <Name extends CommandName>(name: Name, args: CommandArgs<Name>) => Promise<CommandData<Name>>;
 
 /** What a tool may read of the records, all of the same game, and of the map library. */
-export type Records = Pick<GameStore, 'plan'> & { maps: Pick<Maps, 'search' | 'has' | 'rooms'> };
+export type Records = Pick<GameStore, 'plan' | 'places'> & { maps: Pick<Maps, 'search' | 'has' | 'rooms'> };
 
 /** The fields that name creatures, one or a list, and who may be named. They are found before the tool runs. */
 type Refs = Record<string, 'any' | 'party' | 'player'>;
@@ -52,7 +52,12 @@ type Input = Record<string, unknown>;
 
 export type ToolDefinition = DmTool &
   (
-    | { kind: 'save'; run: (changes: GameChanges, input: unknown) => Promise<unknown> }
+    | {
+        kind: 'save';
+        /** What has to be so in Foundry before anything is kept, and what to keep with it. Throws `Refused` when it is not. */
+        check?: (look: Look, input: unknown) => Promise<object | void>;
+        run: (changes: GameChanges, input: unknown) => Promise<unknown>;
+      }
     | { kind: 'recall'; run: (records: Records, input: unknown) => Promise<unknown> }
     | { kind: 'look'; refs: Refs; run: (look: Look, input: unknown, records?: Records) => Promise<unknown> }
     | {
@@ -91,8 +96,10 @@ type Found<Value, Fields extends Refs> = {
 };
 
 /** Changes the records. Runs in one transaction with the record of the call. */
-export const save = <Schema extends z.ZodObject>(tool: Parts<Schema> & { run: (changes: GameChanges, input: z.infer<Schema>) => Promise<unknown> }): ToolDefinition => ({
-  ...tool, kind: 'save', run: (changes, input) => tool.run(changes, input as z.infer<Schema>),
+export const save = <Schema extends z.ZodObject>(
+  { check, ...tool }: Parts<Schema> & { check?: (look: Look, input: z.infer<Schema>) => Promise<object | void>; run: (changes: GameChanges, input: z.infer<Schema>) => Promise<unknown> },
+): ToolDefinition => ({
+  ...tool, kind: 'save', ...(check && { check: (ask: Look, input: unknown) => check(ask, input as z.infer<Schema>) }), run: (changes, input) => tool.run(changes, input as z.infer<Schema>),
 });
 /** Reads from the records, afresh each time. */
 export const recall = <Schema extends z.ZodObject>(tool: Parts<Schema> & { run: (records: Records, input: z.infer<Schema>) => Promise<unknown> }): ToolDefinition => ({
