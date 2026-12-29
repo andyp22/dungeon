@@ -14,7 +14,7 @@ Approved design: `docs/plan.md`. Read it before changing anything.
 - Never spend OpenArt or SFX Engine credits without showing the cost and getting a yes.
 - Test Driven Development: write a failing test, see it fail for the right reason, write the minimum code, refactor. Tests never call a real model; use the fake DM provider.
 - Foundry owns the mechanics, Claude (the DM) owns the story. Dice and game state change only through typed, tested tools, and every command is idempotent. No arbitrary script execution.
-- GM-only data never reaches a player client. Every database query is scoped by world and user.
+- GM-only data never reaches a player client. Every database query is scoped by world and user. One approved exception: libraries imported for the whole PC (maps and book adventures) have no world or user; a game reaches an adventure only through its own campaign record, which has both.
 - The user is also the player: preparing or importing content must not print spoilers to them.
 - Keep `README.md` up to date in the same branch as the change: how to use the application, how to use every `package.json` script, any other script that can be run, and every environment variable with the kind of value it takes (never a real secret). Keep `.env.example` in step.
 - At the end of each development phase, write `verifications/verification-phase-<n>.md`: a checklist the user follows to check that phase's work by hand in Foundry (setup, numbered sections with what to do and what should happen, what to report if it fails), without spoilers. Commit it with the phase, and update it when later changes to the phase alter what the user should see.
