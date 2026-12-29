@@ -33,6 +33,26 @@ describe('reading a PDF', () => {
     expect(pdf.pages[0]!.lines.map((line) => line.text)).toEqual(['Real text.']);
   });
 
+  it('keeps the text of a page that was scanned a little crooked', async () => {
+    const pdf = await readPdf(testPdf([[{ text: 'Barely crooked.', y: 700, tilt: 0.001 }, { text: 'More crooked.', y: 600, tilt: -0.05 }]]));
+    expect(pdf.pages[0]!.lines.map((line) => line.text)).toEqual(['Barely crooked.', 'More crooked.']);
+  });
+
+  it('leaves out a watermark written across the page', async () => {
+    const pdf = await readPdf(testPdf([[{ text: 'Sold to someone', x: 100, y: 200, tilt: 1 }, { text: 'Real text.', y: 700 }]]));
+    expect(pdf.pages[0]!.lines.map((line) => line.text)).toEqual(['Real text.']);
+  });
+
+  it('keeps all the bookmarks above one, however deep', async () => {
+    const pdf = await readPdf(testPdf([[{ text: 'one', y: 700 }]], [{ title: 'Part', page: 1, children: [{ title: 'Floor', page: 1, children: [{ title: 'Room', page: 1 }] }] }]));
+    expect(pdf.marks.at(-1)).toEqual({ title: 'Room', above: ['Part', 'Floor'], page: 1 });
+  });
+
+  it('follows a bookmark that leads to a named place', async () => {
+    const pdf = await readPdf(testPdf([[{ text: 'one', y: 700 }], [{ text: 'two', y: 700 }]], [{ title: 'Named', page: 2, named: 'there' }]));
+    expect(pdf.marks).toEqual([{ title: 'Named', above: [], page: 2 }]);
+  });
+
   it('gives the bookmarks in order, each with its page and the bookmarks above it', async () => {
     const pdf = await readPdf(
       testPdf(

@@ -28,6 +28,8 @@ export interface Pdf {
 
 const fonts = `${dirname(createRequire(import.meta.url).resolve('pdfjs-dist/package.json'))}/standard_fonts/`;
 const SOFT_HYPHEN = '\u00ad';
+/** Text turned further than this, in radians, is not a line of a crooked scan. */
+const CROOKED = (10 * Math.PI) / 180;
 const bare = (text: string) => text.replace(/\s/g, '');
 
 /**
@@ -68,9 +70,9 @@ async function lines(page: PDFPageProxy): Promise<Line[]> {
   };
   for (const item of items) {
     if (!('str' in item)) continue;
-    const [, turned, , , , up] = item.transform as number[];
-    // Sideways text is a watermark or a tab in a margin.
-    if (!turned) {
+    const [along, rise, , , , up] = item.transform as number[];
+    // Text turned far is a watermark or a tab in a margin.
+    if (Math.abs(Math.atan2(rise!, along!)) <= CROOKED) {
       if (item.str.trim()) {
         if (!size) y = Math.round(up!);
         size = Math.max(size, Math.round(item.height * 10) / 10);

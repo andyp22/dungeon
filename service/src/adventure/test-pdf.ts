@@ -7,6 +7,8 @@ export interface TestLine {
   size?: number;
   /** Written sideways, as a watermark in a margin is. */
   sideways?: boolean;
+  /** How far it rises for each point along, as a line of a crooked scan does. */
+  tilt?: number;
 }
 
 export interface TestMark {
@@ -14,6 +16,8 @@ export interface TestMark {
   /** Counted from 1. */
   page: number;
   children?: TestMark[];
+  /** It leads to its page through a named destination. */
+  named?: string;
 }
 
 /** A PDF of 600 by 800 point pages. A soft hyphen (U+00AD) in a line is kept as one. */
@@ -32,9 +36,10 @@ export function testPdf(pages: TestLine[][], marks: TestMark[] = []): Uint8Array
     ),
   );
   const font = add(`<< /Type /Font /Subtype /Type1 /BaseFont /Helvetica /Encoding /WinAnsiEncoding /ToUnicode ${toUnicode} 0 R >>`);
+  const destinations: string[] = [];
   const pageIds = pages.map((lines) => {
     const content = lines
-      .map(({ text, x = 50, y, size = 10, sideways }) => `BT /F ${size} Tf ${sideways ? `0 1 -1 0 ${x} ${y}` : `1 0 0 1 ${x} ${y}`} Tm (${escape(text)}) Tj ET`)
+      .map(({ text, x = 50, y, size = 10, sideways, tilt = 0 }) => `BT /F ${size} Tf ${sideways ? `0 1 -1 0 ${x} ${y}` : `1 ${tilt} 0 1 ${x} ${y}`} Tm (${escape(text)}) Tj ET`)
       .join('\n');
     const contents = add(stream(content));
     return add(`<< /Type /Page /Parent ${tree} 0 R /MediaBox [0 0 600 800] /Resources << /Font << /F ${font} 0 R >> >> /Contents ${contents} 0 R >>`);
@@ -44,9 +49,11 @@ export function testPdf(pages: TestLine[][], marks: TestMark[] = []): Uint8Array
     const ids = list.map(() => add());
     list.forEach((mark, i) => {
       const kids = outline(mark.children ?? [], ids[i]!);
+      const to = `[${pageIds[mark.page - 1]} 0 R /XYZ 0 800 0]`;
+      if (mark.named) destinations.push(`/${mark.named} ${to}`);
       set(
         ids[i]!,
-        `<< /Title (${escape(mark.title)}) /Parent ${parent} 0 R /Dest [${pageIds[mark.page - 1]} 0 R /XYZ 0 800 0]` +
+        `<< /Title (${escape(mark.title)}) /Parent ${parent} 0 R /Dest ${mark.named ? `/${mark.named}` : to}` +
           (i > 0 ? ` /Prev ${ids[i - 1]} 0 R` : '') +
           (i < ids.length - 1 ? ` /Next ${ids[i + 1]} 0 R` : '') +
           (kids.length ? ` /First ${kids[0]} 0 R /Last ${kids.at(-1)} 0 R /Count ${kids.length}` : '') +
@@ -58,7 +65,7 @@ export function testPdf(pages: TestLine[][], marks: TestMark[] = []): Uint8Array
   const root = add();
   const top = outline(marks, root);
   set(root, `<< /Type /Outlines${top.length ? ` /First ${top[0]} 0 R /Last ${top.at(-1)} 0 R /Count ${top.length}` : ''} >>`);
-  set(catalog, `<< /Type /Catalog /Pages ${tree} 0 R /Outlines ${root} 0 R >>`);
+  set(catalog, `<< /Type /Catalog /Pages ${tree} 0 R /Outlines ${root} 0 R /Dests << ${destinations.join(' ')} >> >>`);
   set(tree, `<< /Type /Pages /Kids [${pageIds.map((id) => `${id} 0 R`).join(' ')}] /Count ${pageIds.length} >>`);
 
   // One byte a character, so that offsets are lengths.
