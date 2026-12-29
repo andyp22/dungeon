@@ -1,4 +1,4 @@
-import { type Dungeon, GENERATOR, type Layout } from '@dungeon/mapgen';
+import { type Dungeon, GENERATOR, type Layout, layOut } from '@dungeon/mapgen';
 import type { Fight, PlayerAction, RollData, RollLacks } from '@dungeon/shared';
 import { randomBytes } from 'node:crypto';
 import { type SQL, and, asc, desc, eq, gt, gte, inArray, isNotNull, isNull, ne, or, sql } from 'drizzle-orm';
@@ -378,11 +378,17 @@ export function gameStore(db: Database, { worldId, userId }: ModuleClient) {
   /** Splits what the encounters of a chapter wish to have painted off them, and keeps it. */
   async function saveEncounters(tx: Pick<Database, 'insert'>, chapter: number, planned: readonly Encounter[]) {
     if (!planned.length) return;
-    await tx.insert(encounters).values(planned.map((encounter) => {
-      const row = { ...game, chapter, key: nameKey(encounter.name), ...encounter };
-      delete row.paint;
-      return row;
-    }));
+    const rows = [];
+    for (const { draw, drawSeed, ...encounter } of planned) {
+      // What is to be painted is kept apart, below.
+      delete encounter.paint;
+      // A map to be drawn is kept like any other, and is that of its encounter.
+      const drawn = draw && drawSeed !== undefined && encounter.mapId === undefined
+        ? drawnId(await addDrawnMap(tx, { spec: draw, seed: drawSeed, layout: layOut(draw, drawSeed) }))
+        : undefined;
+      rows.push({ ...game, chapter, key: nameKey(encounter.name), ...encounter, ...(drawn !== undefined && { mapId: drawn }) });
+    }
+    await tx.insert(encounters).values(rows);
     const wished = planned.flatMap(({ name, paint, mapId }) =>
       paint && mapId === undefined ? [{ ...game, chapter, key: nameKey(name), name: randomBytes(16).toString('hex'), ...paint }] : []);
     // A wish that was begun keeps its place, as it may have been paid for.

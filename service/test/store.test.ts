@@ -930,6 +930,21 @@ describe('the plan of a campaign', () => {
     expect((await store.plan())?.clues[0]?.found).toBe(false);
   });
 
+  describe('the maps it has drawn', () => {
+    const draw = dungeonSchema.parse({ rooms: [{ key: 'den', size: 'medium' }], links: [], entrance: 'den' });
+
+    it('are kept with the plan, and are those of their encounters', async () => {
+      const encounters = plan.encounters.map((encounter) => {
+        return { ...encounter, mapId: undefined, draw, drawSeed: 'a seed' };
+      });
+      const { id } = await wanted();
+      expect(await store.finishPlan(id, { ...plan, encounters })).toBe(true);
+      const [map] = await store.drawnMaps();
+      expect(map).toMatchObject({ spec: draw, seed: 'a seed', layout: layOut(draw, 'a seed') });
+      expect((await store.plan())?.encounters).toMatchObject([{ mapId: `drawn:${map?.name}` }]);
+    });
+  });
+
   describe('the maps it wishes for', () => {
     const wished = (name: string, shape: 'wide' | 'tall' = 'wide') => ({ ...plan.encounters[0]!, name, mapId: undefined, paint: { picture: `SECRET ${name}`, shape } });
     const painted = { file: 'x.png', columns: 30, rows: 20 };
