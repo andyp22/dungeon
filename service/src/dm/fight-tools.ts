@@ -211,7 +211,7 @@ export const FIGHT_TOOLS: readonly ToolDefinition[] = [
   look({
     name: 'read_scene',
     description:
-      'Reads what is on the map now, and everyone you can name in your tools: the party, and all who are here, with their id, position, hit points, armour class, speed and conditions; the secret doors nobody has found and the locked doors, each with its id and a square beside it; the scenes of this world; and the fight, with whose turn it is. Squares are counted from 0,0 at the top left. For you alone: how monsters stand and where a secret door is are not for the players.',
+      'Reads what is on the map now, and everyone you can name in your tools: the party, and all who are here, with their id, position, hit points, armour class, speed and conditions; the secret doors nobody has found and the locked doors, each with its id and a square beside it; the scenes of this world; and the fight, with whose turn it is. For a drawn map also its rooms, doors and openings. Squares are counted from 0,0 at the top left. For you alone: how monsters stand, where a secret door is and the rooms the characters have not seen are not for the players.',
     schema: z.strictObject({}),
     run: async (ask, _input, records) => {
       const answer = await ask('read_scene', {});
@@ -219,7 +219,14 @@ export const FIGHT_TOOLS: readonly ToolDefinition[] = [
       // The file says nothing to the model. The rooms of a drawn map do, and it may have lost them.
       const { map, ...scene } = answer.scene;
       const rooms = map === null ? undefined : await records?.maps.rooms(map);
-      return { ...answer, scene: { ...scene, ...rooms } };
+      if (!rooms) return { ...answer, scene };
+      // Doors as they are now: one that was unlocked or found is a door like any other.
+      const still = { locked: scene.lockedDoors, secret: scene.secretDoors };
+      const doors = rooms.doors.map((door) =>
+        (door.kind === 'locked' || door.kind === 'secret') && !still[door.kind].some(({ at }) => door.at.some(({ col, row }) => col === at.col && row === at.row))
+          ? { ...door, kind: 'door' as const }
+          : door);
+      return { ...answer, scene: { ...scene, ...rooms, doors } };
     },
   }),
   look({
@@ -239,7 +246,7 @@ export const FIGHT_TOOLS: readonly ToolDefinition[] = [
   save({
     name: 'create_map',
     description:
-      'Draws a new stone dungeon from your description of its rooms and how they are joined, with walls, doors and torchlight. Code decides where the rooms go: the answer gives their squares and the doors. Nobody sees it until you put it on the table with activate_scene, by the id given as map. For indoor places and underground; not for caves or the outdoors.',
+      'Draws a new stone dungeon from your description of its rooms and how they are joined, with walls, doors and torchlight. Code decides where the rooms go: the answer gives their squares and the doors. Nobody sees it until you put it on the table with activate_scene, by the id given as map. The rooms and doors are for you alone: tell the players only of what their characters can see. For indoor places and underground; not for caves or the outdoors.',
     schema: dungeonSchema,
     run: async (changes, spec) => {
       const seed = randomUUID();
@@ -257,7 +264,7 @@ export const FIGHT_TOOLS: readonly ToolDefinition[] = [
   act({
     name: 'activate_scene',
     description:
-      'Shows a scene to everyone: one of this world by its name or id (scene), one from a compendium (entry), which is copied first, or a map that search_maps found (map), which becomes a scene the first time. Tokens stay on the scene they are on; put the party on the new one with spawn_tokens.',
+      'Shows a scene to everyone: one of this world by its name or id (scene), one from a compendium (entry), which is copied first, or a map that search_maps found (map), which becomes a scene the first time. Tokens stay on the scene they are on; put the party on the new one with spawn_tokens. For a drawn map the answer has its doors as they were drawn: read_scene says which are locked or secret now.',
     schema: z
       .strictObject({ scene: name.optional(), entry: entry.optional(), map: z.string().min(1).max(200).optional().describe('The id that search_maps gave') })
       .refine((input) => [input.scene, input.entry, input.map].filter((given) => given !== undefined).length === 1, 'give either scene, entry or map'),
@@ -324,7 +331,7 @@ export const FIGHT_TOOLS: readonly ToolDefinition[] = [
       character: character.optional(),
       count: z.int().min(1).max(LIMITS.spawn).default(1),
       name: name.optional().describe('What the players see it called, if not the name of its kind'),
-      at: squareSchema.optional().describe('The middle of the map if left out'),
+      at: squareSchema.optional().describe('If left out: the start square of a drawn map, which is where its entrance is, and else the middle of the map'),
       disposition: dispositionSchema.default('hostile').describe('friendly for the party'),
       on_map: z.boolean().default(true),
       further_to,

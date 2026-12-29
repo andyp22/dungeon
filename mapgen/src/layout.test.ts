@@ -204,6 +204,49 @@ describe('a layout', () => {
     }
   });
 
+  it('keeps to its size limit, however far round a passage has to go', () => {
+    const rooms = Array.from({ length: 7 }, (_, i) => ({ key: `r${i}`, size: 'small' }));
+    const links = [[0, 1], [0, 2], [1, 3], [2, 4], [3, 5], [4, 6], [5, 6], [3, 4], [1, 6]].map(([a, b]) => ({ from: `r${a}`, to: `r${b}` }));
+    const loops = parse({ rooms, links, entrance: 'r0' });
+    let made = 0;
+    for (const limit of [18, 20, 22, 24, 26]) {
+      for (let i = 0; i < 60; i++) {
+        let layout: Layout;
+        try {
+          layout = layOut(loops, `limit-${i}`, limit);
+        } catch (error) {
+          expect(error).toBeInstanceOf(LayoutProblem);
+          continue;
+        }
+        made++;
+        expect(Math.max(layout.columns, layout.rows)).toBeLessThanOrEqual(limit);
+      }
+    }
+    expect(made).toBeGreaterThan(50);
+  });
+
+  const PACKED = parse({
+    rooms: [{ key: 'a', size: 'small', contents: ['chest', 'crates', 'rubble', 'water', 'table', 'altar'] }],
+    links: [],
+    entrance: 'a',
+  });
+
+  it('has a torch in every room that is to have them, however full, and a square to stand on', () => {
+    for (let i = 0; i < 300; i++) {
+      const layout = layOut(PACKED, `packed-${i}`);
+      expect(layout.torches.length).toBeGreaterThan(0);
+      const covered = layout.props.reduce((sum, { width, height }) => sum + width * height, 0);
+      expect(covered).toBeLessThan(layout.rooms[0]?.squares.length ?? 0);
+    }
+  });
+
+  it.each(['rectangle', 'round'])('has pillars in every large %s room that asked for them', (shape) => {
+    for (const size of ['large', 'huge']) {
+      const hall = parse({ rooms: [{ key: 'a', size, shape, contents: ['pillars'] }], links: [], entrance: 'a' });
+      for (const seed of SEEDS) expect(layOut(hall, seed).props.length).toBeGreaterThan(0);
+    }
+  });
+
   it('that cannot be made says so', () => {
     expect(() => layOut(chain(20, 'huge'), 'seed')).toThrow(LayoutProblem);
     expect(() => layOut(chain(20, 'huge'), 'seed')).toThrow(/smaller|fewer/);

@@ -46,6 +46,17 @@ describe('bringing in creatures', () => {
     }
   });
 
+  it('puts no large creature over a pillar', async () => {
+    // A pillar in square 3,3, which a creature two squares wide at 2,2 would cover.
+    const inside = ({ x, y }: FoundryPoint) => Math.hypot(x - 850, y - 750) < 34;
+    const cave = makeScene({ blocks: (from, to) => inside(from) !== inside(to) });
+    const ogre = compendiumDocument('Ogre', { type: 'npc', hp: 59, prototypeToken: { width: 2, height: 2 } });
+    stubWorld({ scenes: [cave] });
+    const { creatures } = await spawn('c1', { ...goblins, entry: ogre.uuid, count: 1, at: { col: 2, row: 2 } }, from(ogre));
+    const { col = 0, row = 0 } = creatures[0]?.at ?? {};
+    expect(col <= 3 && col + 2 > 3 && row <= 3 && row + 2 > 3).toBe(false);
+  });
+
   it('does it once, though the record of it was lost, and makes the kind of monster once', async () => {
     const cave = makeScene();
     const { create } = stubWorld({ scenes: [cave] });

@@ -145,6 +145,10 @@ function enclosed(scene: FoundryScene, square: Square) {
   return [[-1, -1], [1, -1], [1, 1], [-1, 1]].every(([x = 0, y = 0]) => blocked(from, { x: from.x + x * reach, y: from.y + y * reach }));
 }
 
+/** Whether any square under a creature of this size is closed off so. */
+const overEnclosed = (scene: FoundryScene, { col, row }: Square, size: number) =>
+  Array.from({ length: size * size }, (_, i) => ({ col: col + (i % size), row: row + Math.floor(i / size) })).some((square) => enclosed(scene, square));
+
 /** Free squares, the nearest first, on the same side of the walls as `at`. */
 function freeSquares(scene: FoundryScene, at: Square, count: number, size: number): Square[] {
   const { columns, rows } = squares(scene);
@@ -153,10 +157,10 @@ function freeSquares(scene: FoundryScene, at: Square, count: number, size: numbe
     .sort((a, b) => a.distance - b.distance);
   const taken: Square[] = [];
   // Where the walls are looked from. A pillar has all of them around it, so what stands beside it is taken.
-  const from = (enclosed(scene, at) && all.find(({ square }) => inside(scene, square, 1) && !enclosed(scene, square))?.square) || at;
+  const from = (overEnclosed(scene, at, size) && all.find(({ square }) => inside(scene, square, size) && !overEnclosed(scene, square, size))?.square) || at;
   for (const { square } of all) {
     if (taken.length === count) break;
-    if (!inside(scene, square, size) || standing(scene, square, size) || enclosed(scene, square)) continue;
+    if (!inside(scene, square, size) || standing(scene, square, size) || overEnclosed(scene, square, size)) continue;
     if (taken.some(({ col, row }) => Math.abs(col - square.col) < size && Math.abs(row - square.row) < size)) continue;
     if ((square.col !== from.col || square.row !== from.row) && blocked(middle(scene, from, size), middle(scene, square, size))) continue;
     taken.push(square);

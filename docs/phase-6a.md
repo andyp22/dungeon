@@ -91,6 +91,8 @@ Not in this phase: caves, buildings, more than one floor to a map, editing a map
 
 - `search_maps` lists drawn maps too, by the keys of their rooms, so that one can be found again.
 - A planned encounter's map is laid out when `save_encounter` is called, so that the planner hears at once where the rooms are, and is kept when the plan is finished. Maps of a chapter that is planned anew stay in the database.
-- A token is never put inside a pillar, even when its square is named.
+- A token is never put inside a pillar, even when its square is named. Walking a creature wider than one square past a pillar goes by Foundry's own collision.
+- The DM is told what was placed in each room. What found no place is left out.
+- A room that is to have torches always has one, over a thing if need be.
 - Not guarded: if the DM names a square of solid rock for a creature, it is put there, as on a library map. The DM is told where the rooms are.
 - Round rooms are stepped, as walls follow the grid.

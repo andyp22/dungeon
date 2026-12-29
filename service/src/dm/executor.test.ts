@@ -209,6 +209,18 @@ describe('a drawn map', () => {
     expect(json(await executor().call('activate_scene', { map: 'cellar.dd2vtt' }))).toMatchObject({ shown: 'Map 000000', ...ROOMS });
   });
 
+  it('tells which of its doors are still locked or secret when the scene is read', async () => {
+    const door = (kind: 'locked' | 'secret', row: number) => ({ between: ['a', 'b'] as [string, string], kind, at: [{ col: 3, row }, { col: 4, row }] as [{ col: number; row: number }, { col: number; row: number }] });
+    foundry.state.scene = { ...foundry.state.scene, map: `${'e'.repeat(32)}.webp`, lockedDoors: [{ id: 'wall000000000001', at: { col: 4, row: 1 } }], secretDoors: [{ id: 'wall000000000002', at: { col: 4, row: 2 } }] };
+    maps.rooms.mockResolvedValue({ ...ROOMS, doors: [door('locked', 1), door('secret', 2), door('locked', 3), door('secret', 4)] });
+    const { scene } = json(await executor().call('read_scene', {})) as { scene: { doors: { kind: string }[] } };
+    expect(scene.doors.map(({ kind }) => kind)).toEqual(['locked', 'secret', 'door', 'door']);
+  });
+
+  it.each(['read_scene', 'create_map'])('has %s say that the rooms are not for the players', (name) => {
+    expect(TOOLS.find((tool) => tool.name === name)?.description).toMatch(/rooms[^.]*(you alone|not for the players)|(you alone|players)[^.]*rooms/i);
+  });
+
   it('tells of its rooms whenever the scene is read, and not of its file', async () => {
     const file = `${'e'.repeat(32)}.webp`;
     foundry.state.scene = { ...foundry.state.scene, map: file };

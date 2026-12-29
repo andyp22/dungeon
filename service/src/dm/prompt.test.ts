@@ -412,5 +412,6 @@ describe('the context of a planned campaign', () => {
 it('tells the DM to look in the map library before doing without a map', () => {
   expect(SYSTEM_PROMPT).toMatch(/search_maps/);
   expect(SYSTEM_PROMPT).toMatch(/create_map/);
+  expect(SYSTEM_PROMPT).toMatch(/rooms[^.]*drawn map[^.]*notes/i);
   expect(FROM_PLAN).toMatch(/mapId/);
 });

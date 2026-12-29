@@ -1,5 +1,5 @@
 /** What the DM is told of a layout, so that it knows where to put creatures. All places are squares. */
-import type { Layout, Square } from './layout';
+import { type Layout, PROP_OF, type Square } from './layout';
 import type { Content, Dungeon, Link } from './spec';
 
 export interface RoomsSummary {
@@ -8,6 +8,8 @@ export interface RoomsSummary {
   start: Square;
   rooms: { key: string; from: Square; to: Square; middle: Square; contents: Content[]; light: 'dark' | 'torches'; entrance?: true }[];
   doors: { between: [string, string]; kind: Link['kind']; at: [Square, Square] }[];
+  /** Rooms that open into each other without a door. */
+  openings: [string, string][];
 }
 
 export function summarise(spec: Dungeon, layout: Layout): RoomsSummary {
@@ -26,7 +28,8 @@ export function summarise(spec: Dungeon, layout: Layout): RoomsSummary {
         from: { col: room.col, row: room.row },
         to: { col: room.col + room.width - 1, row: room.row + room.height - 1 },
         middle,
-        contents: spec.rooms[i]?.contents ?? [],
+        // What found a place, which can be less than was asked for.
+        contents: (spec.rooms[i]?.contents ?? []).filter((content) => layout.props.some((prop) => prop.room === room.key && PROP_OF[content] === prop.kind)),
         light: room.light,
         ...(room.key === spec.entrance && { entrance: true as const }),
       };
@@ -36,5 +39,6 @@ export function summarise(spec: Dungeon, layout: Layout): RoomsSummary {
       const at: [Square, Square] = x1 === x2 ? [{ col: x1 - 1, row: y1 }, { col: x1, row: y1 }] : [{ col: x1, row: y1 - 1 }, { col: x1, row: y1 }];
       return { between: [from, to], kind: kind as Link['kind'], at };
     }),
+    openings: spec.links.filter(({ kind }) => kind === 'open').map(({ from, to }) => [from, to]),
   };
 }

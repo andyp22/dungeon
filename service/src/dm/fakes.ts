@@ -18,7 +18,7 @@ export const D20 = { formula: '1d20 + 3', total: 15, dice: [{ faces: 20, results
 export const MAP_SCENE: Omit<MapScene, 'file'> = { width: 200, height: 100, gridSize: 50, walls: [{ c: [0, 0, 50, 0], kind: 'wall' }], lights: [], lit: true };
 
 /** A library with one made-up map, `cellar.dd2vtt`. */
-export const ROOMS = { size: '12 x 9', start: { col: 2, row: 2 }, rooms: [], doors: [] };
+export const ROOMS = { size: '12 x 9', start: { col: 2, row: 2 }, rooms: [], doors: [], openings: [] };
 
 export function mapLibrary() {
   return {

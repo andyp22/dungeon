@@ -26,6 +26,23 @@ describe('what the DM is told of a layout', () => {
     }
   });
 
+  it('is what each room holds, and not what was asked for and found no place', () => {
+    const asked = dungeonSchema.parse({ rooms: [{ key: 'a', size: 'small', contents: ['pillars', 'chest', 'crates', 'rubble', 'water', 'table', 'altar', 'stairs'].slice(0, 6) }], links: [], entrance: 'a' });
+    let left = 0;
+    for (let i = 0; i < 40; i++) {
+      const made = layOut(asked, `told-${i}`);
+      const there = new Set(made.props.map(({ kind }) => ({ pillar: 'pillars', crate: 'crates' })[kind as 'pillar' | 'crate'] ?? kind));
+      const told = summarise(asked, made).rooms[0]?.contents ?? [];
+      expect(new Set(told)).toEqual(there);
+      left += 6 - told.length;
+    }
+    expect(left).toBeGreaterThan(0);
+  });
+
+  it('is which rooms open into each other without a door', () => {
+    expect(summary.openings).toEqual([['hall', 'cell']]);
+  });
+
   it('is each door, with the rooms it is between and the squares on its two sides', () => {
     expect(summary.doors).toHaveLength(layout.doors.length);
     const [door] = summary.doors;

@@ -69,7 +69,6 @@ const ATTEMPTS = 300;
 const PLACINGS = 60;
 /** Rock kept around everything, inside the edge of the map. */
 const MARGIN = 1;
-const MOST = DUNGEON_LIMITS.squares - 2 * MARGIN;
 
 const SIDES = { small: [3, 4], medium: [5, 6], large: [7, 9], huge: [10, 12] } as const;
 
@@ -104,6 +103,9 @@ interface Body {
 
 /** What is on the grid so far: which square belongs to which room or passage. */
 class Ground {
+  /** The most squares across that everything may take up, without the margin. */
+  constructor(private readonly most: number) {}
+
   readonly owner = new Map<string, string>();
   private bounds = { left: Infinity, top: Infinity, right: -Infinity, bottom: -Infinity };
 
@@ -125,7 +127,7 @@ class Ground {
 
   fits(squares: readonly Square[]) {
     const { left, top, right, bottom } = this.boundsWith(squares);
-    return right - left < MOST && bottom - top < MOST;
+    return right - left < this.most && bottom - top < this.most;
   }
 
   /** Free, with rock on all eight sides of it, except towards those in `near`. */
@@ -245,7 +247,8 @@ function dig(attempt: Attempt, link: Link, number: number, from: number, to: num
     const way = queue[i] as Square[];
     const last = way[way.length - 1] as Square;
     const end = touches(last, toId);
-    if (end) {
+    // Each square fitting alone does not make the whole way fit: it can go out at two sides.
+    if (end && ground.fits(way)) {
       ground.take(way, `c${number}`);
       attempt.corridors.push({ link: number, squares: way });
       const start = touches(way[0] as Square, fromId) as Square;
@@ -264,10 +267,10 @@ function dig(attempt: Attempt, link: Link, number: number, from: number, to: num
 }
 
 /** One try at placing everything. */
-function attemptAt(spec: Dungeon, random: Random): Attempt | undefined {
+function attemptAt(spec: Dungeon, random: Random, limit: number): Attempt | undefined {
   const index = new Map(spec.rooms.map((room, i) => [room.key, i]));
   const shapes = spec.rooms.map((room) => shapeOf(room, random));
-  const attempt: Attempt = { rooms: [], corridors: [], passages: [], ground: new Ground() };
+  const attempt: Attempt = { rooms: [], corridors: [], passages: [], ground: new Ground(limit - 2 * MARGIN) };
   const first = index.get(spec.entrance) as number;
   attempt.rooms[first] = { ...(shapes[first] as ReturnType<typeof shapeOf>), col: 0, row: 0 };
   attempt.ground.take(at(attempt.rooms[first]), roomId(first));
@@ -324,7 +327,7 @@ const between = (a: Square, b: Square): Segment['c'] =>
     ? [Math.max(a.col, b.col), a.row, Math.max(a.col, b.col), a.row + 1]
     : [a.col, Math.max(a.row, b.row), a.col + 1, Math.max(a.row, b.row)];
 
-const PROP_OF: Record<Content, PropKind> = {
+export const PROP_OF: Record<Content, PropKind> = {
   pillars: 'pillar', rubble: 'rubble', water: 'water', stairs: 'stairs', table: 'table', altar: 'altar', chest: 'chest', crates: 'crate',
 };
 /** What has one place in a room comes first, and what is strewn about takes what is left. */
@@ -341,7 +344,9 @@ function furnish(room: PlacedRoom, contents: readonly Content[], openings: Reado
   const props: Prop[] = [];
   const put = (kind: PropKind, square: Square, width = 1, height = 1) => {
     const covered = Array.from({ length: width * height }, (_, i) => ({ col: square.col + (i % width), row: square.row + Math.floor(i / width) }));
-    if (!covered.every(free)) return false;
+    // One square stays for whoever stands in the room.
+    const left = room.squares.length - props.reduce((sum, prop) => sum + prop.width * prop.height, 0);
+    if (!covered.every(free) || covered.length >= left) return false;
     for (const each of covered) taken.add(key(each));
     props.push({ kind, room: room.key, ...square, width, height });
     return true;
@@ -349,7 +354,6 @@ function furnish(room: PlacedRoom, contents: readonly Content[], openings: Reado
   /** Squares against a wall first, corners before the rest. */
   const byWall = () => random.shuffle(room.squares.filter((square) => free(square) && wallSides(square) > 0)).sort((a, b) => wallSides(b) - wallSides(a));
   const middleMost = () => room.squares.filter(free).sort((a, b) => fromMiddle(a) - fromMiddle(b));
-  // One square stays for whoever stands in the middle of the room.
   const area = room.squares.length;
 
   for (const content of ORDER.filter((each) => contents.includes(each))) {
@@ -364,6 +368,15 @@ function furnish(room: PlacedRoom, contents: readonly Content[], openings: Reado
         return clearOfWalls && apart(across, room.width) && apart(down, room.height);
       });
       for (const square of places) put(kind, square);
+      // Where the rows find no place, as in some round rooms, four stand as far out as they can.
+      for (let inset = 1; !places.length && inset < Math.min(room.width, room.height) / 2; inset++) {
+        if (room.width - 1 - 2 * inset < 2 || room.height - 1 - 2 * inset < 2) break;
+        const corners = [inset, room.width - 1 - inset].flatMap((x) => [inset, room.height - 1 - inset].map((y) => ({ col: room.col + x, row: room.row + y })));
+        const clear = (square: Square) => free(square) && beside(square).every((other) => floor.has(key(other)));
+        if (!corners.every(clear)) continue;
+        for (const square of corners) put(kind, square);
+        break;
+      }
     } else if (content === 'table') {
       const along = room.width >= room.height;
       const long = Math.max(room.width, room.height) >= 7 ? 3 : 2;
@@ -399,9 +412,12 @@ function furnish(room: PlacedRoom, contents: readonly Content[], openings: Reado
 
 function torchesOf(room: PlacedRoom, walls: ReadonlySet<string>, taken: ReadonlySet<string>, random: Random): Torch[] {
   if (room.light !== 'torches') return [];
-  const places = room.squares.filter((square) => !taken.has(key(square))).flatMap((square) =>
+  const onWalls = (squares: readonly Square[]) => squares.flatMap((square) =>
     NEIGHBOURS.filter(([x, y]) => walls.has(between(square, { col: square.col + x, row: square.row + y }).join()))
       .map(([, , side]) => ({ ...square, side, room: room.key })));
+  // Not over a thing, unless things are all along the walls: a room that is to be lit is never left dark.
+  const clear = onWalls(room.squares.filter((square) => !taken.has(key(square))));
+  const places = clear.length ? clear : onWalls(room.squares);
   const wanted = Math.max(2, Math.min(6, Math.round(room.squares.length / 16)));
   const chosen: Torch[] = [];
   const apart = (torch: Torch) => Math.min(Infinity, ...chosen.map((other) => Math.hypot(torch.col - other.col, torch.row - other.row)));
@@ -475,13 +491,13 @@ function finish(spec: Dungeon, attempt: Attempt, random: Random): Layout {
 }
 
 /** The same description and seed give the same layout. Throws `LayoutProblem`. */
-export function layOut(spec: Dungeon, seed: string): Layout {
+export function layOut(spec: Dungeon, seed: string, limit: number = DUNGEON_LIMITS.squares): Layout {
   for (let i = 0; i < ATTEMPTS; i++) {
     const random = randomFrom(`${seed}/${i}`);
-    const attempt = attemptAt(spec, random);
+    const attempt = attemptAt(spec, random, limit);
     if (attempt) return finish(spec, attempt, random);
   }
   throw new LayoutProblem(
-    `These rooms could not be laid out in ${DUNGEON_LIMITS.squares} by ${DUNGEON_LIMITS.squares} squares. Make some smaller, use fewer rooms, or give fewer links that close a circle`,
+    `These rooms could not be laid out in ${limit} by ${limit} squares. Make some smaller, use fewer rooms, or give fewer links that close a circle`,
   );
 }
