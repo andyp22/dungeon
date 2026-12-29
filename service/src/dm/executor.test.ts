@@ -1,6 +1,6 @@
 import { beforeEach, describe, expect, it, vi } from 'vitest';
 import { MapProblem } from '../maps/library';
-import { ANN, D20, MAP_SCENE, MIALEE, MIRA, SCENE, TORDEK, mapLibrary, memory, module } from './fakes';
+import { ANN, D20, ROOMS, MAP_SCENE, MIALEE, MIRA, SCENE, TORDEK, mapLibrary, memory, module } from './fakes';
 import { createCommander } from './foundry';
 import type { SavedPlan } from '../db/store';
 import { MAX_CALLS, createToolExecutor, settleSteps } from './executor';
@@ -36,9 +36,9 @@ const json = ({ content }: { content: string }) => JSON.parse(content) as Record
 
 it('offers the tools of this phase', () => {
   expect(TOOLS.map(({ name }) => name).sort()).toEqual([
-    'activate_scene', 'add_gm_note', 'apply_damage', 'complete_chapter', 'create_companion', 'end_combat', 'find_clue', 'grant_reward', 'heal', 'list_compendiums', 'move_token', 'next_turn',
+    'activate_scene', 'add_gm_note', 'apply_damage', 'complete_chapter', 'create_companion', 'create_map', 'end_combat', 'find_clue', 'grant_reward', 'heal', 'list_compendiums', 'move_token', 'next_turn',
     'pause_fight', 'plan_campaign', 'read_characters', 'read_compendium', 'read_creature', 'read_encounter', 'read_scene', 'remove_monsters', 'request_roll', 'rest_companion', 'reveal_secret_door', 'roll_npc', 'search_compendium', 'search_maps', 'set_condition',
-    'spawn_tokens', 'start_campaign', 'start_combat', 'update_npc', 'use_item',
+    'spawn_tokens', 'start_campaign', 'start_combat', 'unlock_door', 'update_npc', 'use_item',
   ]);
 });
 
@@ -173,6 +173,62 @@ describe('starting a campaign', () => {
     expect(isError).toBe(true);
     expect(content).toMatch(/leaveOut/);
     expect(store.agreed).toBeNull();
+  });
+});
+
+const DUNGEON = { rooms: [{ key: 'hall', size: 'medium' }, { key: 'vault', size: 'small' }], links: [{ from: 'hall', to: 'vault', kind: 'locked' }], entrance: 'hall' };
+
+describe('a drawn map', () => {
+  it('is made by create_map, which tells where its rooms are, and nothing of it goes to Foundry', async () => {
+    const result = json(await executor().call('create_map', DUNGEON));
+    expect(result).toMatchObject({ map: `drawn:${'0'.repeat(31)}1`, rooms: [{ key: 'hall' }, { key: 'vault' }], doors: [{ between: ['hall', 'vault'], kind: 'locked' }] });
+    expect(store.drawn).toHaveLength(1);
+    expect(store.drawn[0]?.layout.rooms.map(({ key }) => key)).toEqual(['hall', 'vault']);
+    expect(foundry.execute).not.toHaveBeenCalled();
+  });
+
+  it('is made once when the turn is tried again', async () => {
+    const first = await executor().call('create_map', DUNGEON);
+    expect(await executor().call('create_map', DUNGEON)).toEqual(first);
+    expect(store.drawn).toHaveLength(1);
+  });
+
+  it('that cannot be laid out is refused with why, and nothing is kept', async () => {
+    const rooms = Array.from({ length: 20 }, (_, i) => ({ key: `r${i}`, size: 'huge' }));
+    const links = rooms.slice(1).map(({ key }, i) => ({ from: `r${i}`, to: key }));
+    const { content, isError } = await executor().call('create_map', { rooms, links, entrance: 'r0' });
+    expect(isError).toBe(true);
+    expect(content).toMatch(/smaller|fewer/);
+    expect(store.drawn).toEqual([]);
+    expect(onFatal).not.toHaveBeenCalled();
+  });
+
+  it('tells of its rooms when it is put on the table', async () => {
+    foundry.answers.activate_scene = () => ({ id: SCENE, name: 'Map 000000' });
+    maps.rooms.mockResolvedValue(ROOMS);
+    expect(json(await executor().call('activate_scene', { map: 'cellar.dd2vtt' }))).toMatchObject({ shown: 'Map 000000', ...ROOMS });
+  });
+
+  it('tells which of its doors are still locked or secret when the scene is read', async () => {
+    const door = (kind: 'locked' | 'secret', row: number) => ({ between: ['a', 'b'] as [string, string], kind, at: [{ col: 3, row }, { col: 4, row }] as [{ col: number; row: number }, { col: number; row: number }] });
+    foundry.state.scene = { ...foundry.state.scene, map: `${'e'.repeat(32)}.webp`, lockedDoors: [{ id: 'wall000000000001', at: { col: 4, row: 1 } }], secretDoors: [{ id: 'wall000000000002', at: { col: 4, row: 2 } }] };
+    maps.rooms.mockResolvedValue({ ...ROOMS, doors: [door('locked', 1), door('secret', 2), door('locked', 3), door('secret', 4)] });
+    const { scene } = json(await executor().call('read_scene', {})) as { scene: { doors: { kind: string }[] } };
+    expect(scene.doors.map(({ kind }) => kind)).toEqual(['locked', 'secret', 'door', 'door']);
+  });
+
+  it.each(['read_scene', 'create_map'])('has %s say that the rooms are not for the players', (name) => {
+    expect(TOOLS.find((tool) => tool.name === name)?.description).toMatch(/rooms[^.]*(you alone|not for the players)|(you alone|players)[^.]*rooms/i);
+  });
+
+  it('tells of its rooms whenever the scene is read, and not of its file', async () => {
+    const file = `${'e'.repeat(32)}.webp`;
+    foundry.state.scene = { ...foundry.state.scene, map: file };
+    maps.rooms.mockResolvedValue(ROOMS);
+    const { scene } = json(await executor().call('read_scene', {})) as { scene: Record<string, unknown> };
+    expect(scene).toMatchObject(ROOMS);
+    expect(scene).not.toHaveProperty('map');
+    expect(maps.rooms).toHaveBeenCalledWith(file);
   });
 });
 

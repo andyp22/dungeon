@@ -5,7 +5,7 @@ import { foundryIdSchema, requestIdSchema } from './ids';
 import { type CommandEnvelope, type CommandResult, rollSchema } from './messages';
 import { describeIssues, shorten } from './issues';
 import { LIMITS } from './limits';
-import { mapSceneSchema } from './map';
+import { mapFileSchema, mapSceneSchema } from './map';
 import { abilitySchema, coinsSchema, conditionSchema, damageTypeSchema, skillSchema } from './rules';
 import { creatureIdSchema, creatureKindSchema, creatureSchema, dispositionSchema, fightSchema, placeSchema, squareSchema } from './scene';
 
@@ -230,8 +230,12 @@ export const commands = {
     data: z.strictObject({
       scene: z.strictObject({
         id: foundryIdSchema, name: title, columns: z.number(), rows: z.number(), feetPerSquare: z.number(),
+        /** The file of the picture, if the scene was made of a map. */
+        map: mapFileSchema.nullable(),
         /** Those nobody has found, each at a square that touches it. For the DM alone. */
         secretDoors: z.array(z.strictObject({ id: foundryIdSchema, at: placeSchema })).max(LIMITS.creatures),
+        /** Those that are locked and not secret. */
+        lockedDoors: z.array(z.strictObject({ id: foundryIdSchema, at: placeSchema })).max(LIMITS.creatures),
       }).nullable(),
       /** All scenes of the world. */
       scenes: z.array(z.strictObject({ id: foundryIdSchema, name: title })).max(LIMITS.creatures),
@@ -257,6 +261,11 @@ export const commands = {
   reveal_door: {
     args: z.strictObject({ sceneId: foundryIdSchema, doorId: foundryIdSchema }),
     data: z.strictObject({ at: placeSchema, locked: z.boolean() }),
+  },
+  /** Unlocks a locked door, which stays shut. One that is unlocked already stays so. */
+  unlock_door: {
+    args: z.strictObject({ sceneId: foundryIdSchema, doorId: foundryIdSchema }),
+    data: z.strictObject({ at: placeSchema }),
   },
   /**
    * Puts creatures on the scene that is shown, in the open: every player's client learns of a hidden

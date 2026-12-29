@@ -34,7 +34,7 @@ keeper     in service/: a headless browser (Playwright) logged in as the DM user
 - **Hidden DM rolls** are plain `Roll`s from the formula. `dnd5e` attack and damage rolls update the weapon, which players receive, even when no chat message is posted.
 
 ### DM tools (first set)
-`read_scene`, `search_compendium`, `request_roll`, `roll_npc`, `use_item`, `apply_damage`, `set_condition`, `move_token`, `start_combat`, `next_turn`, `activate_scene`, `spawn_tokens`, `reveal_journal`, `grant_reward`, `add_gm_note`, `update_npc`. No arbitrary script execution. Phase 6 added `start_campaign`, `plan_campaign`, `read_encounter`, `find_clue`, `complete_chapter` and `search_maps`, and the planning turn has saving tools of its own ([phase-6.md](phase-6.md)).
+`read_scene`, `search_compendium`, `request_roll`, `roll_npc`, `use_item`, `apply_damage`, `set_condition`, `move_token`, `start_combat`, `next_turn`, `activate_scene`, `spawn_tokens`, `reveal_journal`, `grant_reward`, `add_gm_note`, `update_npc`. No arbitrary script execution. Phase 6 added `start_campaign`, `plan_campaign`, `read_encounter`, `find_clue`, `complete_chapter` and `search_maps`, and the planning turn has saving tools of its own ([phase-6.md](phase-6.md)). Phase 6a added `create_map` and `unlock_door` ([phase-6a.md](phase-6a.md)).
 
 **Retries:** every command carries an id. The module records applied ids and returns the stored result, so a retried turn cannot damage, spawn or reward twice.
 
@@ -89,7 +89,7 @@ Same as Paranoia: one provider interface with Agent SDK (local, your sign-in), M
 4. Roll requests, state tools, event log, recap.
 5. Scenes, combat, AI companions.
 6. Generated campaigns: session zero, plot and encounter planning, map library. Design: [phase-6.md](phase-6.md). `/prepare-session` starts here, for painting maps only; 8a extends it. *Built; hand check: [checklist](../verifications/verification-phase-6.md).*
-6a. Map generator: layout, drawing, walls, `create_map`. Starts with one dungeon style, approved from samples before more are added.
+6a. Map generator: layout, drawing, walls, `create_map`. Starts with one dungeon style, approved from samples before more are added. Design: [phase-6a.md](phase-6a.md). *Built; hand check: [checklist](../verifications/verification-phase-6a.md).*
 7. Run an installed Foundry adventure module (read its journals and scenes). Its content cannot be hidden from a player who looks.
 8. Import adventure PDFs into Postgres; journals, actors and encounters are created in Foundry at reveal.
 8a. Art and audio: style guide, `/prepare-session`, asset library, picture and sound tools. Needs only phase 4, so it can be moved earlier.

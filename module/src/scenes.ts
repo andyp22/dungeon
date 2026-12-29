@@ -1,5 +1,5 @@
-import { type CommandArgs, type CommandData, MAPS_FOLDER, MODULE_ID, type MapScene, type Square } from '@dungeon/shared';
-import { DOOR, SECRET_DOOR, activeScene, besideWall, findCreature, flagOf, inParty, named, placeOf, squares, startedCombat, tokenCreatureId } from './creatures';
+import { type CommandArgs, type CommandData, MAPS_FOLDER, MODULE_ID, type MapScene, type Square, squareSchema } from '@dungeon/shared';
+import { CLOSED, DOOR, LOCKED, SECRET_DOOR, activeScene, besideWall, findCreature, flagOf, inParty, named, placeOf, squares, startedCombat, tokenCreatureId } from './creatures';
 import type { Library } from './library';
 import { Rejection } from './rejection';
 import { withoutSecrets } from './sheets';
@@ -36,6 +36,8 @@ const WALLS: Record<MapScene['walls'][number]['kind'], object> = {
   door: { door: 1 },
   window: { light: PROXIMITY, sight: PROXIMITY, threshold: { light: 10, sight: 10, attenuation: true } },
   object: { move: 0 },
+  secret: { door: SECRET_DOOR },
+  locked: { door: DOOR, ds: LOCKED },
 };
 const FEET = 5;
 
@@ -43,7 +45,7 @@ const FEET = 5;
  * The scene of a map, made when it is first shown and found again by the random name of its picture.
  * Nothing that players are sent of it says what it is.
  */
-async function sceneOfMap({ file, width, height, gridSize, walls, lights, lit }: MapScene): Promise<FoundryScene> {
+async function sceneOfMap({ file, width, height, gridSize, walls, lights, lit, start }: MapScene): Promise<FoundryScene> {
   const made = [...game.scenes].find((scene) => flagOf(scene, 'map') === file);
   if (made) return made;
   const src = `${MAPS_FOLDER}/${file}`;
@@ -64,7 +66,7 @@ async function sceneOfMap({ file, width, height, gridSize, walls, lights, lit }:
     environment: { globalLight: { enabled: lit } },
     walls: walls.map(({ c, kind }) => ({ c, ...WALLS[kind] })),
     lights: lights.map(({ x, y, range, color, alpha }) => ({ x, y, config: { dim: range * FEET, bright: (range * FEET) / 2, color, alpha } })),
-    flags: { [MODULE_ID]: { map: file } },
+    flags: { [MODULE_ID]: { map: file, ...(start && { start }) } },
   });
   if (!scene) throw new Error('Foundry did not make the scene');
   return scene;
@@ -100,15 +102,20 @@ export async function activateScene(args: CommandArgs<'activate_scene'>, library
   return { id: scene.id, name: named(scene.name) };
 }
 
-/** `CONST.WALL_DOOR_STATES.LOCKED` */
-const LOCKED = 2;
-
 export async function revealDoor({ sceneId, doorId }: CommandArgs<'reveal_door'>): Promise<CommandData<'reveal_door'>> {
   const scene = game.scenes.get(sceneId);
   const wall = scene?.walls.get(doorId);
   if (!scene || !wall || (wall.door !== SECRET_DOOR && wall.door !== DOOR)) throw new Rejection('There is no secret door with that id');
   if (wall.door === SECRET_DOOR) await wall.update({ door: DOOR });
   return { at: besideWall(scene, wall), locked: wall.ds === LOCKED };
+}
+
+export async function unlockDoor({ sceneId, doorId }: CommandArgs<'unlock_door'>): Promise<CommandData<'unlock_door'>> {
+  const scene = game.scenes.get(sceneId);
+  const wall = scene?.walls.get(doorId);
+  if (!scene || !wall || wall.door !== DOOR) throw new Rejection('There is no locked door with that id');
+  if (wall.ds === LOCKED) await wall.update({ ds: CLOSED });
+  return { at: besideWall(scene, wall) };
 }
 
 const middle = (scene: FoundryScene, square: Square, size = 1): FoundryPoint => {
@@ -131,6 +138,17 @@ const standing = (scene: FoundryScene, { col, row }: Square, size: number, excep
     return col < at.col + wide && at.col < col + size && row < at.row + wide && at.row < row + size;
   });
 
+/** Whether walls close the middle of a square off from all of its corners, as those of a pillar do. */
+function enclosed(scene: FoundryScene, square: Square) {
+  const from = middle(scene, square);
+  const reach = scene.grid.size * 0.45;
+  return [[-1, -1], [1, -1], [1, 1], [-1, 1]].every(([x = 0, y = 0]) => blocked(from, { x: from.x + x * reach, y: from.y + y * reach }));
+}
+
+/** Whether any square under a creature of this size is closed off so. */
+const overEnclosed = (scene: FoundryScene, { col, row }: Square, size: number) =>
+  Array.from({ length: size * size }, (_, i) => ({ col: col + (i % size), row: row + Math.floor(i / size) })).some((square) => enclosed(scene, square));
+
 /** Free squares, the nearest first, on the same side of the walls as `at`. */
 function freeSquares(scene: FoundryScene, at: Square, count: number, size: number): Square[] {
   const { columns, rows } = squares(scene);
@@ -138,11 +156,13 @@ function freeSquares(scene: FoundryScene, at: Square, count: number, size: numbe
     .map((square) => ({ square, distance: Math.hypot(square.col - at.col, square.row - at.row) }))
     .sort((a, b) => a.distance - b.distance);
   const taken: Square[] = [];
-  for (const { square, distance } of all) {
+  // Where the walls are looked from. A pillar has all of them around it, so what stands beside it is taken.
+  const from = (overEnclosed(scene, at, size) && all.find(({ square }) => inside(scene, square, size) && !overEnclosed(scene, square, size))?.square) || at;
+  for (const { square } of all) {
     if (taken.length === count) break;
-    if (!inside(scene, square, size) || standing(scene, square, size)) continue;
+    if (!inside(scene, square, size) || standing(scene, square, size) || overEnclosed(scene, square, size)) continue;
     if (taken.some(({ col, row }) => Math.abs(col - square.col) < size && Math.abs(row - square.row) < size)) continue;
-    if (distance > 0 && blocked(middle(scene, at, size), middle(scene, square, size))) continue;
+    if ((square.col !== from.col || square.row !== from.row) && blocked(middle(scene, from, size), middle(scene, square, size))) continue;
     taken.push(square);
   }
   if (taken.length < count) throw new Rejection('There is not enough room there');
@@ -216,7 +236,9 @@ export async function spawn(
   const prototype = (await actor.getTokenDocument()).toObject();
   const size = Math.max(1, Math.ceil(Number(prototype.width ?? 1)));
   const { columns, rows } = squares(scene);
-  const places = freeSquares(scene, at ?? { col: Math.floor(columns / 2), row: Math.floor(rows / 2) }, count, size);
+  // A drawn map says where to begin: its middle can be solid rock.
+  const start = squareSchema.safeParse(flagOf(scene, 'start')).data;
+  const places = freeSquares(scene, at ?? start ?? { col: Math.floor(columns / 2), row: Math.floor(rows / 2) }, count, size);
   const names = party ? [actor.name] : namesFor(name ?? actor.name, count, [...scene.tokens].map((token) => token.name));
   // Whoever comes in during a fight belongs to it.
   const fought = !party && startedCombat() !== undefined;

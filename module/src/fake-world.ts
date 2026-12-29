@@ -83,7 +83,7 @@ export function makeActor(changes: Partial<Record<keyof FoundryActor, unknown>> 
         return [];
       }),
     ),
-    getTokenDocument: vi.fn(() => Promise.resolve({ toObject: () => ({ actorId: actor.id, name: actor.name, width: 1, height: 1, actorLink: actor.type === 'character' }) })),
+    getTokenDocument: vi.fn(() => Promise.resolve({ toObject: () => ({ actorId: actor.id, name: actor.name, width: (actor as { prototypeToken?: { width?: number } }).prototypeToken?.width ?? 1, height: (actor as { prototypeToken?: { width?: number } }).prototypeToken?.width ?? 1, actorLink: actor.type === 'character' }) })),
     getInitiativeRoll: vi.fn(() => fakeRoll('1d20 + 2', 12)),
     rollSavingThrow: vi.fn(() => Promise.resolve([fakeRoll('1d20 + 2', 12)])),
     rollAbilityCheck: vi.fn(() => Promise.resolve([fakeRoll('1d20 + 2', 12)])),

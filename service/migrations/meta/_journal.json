@@ -78,6 +78,13 @@
       "when": 1798498640676,
       "tag": "0010_map_wishes",
       "breakpoints": true
+    },
+    {
+      "idx": 11,
+      "version": "7",
+      "when": 1798512420325,
+      "tag": "0011_drawn_maps",
+      "breakpoints": true
     }
   ]
 }

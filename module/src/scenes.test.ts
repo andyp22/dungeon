@@ -3,7 +3,7 @@ import { afterEach, describe, expect, it, vi } from 'vitest';
 import { findCreature } from './creatures';
 import { addToken, compendiumDocument, companionFlags, makeActor, makeScene, stubWorld } from './fake-world';
 import { Rejection } from './rejection';
-import { activateScene, createCompanion, moveToken, revealDoor, spawn } from './scenes';
+import { activateScene, createCompanion, moveToken, revealDoor, spawn, unlockDoor } from './scenes';
 
 afterEach(() => vi.unstubAllGlobals());
 
@@ -24,6 +24,37 @@ describe('bringing in creatures', () => {
     // Nobody may open its sheet.
     expect(create.actors.mock.calls[0]?.[0]).toMatchObject([{ ownership: { default: 0 } }]);
     for (const { id } of creatures) expect(findCreature(id).actor.system.attributes.hp.value).toBe(7);
+  });
+
+  it('puts them at the start square of a drawn map when no place is given', async () => {
+    const cave = makeScene({ flags: { 'claude-dungeon-master': { start: { col: 2, row: 1 } } } });
+    stubWorld({ scenes: [cave] });
+    const { creatures } = await spawn('c1', { ...goblins, count: 1 }, from(GOBLIN));
+    expect(creatures[0]?.at).toEqual({ col: 2, row: 1 });
+  });
+
+  it('puts nobody inside a pillar, even when its square is named', async () => {
+    // Walls all around the middle of square 2,2, as a pillar has.
+    const inside = ({ x, y }: FoundryPoint) => Math.hypot(x - 750, y - 650) < 34;
+    const cave = makeScene({ blocks: (from, to) => inside(from) !== inside(to) });
+    stubWorld({ scenes: [cave] });
+    const { creatures } = await spawn('c1', { ...goblins, at: { col: 2, row: 2 } }, from(GOBLIN));
+    expect(creatures).toHaveLength(3);
+    for (const { at } of creatures) {
+      expect(at).not.toEqual({ col: 2, row: 2 });
+      expect(Math.max(Math.abs((at?.col ?? 0) - 2), Math.abs((at?.row ?? 0) - 2))).toBeLessThanOrEqual(1);
+    }
+  });
+
+  it('puts no large creature over a pillar', async () => {
+    // A pillar in square 3,3, which a creature two squares wide at 2,2 would cover.
+    const inside = ({ x, y }: FoundryPoint) => Math.hypot(x - 850, y - 750) < 34;
+    const cave = makeScene({ blocks: (from, to) => inside(from) !== inside(to) });
+    const ogre = compendiumDocument('Ogre', { type: 'npc', hp: 59, prototypeToken: { width: 2, height: 2 } });
+    stubWorld({ scenes: [cave] });
+    const { creatures } = await spawn('c1', { ...goblins, entry: ogre.uuid, count: 1, at: { col: 2, row: 2 } }, from(ogre));
+    const { col = 0, row = 0 } = creatures[0]?.at ?? {};
+    expect(col <= 3 && col + 2 > 3 && row <= 3 && row + 2 > 3).toBe(false);
   });
 
   it('does it once, though the record of it was lost, and makes the kind of monster once', async () => {
@@ -192,6 +223,38 @@ describe('a secret door that is found', () => {
   });
 });
 
+describe('a locked door', () => {
+  function cellar(door: number, ds: number) {
+    const scene = makeScene({ walls: [{ c: [500, 400, 600, 400] }, { c: [900, 400, 900, 500], door, ds }] });
+    stubWorld({ scenes: [scene] });
+    const [wall, found] = [...as(scene).walls];
+    if (!wall || !found) throw new Error('no walls');
+    // eslint-disable-next-line @typescript-eslint/unbound-method -- mocks
+    return { wall, found, update: found.update, args: { sceneId: scene.id, doorId: found.id } };
+  }
+
+  it('is unlocked and left shut', async () => {
+    const { update, args } = cellar(1, 2);
+    expect(await unlockDoor(args)).toEqual({ at: { col: 4, row: 0 } });
+    expect(update).toHaveBeenCalledExactlyOnceWith({ ds: 0 });
+  });
+
+  it('is unlocked once, though the record of it was lost', async () => {
+    const { update, args } = cellar(1, 2);
+    await unlockDoor(args);
+    expect(await unlockDoor(args)).toEqual({ at: { col: 4, row: 0 } });
+    expect(update).toHaveBeenCalledOnce();
+  });
+
+  it('is not a secret door, a wall, or nothing', async () => {
+    const secret = cellar(2, 2);
+    await expect(unlockDoor(secret.args)).rejects.toThrow(Rejection);
+    await expect(unlockDoor({ ...secret.args, doorId: secret.wall.id })).rejects.toThrow(Rejection);
+    await expect(unlockDoor({ ...secret.args, sceneId: 'scene99999999999' })).rejects.toThrow(Rejection);
+    expect(secret.update).not.toHaveBeenCalled();
+  });
+});
+
 describe('a map from the library', () => {
   const file = `${'0a'.repeat(16)}.png`;
   const map: MapScene = {
@@ -244,6 +307,16 @@ describe('a map from the library', () => {
     const first = await activateScene({ map }, from(GOBLIN));
     expect(await activateScene({ map }, from(GOBLIN))).toEqual(first);
     expect(create.scene).toHaveBeenCalledOnce();
+  });
+
+  it('has secret and locked doors, and keeps where its creatures are first put', async () => {
+    const { create } = stubWorld({ scenes: [makeScene()] });
+    served();
+    await activateScene({ map: { ...map, walls: [{ c: [0, 0, 100, 0], kind: 'secret' }, { c: [100, 0, 200, 0], kind: 'locked' }], start: { col: 3, row: 2 } } }, from(GOBLIN));
+    expect(create.scene.mock.calls[0]?.[0]).toMatchObject({
+      walls: [{ c: [0, 0, 100, 0], door: 2 }, { c: [100, 0, 200, 0], door: 1, ds: 2 }],
+      flags: { 'claude-dungeon-master': { map: file, start: { col: 3, row: 2 } } },
+    });
   });
 
   it('makes no scene when Foundry does not have the picture', async () => {

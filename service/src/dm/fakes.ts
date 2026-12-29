@@ -2,7 +2,7 @@ import type { Command, CommandResult, Creature, Fight, MapScene, Place, RollData
 import { vi } from 'vitest';
 import { type Maps, MapProblem, type NameFor } from '../maps/library';
 import type { Agreement } from './campaign';
-import type { DoneAction, Exchange, GameChanges, GameEvent, Npc, OpenStep, SavedPlan, SettledStep, Step } from '../db/store';
+import type { DoneAction, DrawnMap, Exchange, GameChanges, GameEvent, Npc, OpenStep, SavedPlan, SettledStep, Step } from '../db/store';
 
 export const ANN = 'player0000000001';
 export const SCENE = 'scene00000000001';
@@ -18,9 +18,12 @@ export const D20 = { formula: '1d20 + 3', total: 15, dice: [{ faces: 20, results
 export const MAP_SCENE: Omit<MapScene, 'file'> = { width: 200, height: 100, gridSize: 50, walls: [{ c: [0, 0, 50, 0], kind: 'wall' }], lights: [], lit: true };
 
 /** A library with one made-up map, `cellar.dd2vtt`. */
+export const ROOMS = { size: '12 x 9', start: { col: 2, row: 2 }, rooms: [], doors: [], openings: [] };
+
 export function mapLibrary() {
   return {
     search: vi.fn<Maps['search']>(() => Promise.resolve({ maps: [{ map: 'cellar.dd2vtt', squares: '4 x 2', walls: true }], total: 1, pages: 1 })),
+    rooms: vi.fn<Maps['rooms']>(() => Promise.resolve(undefined)),
     has: vi.fn((id: string) => Promise.resolve(id === 'cellar.dd2vtt')),
     scene: vi.fn(async (id: string, nameFor: NameFor) => {
       if (id !== 'cellar.dd2vtt') throw new MapProblem('There is no map with that id. Find one with search_maps');
@@ -52,6 +55,8 @@ export function memory() {
     plan: vi.fn(() => Promise.resolve(store.saved)),
     mapFile: vi.fn((_hash: string, kind: string) => Promise.resolve(`${'0'.repeat(32)}.${kind}`)),
     found: [] as string[],
+    drawn: [] as DrawnMap[],
+    drawnMaps: vi.fn(() => Promise.resolve(store.drawn)),
     ended: [] as [number, string][],
     did: (...more: DoneAction[]) => void (actions = [...actions, ...more]),
     paused: false,
@@ -75,6 +80,11 @@ export function memory() {
       const known = rows.find(({ key }) => key === step.key);
       if (known) return known.done?.value;
       const value = await change({
+        addDrawnMap: (map) => {
+          const name = String(store.drawn.length + 1).padStart(32, '0');
+          store.drawn.push({ name, ...map });
+          return Promise.resolve(name);
+        },
         startCampaign: (agreement) => {
           const first = !store.agreed;
           store.agreed ??= agreement;
@@ -130,7 +140,7 @@ export function memory() {
 export function module() {
   const applied = new Map<string, unknown>();
   const creatures: Creature[] = [TORDEK, MIALEE, MIRA, ...GOBLINS];
-  const state = { fight: null as Fight | null, scene: { id: SCENE, name: 'Cave', columns: 20, rows: 15, feetPerSquare: 5, secretDoors: [] as { id: string; at: Place }[] } };
+  const state = { fight: null as Fight | null, scene: { id: SCENE, name: 'Cave', columns: 20, rows: 15, feetPerSquare: 5, map: null as string | null, secretDoors: [] as { id: string; at: Place }[], lockedDoors: [] as { id: string; at: Place }[] } };
   const answers: Record<string, (args: never) => unknown> = {
     read_characters: () => ({ characters: [], leftOut: 0 }),
     read_scene: () => ({ scene: state.scene, scenes: [{ id: SCENE, name: 'Cave' }], creatures, leftOut: 0, fight: state.fight }),

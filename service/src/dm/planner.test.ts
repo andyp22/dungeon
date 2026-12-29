@@ -1,5 +1,6 @@
 import { ABILITIES, COINS, type Character, type CommandData, SKILLS } from '@dungeon/shared';
 import { DrizzleQueryError } from 'drizzle-orm/errors';
+import { dungeonSchema, layOut, summarise } from '@dungeon/mapgen';
 import { beforeEach, describe, expect, it, vi } from 'vitest';
 import { mapLibrary, module } from './fakes';
 import { createCommander } from './foundry';
@@ -472,6 +473,40 @@ describe('the maps of the library', () => {
     expect(isError).toBe(true);
     expect(content).toMatch(/paint/);
     expect(draft.encounters).toEqual([]);
+  });
+
+  const DRAW = { rooms: [{ key: 'den', size: 'medium' }, { key: 'store', size: 'small' }], links: [{ from: 'den', to: 'store' }], entrance: 'den' };
+
+  it('can be drawn for an encounter, which tells where the rooms came out', async () => {
+    const { content, isError } = await executor().call('save_encounter', { ...RATS, draw: DRAW });
+    expect(isError).toBe(false);
+    expect(JSON.parse(content)).toMatchObject({ saved: true, drawn: { rooms: [{ key: 'den' }, { key: 'store' }] } });
+    const [kept] = draft.encounters;
+    expect(kept?.draw?.rooms).toHaveLength(2);
+    expect(kept?.drawSeed).toEqual(expect.any(String));
+    // What was told is what will be drawn.
+    const drawn = summarise(dungeonSchema.parse(kept?.draw), layOut(dungeonSchema.parse(kept?.draw), kept?.drawSeed ?? ''));
+    expect((JSON.parse(content) as { drawn: unknown }).drawn).toEqual(drawn);
+  });
+
+  it('that cannot be laid out refuses the encounter, with why', async () => {
+    const rooms = Array.from({ length: 20 }, (_, i) => ({ key: `r${i}`, size: 'huge' }));
+    const links = rooms.slice(1).map(({ key }, i) => ({ from: `r${i}`, to: key }));
+    const { content, isError } = await executor().call('save_encounter', { ...RATS, draw: { rooms, links, entrance: 'r0' } });
+    expect(isError).toBe(true);
+    expect(content).toMatch(/smaller|fewer/);
+    expect(draft.encounters).toEqual([]);
+  });
+
+  it.each([{ mapId: 'cellar.dd2vtt' }, { paint: PAINT }])('is not drawn and had otherwise too: %o', async (other) => {
+    const { content, isError } = await executor().call('save_encounter', { ...RATS, draw: DRAW, ...other });
+    expect(isError).toBe(true);
+    expect(content).toMatch(/draw/);
+    expect(draft.encounters).toEqual([]);
+  });
+
+  it.each([PLAN_PROMPT, NEXT_PLAN_PROMPT])('that are drawn are told of in the instructions, for indoor places', (prompt) => {
+    expect(prompt).toMatch(/draw.*(indoor|underground)|(indoor|underground).*draw/is);
   });
 
   it.each([PLAN_PROMPT, NEXT_PLAN_PROMPT])('that are painted are told of in the instructions, for outdoor places only', (prompt) => {

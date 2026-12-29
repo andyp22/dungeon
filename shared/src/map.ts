@@ -23,7 +23,8 @@ export const mapSceneSchema = z.strictObject({
   walls: z.array(z.strictObject({
     c: z.tuple([pixel, pixel, pixel, pixel]),
     /** `object`: the outline of something that hides what is behind it, and can be walked past. */
-    kind: z.enum(['wall', 'door', 'window', 'object']),
+    /** `secret`: a door that players see as wall. `locked`: one they see and cannot open. */
+    kind: z.enum(['wall', 'door', 'window', 'object', 'secret', 'locked']),
   })).max(MAP_LIMITS.walls),
   lights: z.array(z.strictObject({
     x: pixel,
@@ -34,5 +35,7 @@ export const mapSceneSchema = z.strictObject({
   })).max(MAP_LIMITS.lights),
   /** All of it can be seen without a light, as far as walls let one see. */
   lit: z.boolean(),
+  /** The square by which creatures are put on it when no place is given. */
+  start: z.strictObject({ col: z.int().min(0).max(MAP_LIMITS.squares), row: z.int().min(0).max(MAP_LIMITS.squares) }).optional(),
 });
 export type MapScene = z.infer<typeof mapSceneSchema>;

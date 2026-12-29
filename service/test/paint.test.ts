@@ -136,7 +136,7 @@ describe('the painting command', () => {
     expect(readdirSync(join(art, 'maps'))).toEqual([`${ford}.png`]);
     expect(await says('save', NAMED, ford, URL_)).toMatch(/already/i);
     expect(fetching).toHaveBeenCalledTimes(1);
-    const maps = createMaps({ folder: folder(), paintedFolder: join(art, 'maps') }).withPainted(() => store.mapWishes());
+    const maps = createMaps({ folder: folder(), paintedFolder: join(art, 'maps') }).forGame({ painted: () => store.mapWishes() });
     expect((await maps.search('', 1)).maps).toMatchObject([{ map: `painted:${ford}`, squares: '30 x 20' }]);
     expect((await store.plan())?.encounters[0]?.mapId).toBe(`painted:${ford}`);
   });

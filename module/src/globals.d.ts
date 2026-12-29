@@ -269,7 +269,7 @@ interface FoundryWall {
   door: number;
   /** `CONST.WALL_DOOR_STATES`: 0 closed, 1 open, 2 locked. */
   ds: number;
-  update(changes: { door: number }): Promise<unknown>;
+  update(changes: { door: number } | { ds: number }): Promise<unknown>;
 }
 
 interface FoundryScene {

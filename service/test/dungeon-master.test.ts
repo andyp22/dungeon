@@ -131,7 +131,7 @@ beforeAll(async () => {
 });
 afterAll(() => connection.close());
 beforeEach(async () => {
-  await connection.db.execute(sql`truncate turns, player_messages, tool_calls, gm_notes, token_usage, roll_requests, player_actions, events, npcs, summaries, campaigns, chapters, encounters, clues, map_files, map_wishes`);
+  await connection.db.execute(sql`truncate turns, player_messages, tool_calls, gm_notes, token_usage, roll_requests, player_actions, events, npcs, summaries, campaigns, chapters, encounters, clues, map_files, map_wishes, drawn_maps`);
   table = fakeTable();
   log.mockClear();
 });
@@ -362,6 +362,21 @@ describe('a world with no campaign', () => {
     expect(maps.search).toHaveBeenCalledWith('cellar', 1);
     expect(await store().plan()).toMatchObject({ encounters: [{ mapId: 'cellar.dd2vtt' }] });
     expect(table.applied.find(({ name }) => name === 'activate_scene')?.args).toMatchObject({ map: { file: expect.stringMatching(/^[a-f0-9]{32}\.png$/) as string } });
+  });
+
+  it('draws a dungeon in play and puts it on the table, from the maps the game keeps', async () => {
+    const dungeon = { rooms: [{ key: 'cellar', size: 'medium' }], links: [], entrance: 'cellar' };
+    const show = { tool: 'activate_scene', input: { map: 'not drawn yet' } };
+    const maps = createMaps({ folder: folder(), foundryData: folder({ 'Data/keep': '' }) });
+    const { dm } = start([[{ tool: 'create_map', input: dungeon }, { text: 'Stairs lead down.' }], [show, { text: 'You go down.' }]], { maps });
+    await dm.receive(chat('I look for a way down'), GAME);
+    await posted(1);
+    const [drawn] = await store().drawnMaps();
+    if (!drawn) throw new Error('no map was drawn');
+    show.input.map = `drawn:${drawn.name}`;
+    await dm.receive(chat('Down we go'), GAME);
+    await posted(2);
+    expect(table.applied.find(({ name }) => name === 'activate_scene')?.args).toMatchObject({ map: { file: `${drawn.name}.webp`, start: drawn.layout.start } });
   });
 
   const PAINT = { picture: 'SECRET ford at dusk', shape: 'wide' };

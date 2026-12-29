@@ -20,10 +20,10 @@ export interface Table {
   turn: Pick<Turn, 'id' | 'privateTo' | 'fight'>;
   store: Pick<
     GameStore,
-    'runStep' | 'openStep' | 'openSteps' | 'closeStep' | 'dropStep' | 'addRollRequest' | 'rollPosted' | 'rollStatus' | 'spentFor' | 'closeRoll' | 'takeActions' | 'actionsFor' | 'settledInRound' | 'exchanges' | 'plan' | 'mapFile'
+    'runStep' | 'openStep' | 'openSteps' | 'closeStep' | 'dropStep' | 'addRollRequest' | 'rollPosted' | 'rollStatus' | 'spentFor' | 'closeRoll' | 'takeActions' | 'actionsFor' | 'settledInRound' | 'exchanges' | 'plan' | 'mapFile' | 'drawnMaps'
   >;
   /** The map library, if there is one. */
-  maps?: Pick<Maps, 'search' | 'has' | 'scene'> | undefined;
+  maps?: Pick<Maps, 'search' | 'has' | 'rooms' | 'scene'> | undefined;
   command: RunCommand;
   /** Ends a wait for a player. What is unfinished then goes on when the turn is played again. */
   signal: AbortSignal;
@@ -111,7 +111,7 @@ async function perform({ turn, store, maps = NO_MAPS, command, signal, timing }:
   let outcome: Outcome;
   try {
     if (!tool) throw new Uncertain('This cannot be finished any more');
-    outcome = await tool.run({ id, privateTo: turn.privateTo, change, ask, mapScene }, input);
+    outcome = await tool.run({ id, privateTo: turn.privateTo, change, ask, mapScene, mapRooms: (map) => maps.rooms(map) }, input);
   } catch (error) {
     if (error instanceof Refused) await store.dropStep(turn.id, seq);
     if (!(error instanceof Uncertain)) throw error;
@@ -216,6 +216,7 @@ export function createToolExecutor({ onFatal, hold, earlier, ...table }: Table &
     onFatal(error);
     return refuse('The turn has ended.');
   };
+  const records = () => ({ plan: () => store.plan(), maps: table.maps ?? NO_MAPS });
   const look: Look = async (name, args) => {
     const answer = await command(`look-${randomUUID()}`, name, args);
     if (answer.ok) return answer.data;
@@ -316,9 +317,9 @@ export function createToolExecutor({ onFatal, hold, earlier, ...table }: Table &
       if (tool.kind === 'save') {
         result = await store.runStep(turn.id, { key: count(input), name, input }, (changes) => tool.run(changes, input));
       } else if (tool.kind === 'recall') {
-        result = await hold(() => tool.run({ plan: () => store.plan(), maps: table.maps ?? NO_MAPS }, input));
+        result = await hold(() => tool.run(records(), input));
       } else if (tool.kind === 'look') {
-        result = await hold(async () => tool.run(look, await findCreatures(tool.refs, look, input)));
+        result = await hold(async () => tool.run(look, await findCreatures(tool.refs, look, input), records()));
       } else {
         result = await hold(async () => {
           const found = await findCreatures(tool.refs, look, input);

@@ -1,3 +1,4 @@
+import { dungeonSchema } from '@dungeon/mapgen';
 import { z } from 'zod';
 
 /**
@@ -80,6 +81,7 @@ export const encounterSchema = z.strictObject({
   map: text.describe('What a map for it has to show'),
   mapId: z.string().min(1).max(200).optional().describe('The id of a map of the library that shows it, as search_maps gave it. Leave it out if none fits'),
   paint: paintSchema.optional().describe('A map to be painted, if none of the library fits and the ground is outdoors or a set piece that needs no walls'),
+  draw: dungeonSchema.optional().describe('A stone dungeon to be drawn, if no map of the library fits and the ground is indoors or underground, but no cave'),
 });
 
 export type Goal = z.infer<typeof goalSchema>;
@@ -97,6 +99,8 @@ export interface Monster {
 }
 
 export type Encounter = Omit<z.infer<typeof encounterSchema>, 'monsters'> & {
+  /** With which `draw` is laid out, so that the map is the one the planner was told of. */
+  drawSeed?: string;
   monsters: Monster[];
   rating: string;
   adjustedXp: number;
