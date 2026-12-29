@@ -45,3 +45,7 @@ Checked on 2026-12-29 with the same probe.
 ## Hex maps (step 4)
 
 Checked on 2026-12-29 on the island's and the marsh dragon's hex maps. Both have 46 columns and 51 rows, and the far corner can be reached. A move of 3 across and 2 down is 9 miles, as Foundry measures it. The labels reach the DM with their hexes, all on the map: 12 and 20. (The 23 above counted drawings, of which 3 have no text.)
+
+## Finding an adventure (step 6)
+
+Checked on 2026-12-29: a search of type `Adventure` finds all three, and each is read as an `Adventure`. The island's list of what it holds is 2 pages long.

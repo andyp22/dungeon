@@ -315,6 +315,8 @@ export function createToolExecutor({ onFatal, hold, earlier, ...table }: Table &
       const input: Record<string, unknown> = parsed.data;
       let result: unknown;
       if (tool.kind === 'save') {
+        const { check } = tool;
+        if (check) await hold(() => check(look, input));
         result = await store.runStep(turn.id, { key: count(input), name, input }, (changes) => tool.run(changes, input));
       } else if (tool.kind === 'recall') {
         result = await hold(() => tool.run(records(), input));

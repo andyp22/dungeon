@@ -168,6 +168,14 @@ The DM then plans the campaign, in secret, with the model in `PLAN_MODEL`. It sa
 
 A planning that is interrupted starts again with what it had saved. After three failures the DM says so and plays without a plan; ask it in chat to try again. The service's window says how an attempt failed only in general terms, as the details could quote the plan: check `PLAN_MODEL` and your sign-in or API key.
 
+### Run an installed adventure
+
+The DM can run an adventure module instead of making a story up, if the module keeps its adventure in one Adventure compendium for `dnd5e`. Enable the module in the world and leave its compendium ticked; you do not have to import it. In session zero the DM offers it by name. You still agree the tone, what to leave out, your character and companions.
+
+The DM then reads the adventure and plans from it in secret, a chapter at a time, and runs it as written, fitted to your party and to what you do. It rolls on the adventure's tables without showing you, keeps a record of what each place held, and travels on its hex map in miles. Foundry sends compendiums to every player's browser, so the adventure is not hidden from someone who looks with developer tools.
+
+Adventures that tie map pins to journal rooms, or come with monsters already placed on their maps, are not supported yet: neither is used.
+
 ### Play the campaign
 
 The DM plays from the plan, as a guide: it goes where you go. It notes what changed and which clues you have found, and reads an encounter when you come to it. A recap tells only what you have seen.

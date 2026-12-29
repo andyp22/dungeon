@@ -9,7 +9,7 @@ import { PLAN_PLAY_TOOLS } from './campaign-tools';
 import { monster, partyOf, weigh } from './encounter';
 import { FIGHT_TOOLS, comeOf } from './fight-tools';
 import { describeRoll } from './rolls';
-import { type Target, type ToolDefinition, act, character, further_to, isUse, look, reason, save, shared, why } from './tool';
+import { Refused, type Target, type ToolDefinition, act, character, further_to, isUse, look, reason, save, shared, why } from './tool';
 
 const PLANS_NEXT =
   'It is planned right after your reply, which takes a few minutes, and the players are told that by themselves. Do not speak of the wait: close with a short reply.';
@@ -83,6 +83,12 @@ export const TOOLS: readonly ToolDefinition[] = [
     description:
       'Starts the campaign of this world with what was agreed in session zero. Call it only after you have summed the agreement up in the chat and a player has said yes to it. A world has one campaign, and the agreement cannot be changed. Give each part as agreed; it is not secret, so put no plans of your own in it.',
     schema: agreementSchema,
+    // The agreement cannot be changed, and one with an adventure that is not there could never be planned.
+    check: async (ask, { adventure }) => {
+      if (adventure === undefined) return;
+      const { type, name } = await ask('read_compendium', { entry: adventure, page: 1 });
+      if (type !== 'Adventure') throw new Refused(`Not started: ${name} is not an adventure. Find the adventure with search_compendium, type Adventure`);
+    },
     run: async ({ startCampaign }, agreement) =>
       (await startCampaign(agreement))
         ? `The campaign is stored. ${PLANS_NEXT} Do not begin the story yet.`

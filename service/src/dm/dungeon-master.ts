@@ -11,8 +11,8 @@ import { rolledTwice } from './hits';
 import type { MapLibrary, Maps } from '../maps/library';
 import { MEMORY, type MemoryLimits, sumUp } from './memory';
 import { ENDED_ALREADY, PLAN_PLAY_TOOLS } from './campaign-tools';
-import { NEXT_PLAN_PROMPT, NEXT_PLAN_TOOLS, PLAN_PROMPT, PLAN_TOOLS, buildPlanContext, createPlanExecutor, partyOf } from './planner';
-import { CONTEXT_LIMITS, FROM_PLAN, HISTORY_TURNS, NOTES, NPCS, NO_PLAN, PLACES, RECAP_PROMPT, SESSION_ZERO, SYSTEM_PROMPT, buildContext, buildRetelling, playerStory } from './prompt';
+import { ADVENTURE_PLAN, NEXT_PLAN_PROMPT, NEXT_PLAN_TOOLS, PLAN_PROMPT, PLAN_TOOLS, buildPlanContext, createPlanExecutor, partyOf } from './planner';
+import { CONTEXT_LIMITS, FROM_ADVENTURE, FROM_PLAN, HISTORY_TURNS, NOTES, NPCS, NO_PLAN, PLACES, RECAP_PROMPT, SESSION_ZERO, SYSTEM_PROMPT, buildContext, buildRetelling, playerStory } from './prompt';
 import type { DmProvider, DmRequest } from './providers/types';
 import { judgeSheetRoll, whyNotAnswer } from './rolls';
 import { createTokenLog } from './tokens';
@@ -222,7 +222,8 @@ export function createDungeonMaster({ storeFor, provider, model, planModel = mod
           : campaign.planRequested
             ? { system: SYSTEM_PROMPT, tools: without(startCampaign, planCampaign, ...PLAN_PLAY_TOOLS) }
             : { system: `${SYSTEM_PROMPT}\n\n${NO_PLAN}`, tools: without(startCampaign, ...PLAN_PLAY_TOOLS) };
-      return { ...offered, ...built, callTool: executor.call, idle: executor.idle };
+      const system = campaign?.agreement.adventure ? `${offered.system}\n\n${FROM_ADVENTURE}` : offered.system;
+      return { ...offered, system, ...built, callTool: executor.call, idle: executor.idle };
     });
 
   /** Tells what has happened, from nothing but what those who read it have seen. */
@@ -251,7 +252,8 @@ export function createDungeonMaster({ storeFor, provider, model, planModel = mod
       const executor = createPlanExecutor({ turnId: turn.id, store, maps: mapsOf(store), command, party, plan: current, signal, hold, onFatal: fail });
       const context = buildPlanContext({ agreement: campaign.agreement, plan: current, characters, party, companions, history, notes, npcs, places, summaries, draft });
       const asked = current ? { system: NEXT_PLAN_PROMPT, tools: NEXT_PLAN_TOOLS } : { system: PLAN_PROMPT, tools: PLAN_TOOLS };
-      return { ...asked, context, planning: true, callTool: executor.call, idle: executor.idle };
+      const system = campaign.agreement.adventure ? `${asked.system}\n\n${ADVENTURE_PLAN}` : asked.system;
+      return { ...asked, system, context, planning: true, callTool: executor.call, idle: executor.idle };
     });
 
   /**

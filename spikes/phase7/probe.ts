@@ -114,6 +114,11 @@ try {
     for (const { name } of hits) for (const part of String(name).split(' > ')) if (part.length > 3) secret.add(part);
     const of = (type: string) => hits.filter((hit) => hit.entry.split('.').at(-2) === type);
     say('entries by kind', tally(hits, (hit) => hit.entry.split('.').at(-2)));
+    // As session zero looks for an adventure, and as the planner first reads one.
+    const offered = await run('search_compendium', { query: '', type: 'Adventure', page: 1 });
+    const own = offered.data.hits.filter((hit: any) => hit.compendium === pack.id);
+    const listing = own[0] && (await run('read_compendium', { entry: own[0].entry, page: 1 }));
+    say('adventure found', { all: offered.data.hits.length, ofThisModule: own.length, readAs: listing?.data?.type, pagesOfItsList: listing?.data?.pages });
 
     // Scenes: copy each with activate_scene, then look at what was made.
     const failed: string[] = [];

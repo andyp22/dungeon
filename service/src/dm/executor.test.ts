@@ -169,6 +169,26 @@ describe('starting a campaign', () => {
     expect((await call('plan_campaign', {})).content).toMatch(/planned (right )?after your reply/i);
   });
 
+  const ADVENTURE = 'Compendium.x.adventures.Adventure.a';
+  const entry = (type: string) => () => ({ entry: ADVENTURE, name: 'Made up', type, compendium: 'x.adventures', rules: null, text: 'Text', page: 1, pages: 1 });
+
+  it('keeps the installed adventure that was chosen', async () => {
+    foundry.answers.read_compendium = entry('Adventure');
+    expect((await executor().call('start_campaign', { ...agreement, adventure: ADVENTURE })).isError).toBe(false);
+    expect(store.agreed).toEqual({ ...agreement, adventure: ADVENTURE });
+    expect(foundry.sent('read_compendium')).toMatchObject([{ args: { entry: ADVENTURE, page: 1 } }]);
+  });
+
+  it.each([
+    ['is no adventure', () => void (foundry.answers.read_compendium = entry('JournalEntry'))],
+    ['does not exist', () => foundry.refuseNext('read_compendium', 'rejected')],
+  ])('does not start with an adventure that %s, as it could never be planned', async (_, arrange) => {
+    arrange();
+    const { isError } = await executor().call('start_campaign', { ...agreement, adventure: ADVENTURE });
+    expect(isError).toBe(true);
+    expect(store.agreed).toBeNull();
+  });
+
   it('needs all of the agreement', async () => {
     const { content, isError } = await executor().call('start_campaign', { ...agreement, leaveOut: undefined });
     expect(isError).toBe(true);

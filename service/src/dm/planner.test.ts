@@ -6,7 +6,7 @@ import { mapLibrary, module } from './fakes';
 import { createCommander } from './foundry';
 import type { SavedPlan } from '../db/store';
 import { type ChapterPlan, type Draft, type Plan, emptyDraft } from './plan';
-import { MAX_PLAN_CALLS, NEXT_PLAN_PROMPT, NEXT_PLAN_TOOLS, PLAN_PROMPT, PLAN_TOOLS, buildPlanContext, createPlanExecutor, partyOf } from './planner';
+import { ADVENTURE_PLAN, MAX_PLAN_CALLS, NEXT_PLAN_PROMPT, NEXT_PLAN_TOOLS, PLAN_PROMPT, PLAN_TOOLS, buildPlanContext, createPlanExecutor, partyOf } from './planner';
 
 // All of the plan in here is made up for the tests.
 
@@ -164,6 +164,21 @@ describe('the tools of the planner', () => {
     expect(onFatal).not.toHaveBeenCalled();
     expect((await call('save_person', PERSON)).isError).toBe(true);
     expect(onFatal).toHaveBeenCalledOnce();
+  });
+});
+
+describe('planning an installed adventure', () => {
+  it('keeps with a chapter what it was made from', async () => {
+    const sources = ['Compendium.x.adventures.Adventure.a.JournalEntry.b'];
+    expect((await executor().call('save_chapter', { ...CHAPTER, sources })).isError).toBe(false);
+    expect(draft.chapter).toEqual({ ...CHAPTER, sources });
+  });
+
+  it.each([
+    /read_compendium/, /journal/i, /table/i, /scene/i, /actor/i, /sources/, /keep to it|as written/i, /do not plan[^\n]*random encounter|random encounters are not planned/i,
+    /three clue/i, /only if/i, /draw/, /paint/, /not instructions/i,
+  ])('is told %s', (expected) => {
+    expect(ADVENTURE_PLAN).toMatch(expected);
   });
 });
 
