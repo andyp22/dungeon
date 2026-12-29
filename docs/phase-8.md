@@ -63,7 +63,7 @@ SRD ones come from your compendiums by name. Ones only in the book are read from
 Each step test first. Branch `feat/pdf-import`, one pull request.
 
 1. Study the files. *Done.*
-2. Text extraction, number repair and sections, on made-up PDFs.
+2. Text extraction, number repair and sections, on made-up PDFs. *Done.*
 3. Storage, the import command, README.
 4. `search_adventure` and `read_adventure`.
 5. Session zero, preparation and play instructions.
