@@ -1,6 +1,6 @@
 # Phase 7 design: installed adventure modules
 
-Status: **approved on 2026-12-28.** Steps 1 to 3 of "Build order" are done: [findings](spikes/phase-7.md).
+Status: **approved on 2026-12-28.** Steps 1 to 4 of "Build order" are done: [findings](spikes/phase-7.md).
 
 ## What you get
 

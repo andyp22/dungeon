@@ -119,7 +119,7 @@ function makeWall(data: { c: number[]; door?: number; ds?: number }) {
 }
 
 /** A square map of 20 by 15 with padding around it, as every new scene has. */
-export function makeScene(changes: { name?: string; active?: boolean; blocks?: (from: FoundryPoint, to: FoundryPoint) => boolean; walls?: { c: number[]; door?: number; ds?: number }[]; flags?: FoundryFlags } = {}) {
+export function makeScene(changes: { name?: string; active?: boolean; blocks?: (from: FoundryPoint, to: FoundryPoint) => boolean; walls?: { c: number[]; door?: number; ds?: number }[]; flags?: FoundryFlags; dimensions?: object; grid?: object } = {}) {
   const { blocks = () => false, walls = [], ...rest } = changes;
   const scene = {
     id: newId('scene'), name: 'Cave', active: true, flags: {} as FoundryFlags, tokens: collection<FoundryToken>(),
@@ -140,6 +140,26 @@ export function makeScene(changes: { name?: string; active?: boolean; blocks?: (
     ...rest,
   };
   return scene;
+}
+
+/**
+ * A hex map with its hexes in columns, as Foundry has them: 80 pixels apart, the odd ones half a hex
+ * lower. It is 10 columns wide and 5 hexes high, and starts at column 5, row 4 of the canvas.
+ */
+export function hexMap() {
+  const corner = ({ i, j }: { i: number; j: number }) => ({ x: j * 80, y: i * 100 + (j % 2) * 50 });
+  return {
+    dimensions: { sceneX: 400, sceneY: 400, sceneWidth: 800, sceneHeight: 500 },
+    grid: {
+      size: 100, distance: 3, units: 'miles', isHexagonal: true,
+      getOffset: ({ x, y }: FoundryPoint) => {
+        const j = Math.floor(x / 80);
+        return { i: Math.floor((y - (j % 2) * 50) / 100), j };
+      },
+      getTopLeftPoint: corner,
+      measurePath: vi.fn(() => ({ distance: 12 })),
+    },
+  };
 }
 
 /** An unlinked token has an actor of its own. */

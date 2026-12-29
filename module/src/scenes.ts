@@ -1,5 +1,5 @@
-import { type CommandArgs, type CommandData, MAPS_FOLDER, MODULE_ID, type MapScene, type Square, squareSchema } from '@dungeon/shared';
-import { CLOSED, DOOR, LOCKED, SECRET_DOOR, activeScene, besideWall, findCreature, flagOf, inParty, named, placeOf, squares, startedCombat, tokenCreatureId } from './creatures';
+import { type CommandArgs, type CommandData, LIMITS, MAPS_FOLDER, MODULE_ID, type MapScene, type Square, squareSchema } from '@dungeon/shared';
+import { CLOSED, DOOR, LOCKED, SECRET_DOOR, activeScene, besideWall, findCreature, flagOf, inParty, named, placeOf, readScene, squares, startedCombat, tokenCreatureId, unitsOf } from './creatures';
 import type { Library } from './library';
 import { Rejection } from './rejection';
 import { withoutSecrets } from './sheets';
@@ -106,6 +106,34 @@ export async function activateScene(args: CommandArgs<'activate_scene'>, library
   if (!scene.active) await scene.activate();
   await drawn(scene);
   return { id: scene.id, name: named(scene.name) };
+}
+
+type Drawing = { x: number; y: number; text?: string; shape?: { width?: number | null; height?: number | null } };
+
+/**
+ * The words on the map a scene was copied from, each with its square. They are read from the
+ * compendium each time, as whatever is kept on the scene is sent to every player.
+ */
+async function labelsOf(scene: FoundryScene, library: Pick<Library, 'entry'>) {
+  const entry = flagOf(scene, 'copyOf');
+  if (typeof entry !== 'string') return [];
+  try {
+    const { document } = await library.entry(entry, 'Scene');
+    const { drawings = [] } = document.toObject() as { drawings?: Drawing[] };
+    return drawings
+      .flatMap(({ x, y, text, shape }) => (text ? [{ text: named(text), at: squares(scene).under({ x: x + (shape?.width ?? 0) / 2, y: y + (shape?.height ?? 0) / 2 }) }] : []))
+      .slice(0, LIMITS.creatures);
+  } catch {
+    // Its compendium has been closed or removed. The scene is still there.
+    return [];
+  }
+}
+
+export async function readSceneWithLabels(library: Pick<Library, 'entry'>): Promise<CommandData<'read_scene'>> {
+  const read = readScene();
+  const scene = activeScene();
+  const labels = scene ? await labelsOf(scene, library) : [];
+  return read.scene && labels.length ? { ...read, scene: { ...read.scene, labels } } : read;
 }
 
 export async function revealDoor({ sceneId, doorId }: CommandArgs<'reveal_door'>): Promise<CommandData<'reveal_door'>> {
@@ -291,7 +319,8 @@ export async function moveToken({ creatureId, path }: CommandArgs<'move_token'>)
   const from = placeOf(token);
   const to = path.at(-1) ?? from;
   const speed = actor.system.attributes.movement?.walk ?? null;
-  if (to.col === from.col && to.row === from.row && path.length === 1) return { name, from, to, feet: 0, speed };
+  const units = unitsOf(scene);
+  if (to.col === from.col && to.row === from.row && path.length === 1) return { name, from, to, distance: 0, units, speed };
   await drawn(scene);
 
   let last = from;
@@ -308,5 +337,7 @@ export async function moveToken({ creatureId, path }: CommandArgs<'move_token'>)
   await token.move(path.map((square) => squares(scene).point(square)), { showRuler: false });
   const there = placeOf(token);
   if (there.col !== to.col || there.row !== to.row) throw new Error(`${name} was stopped on the way, at ${there.col},${there.row}`);
-  return { name, from, to, feet: steps * scene.grid.distance, speed };
+  // On squares every step costs the same, as above. Hexes are Foundry's to measure.
+  const distance = scene.grid.isHexagonal ? scene.grid.measurePath([from, ...path].map(squares(scene).offset)).distance : steps * scene.grid.distance;
+  return { name, from, to, distance, units, speed };
 }

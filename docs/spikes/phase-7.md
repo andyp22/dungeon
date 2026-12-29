@@ -41,3 +41,7 @@ Checked on 2026-12-29 with the same probe.
 ## Rolling the tables (step 3)
 
 `roll_table` was run five times on every table of the island and jail break adventures on 2026-12-29: 280 rolls, none failed or came back empty, and no dice were left unrolled. The longest result was 1,043 characters.
+
+## Hex maps (step 4)
+
+Checked on 2026-12-29 on the island's and the marsh dragon's hex maps. Both have 46 columns and 51 rows, and the far corner can be reached. A move of 3 across and 2 down is 9 miles, as Foundry measures it. The labels reach the DM with their hexes, all on the map: 12 and 20. (The 23 above counted drawings, of which 3 have no text.)

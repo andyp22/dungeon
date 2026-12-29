@@ -6,13 +6,13 @@ import { type ChatLogEntry, isTyped, toChatHtml } from './chat';
 import { removeMonsters } from './cleanup';
 import { endCombat, nextTurn, passDefeated, startCombat } from './combat';
 import { describe, paginate } from './compendium-text';
-import { findCreature, kindOf, named, readFight, readScene } from './creatures';
+import { findCreature, kindOf, named, readFight } from './creatures';
 import { rollForCreature, useItem } from './items';
 import { type Library, createLibrary } from './library';
 import { rollTable } from './tables';
 import { Rejection } from './rejection';
 import { rollData } from './rolls';
-import { activateScene, createCompanion, moveToken, revealDoor, spawn, unlockDoor } from './scenes';
+import { activateScene, createCompanion, moveToken, readSceneWithLabels, revealDoor, spawn, unlockDoor } from './scenes';
 import { readQuietSeconds, readUnticked } from './settings';
 
 /** The commands that change the sheet of a creature. */
@@ -49,7 +49,7 @@ export interface Foundry {
   changeCharacter(command: CharacterCommand): Promise<CommandData<CharacterCommand['name']>>;
   library: Pick<Library, 'list' | 'search' | 'read'>;
   table: {
-    read(command: ReadCommand): CommandData<ReadCommand['name']>;
+    read(command: ReadCommand): Promise<CommandData<ReadCommand['name']>>;
     run(command: TableCommand): Promise<CommandData<TableCommand['name']>>;
   };
   /** How long the DM is to wait for a player who acts in Foundry. */
@@ -300,7 +300,7 @@ export function currentFoundry(changed: () => void = () => {}): Foundry {
     },
     library,
     table: {
-      read: (command) => (command.name === 'read_scene' ? readScene() : readCreature(command.args)),
+      read: async (command) => (command.name === 'read_scene' ? readSceneWithLabels(library) : readCreature(command.args)),
        
       run: async ({ id, name, args }) => {
         switch (name) {

@@ -185,7 +185,7 @@ describe('what the player did in Foundry already', () => {
     ['healing', { kind: 'hp', before: { value: 4, temp: 0 }, after: { value: 9, temp: 0 } }, 'heal', { character: 'Tordek', amount: 5 }],
   ] as const)('is not done again: %s', async (_case, done, tool, input) => {
     foundry.answers.use_item = () => used();
-    foundry.answers.move_token = () => ({ name: 'Tordek', from: { col: 0, row: 0 }, to: { col: 2, row: 0 }, feet: 10, speed: 30 });
+    foundry.answers.move_token = () => ({ name: 'Tordek', from: { col: 0, row: 0 }, to: { col: 2, row: 0 }, distance: 10, units: 'ft', speed: 30 });
     store.did(action(TORDEK.id, done as DoneAction['action']));
     const { call } = executor();
     const refused = await call(tool, input);
@@ -488,12 +488,18 @@ describe('the scene', () => {
   });
 
   it('moves a token, once', async () => {
-    foundry.answers.move_token = () => ({ name: 'Goblin 1', from: { col: 0, row: 0 }, to: { col: 8, row: 0 }, feet: 40, speed: 30 });
+    foundry.answers.move_token = () => ({ name: 'Goblin 1', from: { col: 0, row: 0 }, to: { col: 8, row: 0 }, distance: 40, units: 'ft', speed: 30 });
     const move = ['move_token', { character: 'Goblin 1', path: [{ col: 8, row: 0 }] }] as const;
     const outcome = await executor().call(...move);
-    expect(json(outcome)).toMatchObject({ feet: 40, speed: 30 });
+    expect(json(outcome)).toMatchObject({ distance: 40, units: 'ft', speed: 30 });
     expect(outcome.content).toMatch(/Dash/);
     expect(json(await executor().call('move_token', { character: 'Goblin 1', path: [{ col: 4, row: 0 }] }))).toMatchObject({ alreadyDone: true });
+  });
+
+  it('does not compare miles with a walking speed', async () => {
+    foundry.answers.move_token = () => ({ name: 'Goblin 1', from: { col: 0, row: 0 }, to: { col: 30, row: 0 }, distance: 90, units: 'miles', speed: 30 });
+    const outcome = await executor().call('move_token', { character: 'Goblin 1', path: [{ col: 30, row: 0 }] });
+    expect(outcome.content).not.toMatch(/Dash/);
   });
 
   it('is read afresh, and so is a sheet', async () => {

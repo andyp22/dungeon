@@ -194,11 +194,19 @@ try {
       const [first] = placed.data.creatures;
       const to = { col: first.at.col + 3, row: first.at.row + 2 };
       const moved = await run('move_token', { creatureId: first.id, path: [to] });
-      say(`${label}: move 3 across and 2 down`, moved.ok ? { to: moved.data.to, reported: moved.data.feet } : moved.error);
+      say(`${label}: move 3 across and 2 down`, moved.ok ? { to: moved.data.to, reported: `${moved.data.distance} ${moved.data.units}` } : moved.error);
+      // What the DM is told of the map, and whether its far corner can be reached.
+      const { data: seen } = await run('read_scene', {});
+      const { columns, rows, perSquare, units, hexes, labels = [] } = seen.scene;
+      say(`${label}: read_scene`, { columns, rows, perSquare, units, hexes, labels: labels.length, labelsOffTheMap: labels.filter(({ at }: any) => at.col < 0 || at.row < 0 || at.col >= columns || at.row >= rows).length });
+      const far = await run('move_token', { creatureId: first.id, path: [{ col: columns - 1, row: rows - 1 }] });
+      say(`${label}: move to the far corner`, far.ok ? `${far.data.distance} ${far.data.units}` : far.error);
       say(`${label}: Foundry measures`, await page.evaluate(
         ({ from, until }) => {
-          const { grid } = (globalThis as any).canvas;
-          return grid.measurePath([{ i: from.row, j: from.col }, { i: until.row, j: until.col }]).distance;
+          const { grid, dimensions: d } = (globalThis as any).canvas;
+          // Squares are counted from the corner of the map, which on a hex map is not the canvas's first hex.
+          const corner = grid.isHexagonal ? grid.getOffset({ x: d.sceneX + grid.size / 2, y: d.sceneY + grid.size / 2 }) : { i: 0, j: 0 };
+          return grid.measurePath([from, until].map(({ col, row }) => ({ i: row + corner.i, j: col + corner.j }))).distance;
         },
         { from: first.at, until: to },
       ));
@@ -235,7 +243,7 @@ try {
           });
           return {
             corner, columns, rows, lastHexOnMap: { col: last.j - corner.j, row: last.i - corner.i }, hexesThatDoNotComeBack: wrong,
-            sourcePadding: source?.padding, labels: labels.length, labelsOffTheMap: labels.filter((l: any) => l.col < 0 || l.row < 0 || l.col >= columns || l.row >= rows).length,
+            sourcePadding: source?.padding, labels: labels.length, drawingsWithText: (source?.drawings ?? []).filter((each: any) => each.text).length, labelsOffTheMap: labels.filter((l: any) => l.col < 0 || l.row < 0 || l.col >= columns || l.row >= rows).length,
             labelHexes: new Set(labels.map((l: any) => `${l.col},${l.row}`)).size,
           };
         },

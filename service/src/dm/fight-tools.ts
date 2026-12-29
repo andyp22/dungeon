@@ -211,7 +211,7 @@ export const FIGHT_TOOLS: readonly ToolDefinition[] = [
   look({
     name: 'read_scene',
     description:
-      'Reads what is on the map now, and everyone you can name in your tools: the party, and all who are here, with their id, position, hit points, armour class, speed and conditions; the secret doors nobody has found and the locked doors, each with its id and a square beside it; the scenes of this world; and the fight, with whose turn it is. For a drawn map also its rooms, doors and openings. Squares are counted from 0,0 at the top left. For you alone: how monsters stand, where a secret door is and the rooms the characters have not seen are not for the players.',
+      'Reads what is on the map now, and everyone you can name in your tools: the party, and all who are here, with their id, position, hit points, armour class, speed and conditions; the secret doors nobody has found and the locked doors, each with its id and a square beside it; the scenes of this world; and the fight, with whose turn it is. For a drawn map also its rooms, doors and openings. Squares are counted from 0,0 at the top left; on a hex map they are hexes, and hexes says how they lie. labels are the words written on the map, which the players do not see. For you alone: how monsters stand, where a secret door is and the rooms the characters have not seen are not for the players.',
     schema: z.strictObject({}),
     run: async (ask, _input, records) => {
       const answer = await ask('read_scene', {});
@@ -372,14 +372,14 @@ export const FIGHT_TOOLS: readonly ToolDefinition[] = [
   act({
     name: 'move_token',
     description:
-      'Moves a creature on the map, along straight lines from square to square. Give the corners of the way; walls stop it. In a fight a creature has its speed once a turn, and twice with the Dash action: feet and speed in the answer show it. Move the character of a player only if the player says so.',
+      'Moves a creature on the map, along straight lines from square to square. Give the corners of the way; walls stop it. In a fight a creature has its speed once a turn, and twice with the Dash action: distance and speed in the answer show it. On a map of a country distance is in its own units, such as miles. Move the character of a player only if the player says so.',
     schema: z.strictObject({ character, path: z.array(squareSchema).min(1).max(LIMITS.path).describe('The squares it goes to, the last one where it stops'), further_to }),
     refs: { character: 'any' },
     same: 'any',
     sameAction: ({ character: { id } }, { creatureId, action }) => creatureId === id && action.kind === 'move',
     run: async ({ id, change }, { character: { id: creatureId }, path }) => {
       const moved = await change(id, 'move_token', { creatureId, path });
-      const far = moved.speed !== null && moved.feet > moved.speed;
+      const far = moved.units === 'ft' && moved.speed !== null && moved.distance > moved.speed;
       return { value: { ...moved, ...(far && { note: 'That is farther than its speed. In a fight it takes the Dash action, and more than twice the speed is not possible.' }) }, events: [] };
     },
   }),

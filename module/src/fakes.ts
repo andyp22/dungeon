@@ -30,7 +30,7 @@ export function fakeFoundry() {
     waiting: [] as ActionEvent[],
     waitingActions: () => fake.waiting,
     actionReceived: vi.fn((id: string) => void (fake.waiting = fake.waiting.filter(({ messageId }) => messageId !== id))),
-    table: { read: vi.fn<Foundry['table']['read']>(() => ({ found: true }) as never), run: vi.fn<Foundry['table']['run']>(() => Promise.resolve({ found: true })) },
+    table: { read: vi.fn<Foundry['table']['read']>(() => Promise.resolve({ found: true } as never)), run: vi.fn<Foundry['table']['run']>(() => Promise.resolve({ found: true })) },
     readCharacters: vi.fn(() => ({ characters: [], leftOut: 0 })),
     changeCharacter: vi.fn<Foundry['changeCharacter']>(() => Promise.resolve({ name: 'Tordek', active: true })),
     library: {

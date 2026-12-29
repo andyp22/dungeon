@@ -1,9 +1,9 @@
 import type { MapScene } from '@dungeon/shared';
 import { afterEach, describe, expect, it, vi } from 'vitest';
 import { findCreature } from './creatures';
-import { addToken, compendiumDocument, companionFlags, makeActor, makeScene, stubWorld } from './fake-world';
+import { addToken, compendiumDocument, companionFlags, hexMap, makeActor, makeScene, stubWorld } from './fake-world';
 import { Rejection } from './rejection';
-import { activateScene, createCompanion, moveToken, revealDoor, spawn, unlockDoor } from './scenes';
+import { activateScene, createCompanion, moveToken, readSceneWithLabels, revealDoor, spawn, unlockDoor } from './scenes';
 
 afterEach(() => vi.unstubAllGlobals());
 
@@ -130,12 +130,24 @@ describe('moving', () => {
     const { id, token } = onMap();
     expect(await moveToken({ creatureId: id, path: [{ col: 2, row: 0 }, { col: 4, row: 3 }] })).toEqual({
       // Two straight, then three of which two are diagonal.
-      name: 'Goblin', from: { col: 0, row: 0 }, to: { col: 4, row: 3 }, feet: 25, speed: 30,
+      name: 'Goblin', from: { col: 0, row: 0 }, to: { col: 4, row: 3 }, distance: 25, units: 'ft', speed: 30,
     });
     expect(token._source).toEqual({ x: 900, y: 700 });
     // The same again, after a crash, goes nowhere.
-    expect(await moveToken({ creatureId: id, path: [{ col: 4, row: 3 }] })).toMatchObject({ feet: 0 });
+    expect(await moveToken({ creatureId: id, path: [{ col: 4, row: 3 }] })).toMatchObject({ distance: 0 });
     expect(token.move).toHaveBeenCalledOnce();
+  });
+
+  it('measures hexes as Foundry does, in the units of the map', async () => {
+    const hexes = hexMap();
+    const goblin = makeActor();
+    const wilds = makeScene(hexes);
+    stubWorld({ actors: [goblin], scenes: [wilds] });
+    const token = addToken(as(wilds), { actorId: goblin.id, x: 400, y: 450 });
+    const id = `${wilds.id}.${token.id}`;
+    // The far column, which the width over the size of a hex would leave off the map.
+    expect(await moveToken({ creatureId: id, path: [{ col: 9, row: 2 }] })).toMatchObject({ from: { col: 0, row: 0 }, to: { col: 9, row: 2 }, distance: 12, units: 'miles' });
+    expect(hexes.grid.measurePath).toHaveBeenCalledExactlyOnceWith([{ i: 4, j: 5 }, { i: 6, j: 14 }]);
   });
 
   it.each([
@@ -196,6 +208,29 @@ describe('showing a scene', () => {
     const map = compendiumDocument('Crypt', { ...data, environment: { darknessLevel: 0.2, globalLight: { enabled: false, bright: true } } });
     await activateScene({ entry: 'e' }, from(map));
     expect(create.scene.mock.calls[0]?.[0]).toMatchObject({ environment: { darknessLevel: 0.2, globalLight: { enabled, bright: true } } });
+  });
+});
+
+describe('the labels of a map', () => {
+  const drawing = (text: string, x: number, y: number) => ({ text, x, y, shape: { width: 200, height: 100 } });
+  const source = compendiumDocument('Wilds', { drawings: [drawing('Old <b>Mill</b>', 500, 400), drawing('', 900, 900), { x: 0, y: 0 }] });
+  const copy = () => makeScene({ flags: { 'claude-dungeon-master': { copyOf: 'e' } } });
+
+  it('are given with their squares, from the scene it was copied from', async () => {
+    stubWorld({ scenes: [copy()] });
+    const library = from(source);
+    expect((await readSceneWithLabels(library)).scene?.labels).toEqual([{ text: 'Old <b>Mill</b>', at: { col: 1, row: 0 } }]);
+    expect(library.entry).toHaveBeenCalledWith('e', 'Scene');
+  });
+
+  it.each([
+    ['a scene that was not copied', makeScene(), () => from(source)],
+    ['one whose compendium is closed now', copy(), () => ({ entry: vi.fn(() => Promise.reject(new Rejection('closed'))) })],
+  ])('are left out of %s', async (_, scene, library) => {
+    stubWorld({ scenes: [scene] });
+    const read = await readSceneWithLabels(library());
+    expect(read.scene?.name).toBe('Cave');
+    expect(read.scene).not.toHaveProperty('labels');
   });
 });
 

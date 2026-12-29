@@ -1,6 +1,6 @@
 import { afterEach, describe, expect, it, vi } from 'vitest';
 import { findCreature, readScene } from './creatures';
-import { type FakeActor, PLAYER, addToken, companionFlags, makeActor, makeScene, stubWorld } from './fake-world';
+import { type FakeActor, PLAYER, addToken, companionFlags, hexMap, makeActor, makeScene, stubWorld } from './fake-world';
 import { Rejection } from './rejection';
 
 afterEach(() => vi.unstubAllGlobals());
@@ -17,12 +17,17 @@ function table() {
 const names = () => readScene().creatures.map(({ name }) => name);
 
 describe('reading the scene', () => {
+  it('counts every hex of a hex map, says how they lie and gives its units', () => {
+    stubWorld({ scenes: [makeScene(hexMap())] });
+    expect(readScene().scene).toMatchObject({ columns: 10, rows: 5, perSquare: 3, units: 'miles', hexes: 'in columns; those with an even col sit half a hex lower' });
+  });
+
   it('gives the map, the party and the tokens, with a place counted from the corner of the map', () => {
     const { hero, goblin, cave } = table();
     addToken(scene(cave), { actorId: hero.id, actorLink: true, x: 700, y: 500 });
     const token = addToken(scene(cave), { actorId: goblin.id, name: 'Goblin 1', x: 500, y: 400, disposition: -1 });
     const read = readScene();
-    expect(read).toMatchObject({ scene: { name: 'Cave', columns: 20, rows: 15, feetPerSquare: 5 }, scenes: [{ name: 'Cave' }, { name: 'Inn' }], fight: null, leftOut: 0 });
+    expect(read).toMatchObject({ scene: { name: 'Cave', columns: 20, rows: 15, perSquare: 5, units: 'ft' }, scenes: [{ name: 'Cave' }, { name: 'Inn' }], fight: null, leftOut: 0 });
     expect(read.creatures).toEqual([
       expect.objectContaining({ id: hero.id, name: 'Tordek', kind: 'player', at: { col: 2, row: 1 }, hp: { value: 20, max: 20, temp: 0 }, speed: 30, canAct: true }),
       // One who is not on the map is known too, and a companion is one even if a player owns it.

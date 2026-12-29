@@ -289,6 +289,9 @@ interface FoundryScene {
     isHexagonal: boolean;
     getOffset(point: FoundryPoint): { i: number; j: number };
     getTopLeftPoint(offset: { i: number; j: number }): FoundryPoint;
+    /** In `units`, along straight lines between the spaces. */
+    measurePath(waypoints: { i: number; j: number }[]): { distance: number };
+    units?: string;
   };
   activate(): Promise<unknown>;
   createEmbeddedDocuments(type: 'Token', data: object[], options: { keepId: true }): Promise<FoundryToken[]>;
