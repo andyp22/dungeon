@@ -245,6 +245,17 @@ try {
 
     // Tables: can each be read, does its die find a row, and how are dice written in the rows.
     const tables = of('RollTable');
+    // roll_table, several times on each: counts only.
+    const rolls: any[] = [];
+    for (const hit of tables) for (let n = 0; n < 5; n++) rolls.push(await run('roll_table', { entry: hit.entry }));
+    const given = rolls.filter((each) => each.ok).map((each) => each.data.text as string);
+    if (tables.length) {
+      say('tables rolled', {
+        rolls: rolls.length, failed: tally(rolls.filter((each) => !each.ok), (each) => scrub(each.error)),
+        empty: given.filter((text) => !text).length, longest: Math.max(0, ...given.map((text) => text.length)),
+        withDiceLeft: given.filter((text) => text.includes('[[')).length, withLinks: given.filter((text) => /\[[A-Za-z]+\.|@UUID/.test(text)).length,
+      });
+    }
     if (tables.length) {
       const sample = await run('read_compendium', { entry: tables[0].entry, page: 1 });
       say('a table read', sample.ok ? { chars: sample.data.text.length, pages: sample.data.pages } : sample.error);

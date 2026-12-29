@@ -151,6 +151,7 @@ export function module() {
     set_exhaustion: ({ level }: { level: number }) => ({ name: 'Tordek', level }),
     give_reward: () => ({ name: 'Tordek', xp: 350, items: ['Rope'] }),
     roll_dice: () => ({ roll: D20 }),
+    roll_table: () => ({ name: 'Weather', total: 3, text: 'Rain' }),
     post_roll_request: () => ({ name: 'Tordek', asked: [ANN] }),
     remind_roll: () => ({ posted: true }),
     close_roll_request: () => ({ found: true }),

@@ -23,6 +23,7 @@ export function fakeFoundry() {
     remindRoll: vi.fn<Foundry['remindRoll']>(() => Promise.resolve({ posted: true })),
     closeRollRequest: vi.fn<Foundry['closeRollRequest']>(() => Promise.resolve({ found: true })),
     rollDice: vi.fn<Foundry['rollDice']>(() => Promise.resolve({ roll: { formula: '1d20', total: 7, dice: [{ faces: 20, results: [{ result: 7, active: true }] }] } })),
+    rollTable: vi.fn<Foundry['rollTable']>(() => Promise.resolve({ name: 'Weather', total: 3, text: 'Rain' })),
     fight: vi.fn<Foundry['fight']>(() => null),
     quietSeconds: vi.fn(() => 8),
     companions: vi.fn((): string[] => []),

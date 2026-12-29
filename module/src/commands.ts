@@ -34,6 +34,8 @@ async function execute(foundry: Foundry, command: Command): Promise<unknown> {
     case 'rest':
     case 'give_reward':
       return foundry.changeCharacter(command);
+    case 'roll_table':
+      return foundry.rollTable(command.args);
     case 'read_characters':
       return foundry.readCharacters();
     case 'list_compendiums':
@@ -69,7 +71,7 @@ const READS = new Set<string>(['read_characters', 'list_compendiums', 'search_co
  * log and the creatures, scenes and fights they have made in the world, a turn is ended only if it
  * is still under way, a door that was revealed or unlocked stays so, monsters that were removed are gone, and a hidden roll that was interrupted was seen by nobody.
  */
-const RESUMABLE = new Set<string>(['post_roll_request', 'remind_roll', 'close_roll_request', 'roll_dice', 'activate_scene', 'reveal_door', 'unlock_door', 'spawn', 'create_companion', 'start_combat', 'next_turn', 'end_combat', 'remove_monsters']);
+const RESUMABLE = new Set<string>(['post_roll_request', 'remind_roll', 'close_roll_request', 'roll_dice', 'roll_table', 'activate_scene', 'reveal_door', 'unlock_door', 'spawn', 'create_companion', 'start_combat', 'next_turn', 'end_combat', 'remove_monsters']);
 
 async function withTimeout<Result>(work: Promise<Result>): Promise<Result> {
   let timer: ReturnType<typeof setTimeout> | undefined;

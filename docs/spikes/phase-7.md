@@ -37,3 +37,7 @@ Checked on 2026-12-29 with the same probe.
 
 - Finding 2 was only part of it. Actors inside an Adventure are Foundry's plain `BaseActor`, so nothing `dnd5e` works out was there: **no armour class, saves or attack bonuses either**, and the DM's stat block showed them as unknown. The module now builds a `dnd5e` actor in memory from the same data, which has all of them and saves nothing. All 33 monsters are now read with an experience value.
 - No copied scene is dark now, and no character is read with an experience value.
+
+## Rolling the tables (step 3)
+
+`roll_table` was run five times on every table of the island and jail break adventures on 2026-12-29: 280 rolls, none failed or came back empty, and no dice were left unrolled. The longest result was 1,043 characters.

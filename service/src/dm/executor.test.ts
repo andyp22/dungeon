@@ -37,7 +37,7 @@ const json = ({ content }: { content: string }) => JSON.parse(content) as Record
 it('offers the tools of this phase', () => {
   expect(TOOLS.map(({ name }) => name).sort()).toEqual([
     'activate_scene', 'add_gm_note', 'apply_damage', 'complete_chapter', 'create_companion', 'create_map', 'end_combat', 'find_clue', 'grant_reward', 'heal', 'list_compendiums', 'move_token', 'next_turn',
-    'pause_fight', 'plan_campaign', 'read_characters', 'read_compendium', 'read_creature', 'read_encounter', 'read_scene', 'remove_monsters', 'request_roll', 'rest_companion', 'reveal_secret_door', 'roll_npc', 'search_compendium', 'search_maps', 'set_condition',
+    'pause_fight', 'plan_campaign', 'read_characters', 'read_compendium', 'read_creature', 'read_encounter', 'read_scene', 'remove_monsters', 'request_roll', 'rest_companion', 'reveal_secret_door', 'roll_npc', 'roll_table', 'search_compendium', 'search_maps', 'set_condition',
     'spawn_tokens', 'start_campaign', 'start_combat', 'unlock_door', 'update_npc', 'use_item',
   ]);
 });
@@ -477,6 +477,24 @@ describe('a step that was cut off', () => {
     store.rows.push({ key: 'k', name: 'gone', input: {}, seq: 1 });
     await settleSteps(table());
     expect(store.done()[0]?.done?.value).toMatchObject({ uncertain: true });
+  });
+});
+
+describe('a roll on a table', () => {
+  const roll = ['roll_table', { entry: 'Compendium.a.b.Adventure.c.RollTable.d' }] as const;
+
+  it('gives the result to the DM and keeps it from the players', async () => {
+    expect(json(await executor().call(...roll))).toEqual({ table: 'Weather', total: 3, result: 'Rain' });
+    expect(foundry.sent('roll_table')).toEqual([{ id: 'turn-t-1', name: 'roll_table', args: { entry: roll[1].entry } }]);
+    expect(store.events).toMatchObject([{ kind: 'table_roll', data: { table: 'Weather', result: 'Rain' }, hidden: true }]);
+  });
+
+  it('is not rolled anew when the turn is tried again, but twice in one attempt is twice', async () => {
+    const first = executor();
+    await first.call(...roll);
+    await first.call(...roll);
+    expect(json(await executor().call(...roll))).toMatchObject({ alreadyDone: true });
+    expect(foundry.sent('roll_table')).toHaveLength(2);
   });
 });
 

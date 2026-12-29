@@ -9,6 +9,7 @@ import { describe, paginate } from './compendium-text';
 import { findCreature, kindOf, named, readFight, readScene } from './creatures';
 import { rollForCreature, useItem } from './items';
 import { type Library, createLibrary } from './library';
+import { rollTable } from './tables';
 import { Rejection } from './rejection';
 import { rollData } from './rolls';
 import { activateScene, createCompanion, moveToken, revealDoor, spawn, unlockDoor } from './scenes';
@@ -42,6 +43,8 @@ export interface Foundry {
   closeRollRequest(args: CommandArgs<'close_roll_request'>): Promise<CommandData<'close_roll_request'>>;
   /** Rolls, unless a roll with this id was shown before. */
   rollDice(id: string, args: CommandArgs<'roll_dice'>): Promise<CommandData<'roll_dice'>>;
+  /** Unseen. */
+  rollTable(args: CommandArgs<'roll_table'>): Promise<CommandData<'roll_table'>>;
   readCharacters(): CommandData<'read_characters'>;
   changeCharacter(command: CharacterCommand): Promise<CommandData<CharacterCommand['name']>>;
   library: Pick<Library, 'list' | 'search' | 'read'>;
@@ -274,6 +277,7 @@ export function currentFoundry(changed: () => void = () => {}): Foundry {
       return { found: !!card };
     },
     rollDice,
+    rollTable: (args) => rollTable(args, library),
     readCharacters: () => readCharacters(game.actors, game.users),
     async changeCharacter({ name, args }) {
       const found = findCreature(args.actorId);

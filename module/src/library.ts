@@ -18,6 +18,7 @@ function packRules({ collection, metadata }: FoundryPack): Rules {
   return null;
 }
 const RULES_ORDER: Record<string, number> = { 2014: 0, null: 1, 2024: 2 };
+const WANTED = { Actor: 'a creature', Scene: 'a scene', RollTable: 'a table' };
 /** Entries for other rules than this game's come after all others, so that they never hide one. */
 const isLater = (rules: Rules) => Number(rules === '2024');
 
@@ -195,10 +196,10 @@ export function createLibrary({ packs, unticked }: { packs: () => Iterable<Found
       return document;
     },
 
-    /** A creature or a scene to bring into the world. */
-    async entry(entry: string, wanted: 'Actor' | 'Scene'): Promise<{ document: FoundryDocument; entry: string }> {
+    /** A creature or a scene to bring into the world, or a table to roll. */
+    async entry(entry: string, wanted: keyof typeof WANTED): Promise<{ document: FoundryDocument; entry: string }> {
       const { document, kind, entry: at } = await find(entry);
-      if (kind !== wanted) throw new Rejection(`That entry is not ${wanted === 'Actor' ? 'a creature' : 'a scene'}`);
+      if (kind !== wanted) throw new Rejection(`That entry is not ${WANTED[wanted]}`);
       return { document, entry: at };
     },
 

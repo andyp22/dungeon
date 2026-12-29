@@ -143,6 +143,14 @@ export const commands = {
     }),
     data: z.strictObject({ roll: rollSchema }),
   },
+  /**
+   * Rolls a table of a compendium, unseen, and gives the one result, with the dice written in it
+   * rolled. Nothing is imported or posted.
+   */
+  roll_table: {
+    args: z.strictObject({ entry: z.string().max(LIMITS.name) }),
+    data: z.strictObject({ name: title, total: z.number(), text: z.string().max(LIMITS.pageText) }),
+  },
   /** The characters that players own, and the companions. */
   read_characters: {
     args: z.strictObject({}),

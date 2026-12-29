@@ -66,7 +66,7 @@ The token lasts a year. Then make a new one.
 
 ### 4. Choose the compendiums (optional)
 
-The DM can search and read every compendium in the world, also those hidden from players, and can take items, monsters, companions and scenes from them. To keep it out of some:
+The DM can search and read every compendium in the world, also those hidden from players, and can take items, monsters, companions and scenes from them. It can roll on their tables without showing you the roll or the result. To keep it out of some:
 
 1. Sign in with your own Game Master user, never as the DM. Give yourself one if you do not have it.
 2. Open Game Settings, Configure Settings, Claude Dungeon Master, Choose compendiums.
