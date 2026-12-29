@@ -33,6 +33,19 @@ describe('bringing in creatures', () => {
     expect(creatures[0]?.at).toEqual({ col: 2, row: 1 });
   });
 
+  it('puts nobody inside a pillar, even when its square is named', async () => {
+    // Walls all around the middle of square 2,2, as a pillar has.
+    const inside = ({ x, y }: FoundryPoint) => Math.hypot(x - 750, y - 650) < 34;
+    const cave = makeScene({ blocks: (from, to) => inside(from) !== inside(to) });
+    stubWorld({ scenes: [cave] });
+    const { creatures } = await spawn('c1', { ...goblins, at: { col: 2, row: 2 } }, from(GOBLIN));
+    expect(creatures).toHaveLength(3);
+    for (const { at } of creatures) {
+      expect(at).not.toEqual({ col: 2, row: 2 });
+      expect(Math.max(Math.abs((at?.col ?? 0) - 2), Math.abs((at?.row ?? 0) - 2))).toBeLessThanOrEqual(1);
+    }
+  });
+
   it('does it once, though the record of it was lost, and makes the kind of monster once', async () => {
     const cave = makeScene();
     const { create } = stubWorld({ scenes: [cave] });

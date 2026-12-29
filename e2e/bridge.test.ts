@@ -4,6 +4,7 @@ import { networkInterfaces, tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { fileURLToPath } from 'node:url';
 import { crc32, deflateSync } from 'node:zlib';
+import { dungeonSchema, layOut, summarise } from '@dungeon/mapgen';
 import { type ChatEvent, type CommandData, type Creature, type Fight, MODULE_ID } from '@dungeon/shared';
 import { sql } from 'drizzle-orm';
 import type { Browser, Page } from 'playwright';
@@ -953,6 +954,70 @@ describe('a map of the library', () => {
       });
       expect(seen).toEqual({ scenes: own + 1, width: 700, grid: 70, src: `assets/${MODULE_ID}/maps/${FILE}`, doors: [0, 1], lights: 1 });
     }, { timeout: 30_000, interval: 500 });
+  });
+});
+
+describe('a drawn map', () => {
+  const spec = dungeonSchema.parse({
+    rooms: [{ key: 'hall', size: 'large', contents: ['pillars'] }, { key: 'vault', size: 'small' }],
+    links: [{ from: 'hall', to: 'vault', kind: 'locked' }],
+    entrance: 'hall',
+  });
+  const drawn = { name: randomBytes(16).toString('hex'), spec, seed: 'e2e', layout: layOut(spec, 'e2e') };
+  const FILE = `${drawn.name}.webp`;
+  const copy = join(dataPath, 'Data', 'assets', MODULE_ID, 'maps', FILE);
+  afterAll(() => rmSync(copy, { force: true }));
+
+  const run = async (name: string, args: object) => {
+    if (!bridge || !connected) throw new Error('no bridge');
+    return bridge.execute({ id: `drawn-${randomBytes(8).toString('hex')}`, name, args } as Parameters<Bridge['execute']>[0], connected);
+  };
+  const data = async <Name extends 'read_scene' | 'search_compendium' | 'spawn'>(name: Name, args: object) => {
+    const answer = await run(name, args);
+    if (!answer.ok) throw new Error(answer.error.message);
+    return answer.data as CommandData<Name>;
+  };
+
+  it('is shown with walls that stop tokens, pillars that nobody is put in, and a locked door that the DM unlocks', async () => {
+    const scene = await createMaps({ folder: profileDir, foundryData: dataPath })
+      .forGame({ drawn: () => Promise.resolve([drawn]) })
+      .scene(`drawn:${drawn.name}`, () => Promise.reject(new Error('a drawn map has a name')));
+    expect(await run('activate_scene', { map: scene })).toMatchObject({ ok: true });
+
+    const { hits } = await data('search_compendium', { query: 'goblin', compendium: 'dnd5e.monsters', page: 1 });
+    const entry = hits.find(({ name }) => name === 'Goblin')?.entry;
+    const bring = async (at?: { col: number; row: number }) => {
+      const { creatures: [creature] } = await data('spawn', { entry, count: 1, disposition: 'hostile', onMap: true, ...(at && { at }) });
+      if (!creature) throw new Error('nobody came');
+      return creature;
+    };
+
+    const first = await bring();
+    expect(first.at).toEqual(drawn.layout.start);
+    const [pillar] = drawn.layout.props.filter(({ kind }) => kind === 'pillar');
+    if (!pillar) throw new Error('no pillar');
+    const beside = await bring({ col: pillar.col, row: pillar.row });
+    expect(beside.at).not.toEqual({ col: pillar.col, row: pillar.row });
+
+    // Into the rock in the corner of the map.
+    expect(await run('move_token', { creatureId: first.id, path: [{ col: 0, row: 0 }] })).toMatchObject({ ok: false, error: { message: expect.stringMatching(/wall is in the way/) as string } });
+
+    const [door] = summarise(spec, drawn.layout).doors;
+    if (!door) throw new Error('no door');
+    const [near, far] = door.at;
+    const guard = await bring(near);
+    expect(guard.at).toEqual(near);
+    const through = () => run('move_token', { creatureId: guard.id, path: [far] });
+    expect(await through()).toMatchObject({ ok: false });
+
+    const { scene: read } = await data('read_scene', {});
+    expect(read?.map).toBe(FILE);
+    const [locked] = read?.lockedDoors ?? [];
+    if (!read || !locked) throw new Error('no locked door');
+    expect(await run('unlock_door', { sceneId: read.id, doorId: locked.id })).toMatchObject({ ok: true });
+    // Unlocked, and still shut.
+    expect(await through()).toMatchObject({ ok: false });
+    expect((await data('read_scene', {})).scene?.lockedDoors).toEqual([]);
   });
 });
 

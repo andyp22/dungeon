@@ -138,6 +138,13 @@ const standing = (scene: FoundryScene, { col, row }: Square, size: number, excep
     return col < at.col + wide && at.col < col + size && row < at.row + wide && at.row < row + size;
   });
 
+/** Whether walls close the middle of a square off from all of its corners, as those of a pillar do. */
+function enclosed(scene: FoundryScene, square: Square) {
+  const from = middle(scene, square);
+  const reach = scene.grid.size * 0.45;
+  return [[-1, -1], [1, -1], [1, 1], [-1, 1]].every(([x = 0, y = 0]) => blocked(from, { x: from.x + x * reach, y: from.y + y * reach }));
+}
+
 /** Free squares, the nearest first, on the same side of the walls as `at`. */
 function freeSquares(scene: FoundryScene, at: Square, count: number, size: number): Square[] {
   const { columns, rows } = squares(scene);
@@ -145,11 +152,13 @@ function freeSquares(scene: FoundryScene, at: Square, count: number, size: numbe
     .map((square) => ({ square, distance: Math.hypot(square.col - at.col, square.row - at.row) }))
     .sort((a, b) => a.distance - b.distance);
   const taken: Square[] = [];
-  for (const { square, distance } of all) {
+  // Where the walls are looked from. A pillar has all of them around it, so what stands beside it is taken.
+  const from = (enclosed(scene, at) && all.find(({ square }) => inside(scene, square, 1) && !enclosed(scene, square))?.square) || at;
+  for (const { square } of all) {
     if (taken.length === count) break;
-    if (!inside(scene, square, size) || standing(scene, square, size)) continue;
+    if (!inside(scene, square, size) || standing(scene, square, size) || enclosed(scene, square)) continue;
     if (taken.some(({ col, row }) => Math.abs(col - square.col) < size && Math.abs(row - square.row) < size)) continue;
-    if (distance > 0 && blocked(middle(scene, at, size), middle(scene, square, size))) continue;
+    if ((square.col !== from.col || square.row !== from.row) && blocked(middle(scene, from, size), middle(scene, square, size))) continue;
     taken.push(square);
   }
   if (taken.length < count) throw new Rejection('There is not enough room there');
