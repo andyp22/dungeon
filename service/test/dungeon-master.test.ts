@@ -11,9 +11,9 @@ import { type GameStore, gameStore } from '../src/db/store';
 import { ENDED_UNTOLD, GAVE_UP, LOST, MAPS_WANTED, NEXT_PLANNED, NEXT_PLANNING, NEXT_PLAN_FAILED, NOTHING_YET, PLANNED, PLANNING as NOTICE, PLAN_FAILED, createDungeonMaster } from '../src/dm/dungeon-master';
 import { type FakeStep, createFakeProvider } from '../src/dm/providers/fake';
 import type { MemoryLimits } from '../src/dm/memory';
-import { ADVENTURE_GOAL, ADVENTURE_PLAN, NEXT_PLAN_PROMPT, NEXT_PLAN_TOOLS, PLAN_PROMPT, PLAN_TOOLS } from '../src/dm/planner';
-import { FROM_ADVENTURE, FROM_PLAN, NO_PLAN, SESSION_ZERO, SYSTEM_PROMPT } from '../src/dm/prompt';
-import type { DmProvider, ToolOutcome } from '../src/dm/providers/types';
+import { ADVENTURE_GOAL, ADVENTURE_PLAN, BOOK_PLAN, BOOK_PLAN_TOOLS, NEXT_PLAN_PROMPT, NEXT_PLAN_TOOLS, PLAN_PROMPT, PLAN_TOOLS } from '../src/dm/planner';
+import { FROM_ADVENTURE, FROM_BOOK, FROM_PLAN, NO_PLAN, SESSION_ZERO, SYSTEM_PROMPT } from '../src/dm/prompt';
+import type { DmProvider } from '../src/dm/providers/types';
 import { openEmptyTestDatabase } from './database';
 import { mapLibrary } from '../src/dm/fakes';
 import { folder, png } from '../src/maps/fixtures';
@@ -436,6 +436,39 @@ describe('a world with no campaign', () => {
     expect(requests[2]?.system).toBe(`${PLANNED_SYSTEM}\n\n${FROM_ADVENTURE}`);
   });
 
+  it('offers the imported adventures by name, and plans and plays the one chosen by instructions of its own', async () => {
+    await adventureStore(connection.db).replace('Made Up', [{ path: 'book.pdf', hash: 'cd'.repeat(32), role: 'book', pages: 1, sections: [{ title: 'SECRET gate', above: [], also: [], page: 1, lastPage: 1, text: 'SECRET words' }] }]);
+    const { dm, requests } = start([[{ tool: 'start_campaign', input: { ...agreement, book: 'Made Up' } }, { text: 'Agreed.' }], WHOLE, OPENING]);
+    await dm.receive(chat('Yes, that one'), GAME);
+    await posted(4);
+    expect(requests[0]?.context).toContain('## Adventures imported from books, by name\n["Made Up"]');
+    expect(requests[0]?.context).not.toContain('SECRET');
+    expect(requests[1]?.system).toBe(`${PLAN_PROMPT}\n\n${BOOK_PLAN}\n${ADVENTURE_GOAL}`);
+    expect(requests[1]?.tools.map(({ name }) => name)).toEqual([...PLAN_TOOLS, ...BOOK_PLAN_TOOLS].map(({ name }) => name));
+    expect(requests[2]?.system).toBe(`${PLANNED_SYSTEM}\n\n${FROM_BOOK}`);
+    for (const name of ['search_adventure', 'read_adventure']) expect(requests[2] && offered(requests[2], name)).toBe(true);
+    expect(requests[2]?.context).not.toContain('## Adventures imported');
+    expect(await campaign()).toMatchObject({ book: true, planned: true });
+  });
+
+  /** A fake model that keeps what its tools answered, with the name of each. */
+  function listening(script: FakeStep[][]) {
+    const fake = createFakeProvider(script);
+    const answers: { name: string; isError: boolean; content: unknown }[] = [];
+    const provider: DmProvider = {
+      name: fake.name,
+      run: (request) => fake.run({
+        ...request,
+        callTool: async (name, input) => {
+          const answer = await request.callTool(name, input);
+          answers.push({ name, isError: answer.isError, content: JSON.parse(answer.content) as unknown });
+          return answer;
+        },
+      }),
+    };
+    return { fake, provider, answers };
+  }
+
   describe('an imported adventure', () => {
     const file = 'ab'.repeat(32);
     const section = { title: 'SECRET gate', above: [], also: [], page: 1, lastPage: 1, text: 'SECRET words' };
@@ -444,26 +477,12 @@ describe('a world with no campaign', () => {
 
     async function underWay(book: boolean) {
       await adventureStore(connection.db).replace('Tale', [{ path: 'book.pdf', hash: file, role: 'book', pages: 1, sections: [section] }]);
-      await connection.db.insert(campaigns).values({ ...GAME, agreement });
-      if (book) await store().useAdventure('Tale');
-      const fake = createFakeProvider([read]);
-      /** What the tools answered the model. */
-      const answers: ToolOutcome[] = [];
-      const provider: DmProvider = {
-        name: fake.name,
-        run: (request) => fake.run({
-          ...request,
-          callTool: async (name, input) => {
-            const answer = await request.callTool(name, input);
-            answers.push(answer);
-            return answer;
-          },
-        }),
-      };
+      await connection.db.insert(campaigns).values({ ...GAME, agreement, ...(book && { book: 'tale' }) });
+      const { fake, provider, answers } = listening([read]);
       const { dm } = start(provider);
       await dm.receive(chat('What is ahead?'), GAME);
       await posted(1);
-      return { request: fake.requests[0]!, answers: answers.map(({ content, isError }) => ({ isError, content: JSON.parse(content) as unknown })) };
+      return { request: fake.requests[0]!, answers: answers.map(({ isError, content }) => ({ isError, content })) };
     }
 
     it('is read in play by a campaign that runs it, with nothing of it in the chat or the log', async () => {
@@ -660,6 +679,27 @@ describe('a world with no campaign', () => {
       await opened([ENDS, wishing]);
       await posted(7);
       expect(table.said()[6]).toEqual([`${NEXT_PLANNED}\n\n${MAPS_WANTED}`]);
+    });
+
+    it('has its book read by the planner, for the first chapter and for a later one', async () => {
+      const file = 'ef'.repeat(32);
+      const section = { title: 'Made-up gate', above: [], also: [], page: 1, lastPage: 1, text: 'Made-up words' };
+      await adventureStore(connection.db).replace('Made Up', [{ path: 'book.pdf', hash: file, role: 'book', pages: 1, sections: [section] }]);
+      const reading = [{ tool: 'search_adventure', input: { query: 'gate' } }, { tool: 'read_adventure', input: { section: `${file.slice(0, 12)}:1` } }];
+      const { provider, answers } = listening([
+        [{ tool: 'start_campaign', input: { ...agreement, book: 'Made Up' } }, { text: 'Agreed.' }], [...reading, ...TWO], OPENING, ENDS, [...reading, ...NEXT],
+      ]);
+      const { dm } = start(provider);
+      await dm.receive(chat('Yes, that one'), GAME);
+      await posted(4);
+      await dm.receive(chat('We go north'), GAME);
+      await posted(7);
+      const found = [
+        { name: 'search_adventure', isError: false, content: { total: 1, hits: [{ title: 'Made-up gate' }] } },
+        { name: 'read_adventure', isError: false, content: { text: 'Made-up words' } },
+      ];
+      expect(answers.filter(({ name }) => name.endsWith('_adventure'))).toMatchObject([...found, ...found]);
+      expect(await chapters()).toEqual([[true, true], [false, true]]);
     });
 
     it('plans the next chapter when one ends, saying nothing of it', async () => {

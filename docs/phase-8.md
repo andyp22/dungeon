@@ -36,7 +36,7 @@ Gitignored, about 352 MB. File names and contents are spoilers: do not repeat th
 - Cost, estimated: about 170,000 input and 65,000 output tokens, plus instructions, once.
 
 ### 2. Reading it in play
-Two look tools, `search_adventure` and `read_adventure`, in the manner of the compendium ones. The guides are attached to the part of the book they are about. Random tables stay text; the DM rolls with `roll_dice`.
+Two look tools, `search_adventure` and `read_adventure`, in the manner of the compendium ones. The guides are attached to the part of the book they are about. Random tables stay text; the DM rolls their die with `roll_npc` and a formula.
 
 ### 3. Choosing and preparing
 As phase 7: offered in session zero, then a planning turn per chapter. The plan, places and fight ratings work as they do now.
@@ -68,7 +68,7 @@ Each step test first. Branch `feat/pdf-import`, one pull request.
 2. Text extraction, number repair and sections, on made-up PDFs. *Done.*
 3. Storage, the import command, README. *Done.*
 4. `search_adventure` and `read_adventure`. *Done.* Sections of the other documents are attached to the book's by their titles and headings.
-5. Session zero, preparation and play instructions.
+5. Session zero, preparation and play instructions. *Done.*
 6. Image input for the providers; maps as scenes, including the trial of painting out.
 7. Monsters from the book.
 8. Guides, text documents and picture documents.

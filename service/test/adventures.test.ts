@@ -10,7 +10,6 @@ import { textPdf } from '../src/adventure/test-pdf';
 import { loadTestDatabaseUrl } from '../src/config';
 import { adventureStore } from '../src/db/adventures';
 import { migrateDatabase } from '../src/db/migrate';
-import { campaigns } from '../src/db/schema';
 import { gameStore } from '../src/db/store';
 import { openEmptyTestDatabase } from './database';
 
@@ -99,11 +98,19 @@ describe('adventureStore', () => {
 describe('the adventure of a game', () => {
   const OURS = { worldId: 'w', userId: 'u' };
   const game = (of = OURS) => gameStore(connection.db, of);
-  const campaign = (of = OURS) =>
-    connection.db.insert(campaigns).values({ ...of, agreement: { setting: 's', play: 'p', leaveOut: 'nothing', length: 'l', character: 'c', companions: 'none' } });
+  const agreement = { setting: 's', play: 'p', leaveOut: 'nothing', length: 'l', character: 'c', companions: 'none' };
+  /** As `start_campaign` does it, in a turn of the game. */
+  async function startCampaign(book?: string, of = OURS) {
+    const store = game(of);
+    await store.addMessage({ messageId: 'm000000000000001', authorId: of.userId, authorName: 'Ann', character: null, fromGm: false, private: false, recap: false, text: 'Yes' });
+    const turn = await store.openTurn();
+    const what = { ...agreement, ...(book !== undefined && { book }) };
+    return store.runStep(turn?.id ?? '', { key: book ?? '-', name: 'start_campaign', input: what }, ({ startCampaign: change }) => change(what));
+  }
   const read = async (of = OURS) => (await game(of).bookSections()).map(({ file, number, title }) => `${file}/${number}/${title}`);
 
   beforeEach(async () => {
+    await connection.db.execute(sql`truncate turns, player_messages cascade`);
     await store().replace('Tale', [
       file('a-extra.pdf', 'h2', [section('Extra')]),
       file('book.pdf', 'h1', [section('One', { above: ['Part'], also: ['Uno'], page: 3, lastPage: 4 }), section('Two')], 'book'),
@@ -111,37 +118,46 @@ describe('the adventure of a game', () => {
     await store().replace('Saga', [file('saga.pdf', 'h3', [section('Elsewhere')], 'book')]);
   });
 
+  it('can be chosen by name among those imported, which a game without a campaign may see', async () => {
+    expect(await game().bookNames()).toEqual(['Tale', 'Saga']);
+  });
+
   it('is read through the campaign, the book first, with where each section comes from', async () => {
-    await campaign();
-    expect(await game().useAdventure(' TALE ')).toBe(true);
-    expect(await game().campaign()).toMatchObject({ book: true });
+    expect(await startCampaign(' TALE ')).toBe(true);
+    expect(await game().campaign()).toMatchObject({ book: true, planRequested: true });
     expect(await read()).toEqual(['h1/1/One', 'h1/2/Two', 'h2/1/Extra']);
     expect((await game().bookSections())[0]).toEqual({ file: 'h1', role: 'book', number: 1, title: 'One', above: ['Part'], also: ['Uno'], page: 3, lastPage: 4, text: 'About One.' });
   });
 
   it('is nothing without a campaign, or for one that runs none', async () => {
-    expect(await game().useAdventure('Tale')).toBe(false);
     expect(await read()).toEqual([]);
-    await campaign();
+    expect(await startCampaign()).toBe(true);
     expect(await game().campaign()).toMatchObject({ book: false });
     expect(await read()).toEqual([]);
   });
 
+  it('must be one that was imported, or no campaign is started', async () => {
+    expect(await startCampaign('Nothing')).toBe('unknown book');
+    expect(await game().campaign()).toBeNull();
+  });
+
+  it('does not replace that of a campaign there is', async () => {
+    await startCampaign('Tale');
+    expect(await startCampaign('Saga')).toBe(false);
+    expect(await read()).toHaveLength(3);
+  });
+
   it('is only that of the same world and user', async () => {
-    const others = [{ worldId: 'w', userId: 'other' }, { worldId: 'other', userId: 'u' }];
-    await campaign();
-    for (const other of others) await campaign(other);
-    await game().useAdventure('Tale');
-    await game(others[0]).useAdventure('Saga');
+    const others = [{ worldId: 'w', userId: 'other' }, { worldId: 'other', userId: 'u' }] as const;
+    await startCampaign('Tale');
+    await startCampaign('Saga', others[0]);
     expect(await read()).toHaveLength(3);
     expect(await read(others[0])).toEqual(['h3/1/Elsewhere']);
     expect(await read(others[1])).toEqual([]);
   });
 
-  it('must be one that was imported, and stays when it is imported again', async () => {
-    await campaign();
-    expect(await game().useAdventure('Nothing')).toBe(false);
-    await game().useAdventure('Tale');
+  it('stays when it is imported again', async () => {
+    await startCampaign('Tale');
     await store().replace('tale', [file('book.pdf', 'h9', [section('Anew')], 'book')]);
     expect(await read()).toEqual(['h9/1/Anew']);
   });

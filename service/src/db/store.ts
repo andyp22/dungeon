@@ -210,8 +210,8 @@ export interface GameChanges {
   saveNpc: (npc: Npc) => Promise<void>;
   /** In place of what was known of that hex or name. */
   savePlace: (place: KnownPlace) => Promise<void>;
-  /** Starts the campaign of this game and asks for its plan. False, and nothing changes, if there is one. */
-  startCampaign: (agreement: Agreement) => Promise<boolean>;
+  /** Starts the campaign of this game, with its book if one was agreed, and asks for its plan. Nothing changes if there is one (false) or the book was not imported. */
+  startCampaign: (agreement: Agreement) => Promise<boolean | 'unknown book'>;
   /** Marks a clue as found. If there is none of that name, gives the names there are. */
   findClue: (name: string) => Promise<{ found: true } | { found: false; clues: string[] }>;
   /** Ends the chapter now, if it is that one. Doing it again changes nothing. */
@@ -638,9 +638,15 @@ export function gameStore(db: Database, { worldId, userId }: ModuleClient) {
         if (done?.result) return done.result.value;
         const value = await change({
           startCampaign: async (agreement) => {
+            let book: string | undefined;
+            if (agreement.book !== undefined) {
+              const [adventure] = await tx.select({ key: adventures.key }).from(adventures).where(eq(adventures.key, nameKey(storable(agreement.book))));
+              if (!adventure) return 'unknown book';
+              book = adventure.key;
+            }
             const started = await tx
               .insert(campaigns)
-              .values({ ...game, agreement, planRequestedAt: sql`now()` })
+              .values({ ...game, agreement, book, planRequestedAt: sql`now()` })
               .onConflictDoNothing({ target: [campaigns.worldId, campaigns.userId] })
               .returning({ seq: campaigns.seq });
             return started.length > 0;
@@ -925,12 +931,10 @@ export function gameStore(db: Database, { worldId, userId }: ModuleClient) {
       return row ? { agreement: row.agreement, planRequested: row.planRequestedAt !== null, planned: row.goal !== null, book: row.book !== null } : null;
     },
 
-    /** Has the campaign run the imported adventure of this name. False, and nothing changes, if there is no campaign or no such adventure. */
-    async useAdventure(name: string): Promise<boolean> {
-      const [adventure] = await db.select({ key: adventures.key }).from(adventures).where(eq(adventures.key, nameKey(storable(name))));
-      if (!adventure) return false;
-      const set = await db.update(campaigns).set({ book: adventure.key }).where(mine(campaigns)).returning({ seq: campaigns.seq });
-      return set.length > 0;
+    /** The names of the imported adventures. The one thing of them that a game without a campaign may see. */
+    async bookNames(): Promise<string[]> {
+      const rows = await db.select({ name: adventures.name }).from(adventures).orderBy(asc(adventures.seq));
+      return rows.map(({ name }) => name);
     },
 
     /** The sections of the adventure that the campaign runs, the book first. None if it runs none. */

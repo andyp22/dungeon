@@ -60,6 +60,8 @@ export function memory() {
     /** Of the imported adventure that the campaign runs, if it runs one. */
     book: [] as BookSection[],
     bookSections: () => Promise.resolve(store.book),
+    /** The names of the imported adventures. */
+    imported: [] as string[],
     mapFile: vi.fn((_hash: string, kind: string) => Promise.resolve(`${'0'.repeat(32)}.${kind}`)),
     found: [] as string[],
     drawn: [] as DrawnMap[],
@@ -93,6 +95,7 @@ export function memory() {
           return Promise.resolve(name);
         },
         startCampaign: (agreement) => {
+          if (agreement.book !== undefined && !store.imported.includes(agreement.book)) return Promise.resolve('unknown book');
           const first = !store.agreed;
           store.agreed ??= agreement;
           return Promise.resolve(first);

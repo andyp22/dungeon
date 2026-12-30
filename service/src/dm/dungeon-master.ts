@@ -11,8 +11,8 @@ import { rolledTwice } from './hits';
 import type { MapLibrary, Maps } from '../maps/library';
 import { MEMORY, type MemoryLimits, sumUp } from './memory';
 import { ENDED_ALREADY, PLAN_PLAY_TOOLS } from './campaign-tools';
-import { ADVENTURE_GOAL, ADVENTURE_PLAN, NEXT_PLAN_PROMPT, NEXT_PLAN_TOOLS, PLAN_PROMPT, PLAN_TOOLS, buildPlanContext, createPlanExecutor, partyOf } from './planner';
-import { CONTEXT_LIMITS, FROM_ADVENTURE, FROM_PLAN, HISTORY_TURNS, NOTES, NPCS, NO_PLAN, PLACES, RECAP_PROMPT, SESSION_ZERO, SYSTEM_PROMPT, buildContext, buildRetelling, playerStory } from './prompt';
+import { ADVENTURE_GOAL, ADVENTURE_PLAN, BOOK_PLAN, BOOK_PLAN_TOOLS, NEXT_PLAN_PROMPT, NEXT_PLAN_TOOLS, PLAN_PROMPT, PLAN_TOOLS, buildPlanContext, createPlanExecutor, partyOf } from './planner';
+import { CONTEXT_LIMITS, FROM_ADVENTURE, FROM_BOOK, FROM_PLAN, HISTORY_TURNS, NOTES, NPCS, NO_PLAN, PLACES, RECAP_PROMPT, SESSION_ZERO, SYSTEM_PROMPT, buildContext, buildRetelling, playerStory } from './prompt';
 import type { DmProvider, DmRequest } from './providers/types';
 import { judgeSheetRoll, whyNotAnswer } from './rolls';
 import { createTokenLog } from './tokens';
@@ -212,7 +212,7 @@ export function createDungeonMaster({ storeFor, provider, model, planModel = mod
         return found.actions.length ? found.steps : [];
       });
       const executor = createToolExecutor({ turn, store, maps: mapsOf(store), command, signal, timing, earlier: steps, hold, onFatal: fail });
-      const built = buildContext({ agreement: campaign?.agreement, plan: saved, planning: campaign?.planRequested, turn, fight, companions, elsewhere, settled, twice, history, notes, npcs, places, summaries, steps });
+      const built = buildContext({ books: campaign ? undefined : await store.bookNames(), agreement: campaign?.agreement, plan: saved, planning: campaign?.planRequested, turn, fight, companions, elsewhere, settled, twice, history, notes, npcs, places, summaries, steps });
       // A tool is paid for only while it can be used: session zero's, the one that asks again for a plan, those of a plan, and those of an imported adventure.
       const unused = campaign?.book ? [] : BOOK_TOOLS;
       const without = (...left: { name: string }[]) => TOOLS.filter(({ name }) => ![...left, ...unused].some((tool) => tool.name === name));
@@ -226,7 +226,8 @@ export function createDungeonMaster({ storeFor, provider, model, planModel = mod
           : campaign.planRequested
             ? { system: SYSTEM_PROMPT, tools: without(startCampaign, planCampaign, ...PLAN_PLAY_TOOLS) }
             : { system: `${SYSTEM_PROMPT}\n\n${NO_PLAN}`, tools: without(startCampaign, ...PLAN_PLAY_TOOLS) };
-      const system = campaign?.agreement.adventure ? `${offered.system}\n\n${FROM_ADVENTURE}` : offered.system;
+      const from = campaign?.book ? FROM_BOOK : campaign?.agreement.adventure ? FROM_ADVENTURE : undefined;
+      const system = from ? `${offered.system}\n\n${from}` : offered.system;
       return { ...offered, system, ...built, callTool: executor.call, idle: executor.idle };
     });
 
@@ -253,12 +254,13 @@ export function createDungeonMaster({ storeFor, provider, model, planModel = mod
       if (!answer.ok) throw new Plain('the party could not be read in Foundry');
       const { characters } = answer.data;
       const party = partyOf(characters);
-      const executor = createPlanExecutor({ turnId: turn.id, store, maps: mapsOf(store), command, party, plan: current, signal, hold, onFatal: fail });
+      const executor = createPlanExecutor({ turnId: turn.id, store, maps: mapsOf(store), command, party, plan: current, book: campaign.book, signal, hold, onFatal: fail });
       const context = buildPlanContext({ agreement: campaign.agreement, plan: current, characters, party, companions, history, notes, npcs, places, summaries, draft });
       const asked = current ? { system: NEXT_PLAN_PROMPT, tools: NEXT_PLAN_TOOLS } : { system: PLAN_PROMPT, tools: PLAN_TOOLS };
-      const adventure = current ? ADVENTURE_PLAN : `${ADVENTURE_PLAN}\n${ADVENTURE_GOAL}`;
-      const system = campaign.agreement.adventure ? `${asked.system}\n\n${adventure}` : asked.system;
-      return { ...asked, system, context, planning: true, callTool: executor.call, idle: executor.idle };
+      const from = campaign.book ? BOOK_PLAN : campaign.agreement.adventure ? ADVENTURE_PLAN : undefined;
+      const system = from ? `${asked.system}\n\n${from}${current ? '' : `\n${ADVENTURE_GOAL}`}` : asked.system;
+      const tools = campaign.book ? [...asked.tools, ...BOOK_PLAN_TOOLS] : asked.tools;
+      return { system, tools, context, planning: true, callTool: executor.call, idle: executor.idle };
     });
 
   /**

@@ -219,6 +219,32 @@ describe('starting a campaign', () => {
     expect(store.agreed).toBeNull();
   });
 
+  it('keeps the imported adventure that was chosen, by its name', async () => {
+    store.imported = ['Made Up'];
+    expect((await executor().call('start_campaign', { ...agreement, book: 'Made Up' })).isError).toBe(false);
+    expect(store.agreed).toEqual({ ...agreement, book: 'Made Up' });
+    expect(foundry.execute).not.toHaveBeenCalled();
+  });
+
+  it('does not start with a book that was not imported', async () => {
+    store.imported = ['Made Up'];
+    const { content, isError } = await executor().call('start_campaign', { ...agreement, book: 'Another' });
+    expect(isError).toBe(true);
+    expect(content).toMatch(/not started[^\n]*imported/i);
+    expect(store.agreed).toBeNull();
+    expect(store.rows).toEqual([]);
+    expect(onFatal).not.toHaveBeenCalled();
+  });
+
+  it('does not start with both a book and an installed adventure', async () => {
+    store.imported = ['Made Up'];
+    foundry.answers.read_compendium = entry('Adventure');
+    const { content, isError } = await executor().call('start_campaign', { ...agreement, book: 'Made Up', adventure: ADVENTURE });
+    expect(isError).toBe(true);
+    expect(content).toMatch(/adventure or book, not both/);
+    expect(store.agreed).toBeNull();
+  });
+
   it('needs all of the agreement', async () => {
     const { content, isError } = await executor().call('start_campaign', { ...agreement, leaveOut: undefined });
     expect(isError).toBe(true);

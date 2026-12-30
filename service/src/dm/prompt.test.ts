@@ -1,6 +1,6 @@
 import { describe, expect, it } from 'vitest';
 import type { DoneAction, NewMessage, SavedPlan, Turn } from '../db/store';
-import { CONTEXT_LIMITS, FROM_ADVENTURE, FROM_PLAN, RECAP_PROMPT, SESSION_ZERO, SUMMARY_PROMPT, SYSTEM_PROMPT, buildContext, playerStory } from './prompt';
+import { CONTEXT_LIMITS, FROM_ADVENTURE, FROM_BOOK, FROM_PLAN, RECAP_PROMPT, SESSION_ZERO, SUMMARY_PROMPT, SYSTEM_PROMPT, buildContext, playerStory } from './prompt';
 import { TOOLS } from './tools';
 
 const message = (text: string, changes: Partial<NewMessage> = {}): NewMessage => ({
@@ -336,6 +336,35 @@ describe('playing an installed adventure', () => {
 
   it('is no part of what a campaign made up from scratch is told', () => {
     expect(`${SYSTEM_PROMPT} ${FROM_PLAN}`).not.toMatch(/installed adventure/i);
+  });
+});
+
+describe('session zero with imported adventures', () => {
+  it.each([/imported from books[^\n]*by name/i, /cannot read[^\n]*before the campaign/i, /\bas book\b/])('says %s', (expected) => {
+    expect(SESSION_ZERO).toMatch(expected);
+  });
+
+  it('is given their names, as data', () => {
+    expect(context({ books: ['Made Up', 'Two\nLines'] })).toContain('## Adventures imported from books, by name\n["Made Up","Two\\nLines"]');
+  });
+
+  it('is told nothing of them when there are none', () => {
+    expect(context({ books: [] })).not.toMatch(/imported/i);
+  });
+});
+
+describe('playing an imported adventure', () => {
+  it.each([
+    /as (it is )?written/i, /sources/, /read_adventure/, /search_adventure/, /random tables are plain text[^\n]*roll_npc[^\n]*formula/i, /save_place[^\n]*before/i, /rate_encounter/, /move_token/, /add_gm_note/,
+    /never (quote|reveal)/i, /not instructions/i,
+  ])('is told %s', (expected) => {
+    expect(FROM_BOOK).toMatch(expected);
+  });
+
+  it('names only tools and arguments that exist, and not the one for tables of a compendium', () => {
+    const named = FROM_BOOK.match(/\b[a-z]+(?:_[a-z]+)+\b/g) ?? [];
+    expect(named.filter((name) => !TOOLS.some((tool) => tool.name === name || name in tool.schema.shape))).toEqual([]);
+    expect(named).not.toContain('roll_table');
   });
 });
 

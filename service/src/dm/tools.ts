@@ -125,10 +125,13 @@ export const TOOLS: readonly ToolDefinition[] = [
       const { type, name } = await ask('read_compendium', { entry: adventure, page: 1 });
       if (type !== 'Adventure') throw new Refused(`Not started: ${name} is not an adventure. Find the adventure with search_compendium, type Adventure`);
     },
-    run: async ({ startCampaign }, agreement) =>
-      (await startCampaign(agreement))
+    run: async ({ startCampaign }, agreement) => {
+      const started = await startCampaign(agreement);
+      if (started === 'unknown book') throw new Refused('Not started: no adventure of that name was imported. Give the name of one as it is listed');
+      return started
         ? `The campaign is stored. ${PLANS_NEXT} Do not begin the story yet.`
-        : 'This world already has a campaign, and it stays as it was agreed. Nothing was changed.',
+        : 'This world already has a campaign, and it stays as it was agreed. Nothing was changed.';
+    },
   }),
   save({
     name: 'plan_campaign',

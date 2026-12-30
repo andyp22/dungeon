@@ -134,7 +134,7 @@ To judge the look without playing, `npm run maps:sample` draws made-up dungeons 
 
 ### 10. Import an adventure from PDFs (optional)
 
-This is not finished: the adventure is stored and the DM has the tools to search and read it, but there is no way yet to choose it for a campaign, so nothing changes in play.
+This is not finished: you can choose an imported adventure and play it (see "Run an imported adventure" below), but its maps, its own monsters and its other documents without text are not used yet.
 
 If you have an adventure as PDF files, put them in one folder under `reference/` (not committed) and, with the database up (`npm run db:up`), run:
 
@@ -143,7 +143,7 @@ If you have an adventure as PDF files, put them in one folder under `reference/`
 
 The folder and those under it are searched for PDF files. Their text is read on this PC, cut into sections and stored in Postgres; no model is called and nothing is sent anywhere. The file with the most pages is taken for the book. PDFs without text, such as pages saved as pictures and blank character sheets, are left out for now, and so are other kinds of files. A large book takes a few minutes.
 
-It prints counts and failures only, never a file name, title or text of the adventure, so it gives nothing away. The DM will offer the adventure by its name, which is the folder's name unless you give one, so choose a name you do not mind seeing. Running it again under the same name, in any mix of capitals, replaces what was imported. Another name makes a second adventure.
+It prints counts and failures only, never a file name, title or text of the adventure, so it gives nothing away. The DM will offer the adventure by its name, which is the folder's name unless you give one, so choose a name you do not mind seeing. Running it again under the same name, in any mix of capitals, replaces what was imported. Another name makes a second adventure. Do not import an adventure again while a campaign runs it, if you can avoid it: its chapters record which sections they were made from, and afterwards these may point at other sections or at none.
 
 If any file cannot be read, nothing is changed and the earlier import stays. The file is named by its number: its place when the paths of the PDF files, from the folder, are sorted by character code (capitals before small letters).
 
@@ -190,6 +190,12 @@ The DM can run an adventure module instead of making a story up, if the module k
 The DM then reads the adventure and plans from it in secret, a chapter at a time, and runs it as written, fitted to your party and to what you do. It rolls on the adventure's tables without showing you, keeps a record of what each place held, and travels on its hex map in miles. The words on an adventure's maps appear only as you discover what they name. Foundry sends compendiums to every player's browser, so the adventure is not hidden from someone who looks with developer tools.
 
 Adventures that tie map pins to journal rooms, or come with monsters already placed on their maps, are not supported yet: neither is used.
+
+### Run an imported adventure
+
+The DM can also run an adventure that you imported from PDF files (see "Import an adventure from PDFs" above). The import and the service must use the same `DATABASE_URL`. In a world with no campaign, start session zero as usual: the DM offers each imported adventure by its name, beside installed adventures and a story made up for you. Choose one by saying so, for example "Let's play <name>". Before the campaign starts the DM cannot read the book, so it tells you nothing of the story beyond the name. You still agree the tone, what to leave out, your character and companions; the setting and length are the book's. The choice is fixed with the rest of the agreement.
+
+The DM then searches and reads the book in secret and plans from it a chapter at a time, which takes more tokens than a story of its own, and runs it as written, fitted to your party and to what you do. It rolls on the book's random tables without showing you. No map is ever painted for such a campaign, so nothing of the book is sent to a painter or committed with the painted maps. Two things are not supported yet: maps from the book (the DM uses your maps or draws one), and monsters that are only in the book (it uses the closest one from your compendiums).
 
 ### Play the campaign
 
@@ -376,7 +382,7 @@ You do not normally run these yourself.
 `spikes/phase0/` holds throwaway experiments from phase 0, with their own `package.json` (`install-world`, `server`, `probe`, `soak`). The product does not use them. To run one, follow [its README](spikes/phase0/README.md). `FOUNDRY_APP_DIR` and `FOUNDRY_DATA_DIR` override where they look for Foundry, and `MINUTES` how long `soak` runs.
 
 `spikes/phase7/probe.ts` tries the commands on installed adventure modules in the disposable test world, and prints counts and settings only. Run `npm run build`, close Foundry, set `FOUNDRY_APP_PATH` and `FOUNDRY_DATA_PATH` as for `test:e2e`, then run `node scripts/run-from-real-path.mjs node_modules/tsx/dist/cli.mjs spikes/phase7/probe.ts <module id>...`.
-`spikes/phase8/` measures the files of an adventure to be imported. Run each with `node` from the repository root, after `npm install`. `inventory.mjs <folder>` comes first: it numbers the files, and the others take those numbers. `structure.mjs`, `headings.mjs`, `anchors.mjs` and `match.mjs <number>` count how a PDF is laid out; `grids.mjs` finds the grid spacing of the maps. `page.mjs <number> <page>...` and `sheet.mjs images` or `sheet.mjs pdf <number>...` write pages and thumbnails to `data/phase8/`. Those files are spoilers if you are the player; `page.mjs` and `sheet.mjs` print only their paths and counts.
+`spikes/phase8/` measures the files of an adventure to be imported. Run each with `node` from the repository root, after `npm install`. `inventory.mjs <folder>` comes first: it numbers the files, and the others take those numbers. `structure.mjs`, `headings.mjs`, `anchors.mjs` and `match.mjs <number>` count how a PDF is laid out; `grids.mjs` finds the grid spacing of the maps. `page.mjs <number> <page>...` and `sheet.mjs images` or `sheet.mjs pdf <number>...` write pages and thumbnails to `data/phase8/`. Those files are spoilers if you are the player; `page.mjs` and `sheet.mjs` print only their paths and counts. `guidance.ts` reads the imported adventures from the database at `DATABASE_URL` in `.env` and prints counts only: run it with `node scripts/run-from-real-path.mjs node_modules/tsx/dist/cli.mjs spikes/phase8/guidance.ts`.
 
 ## Layout
 
