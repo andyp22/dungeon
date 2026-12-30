@@ -13,6 +13,7 @@ Approved design: `docs/plan.md`. Read it before changing anything.
 - The repository is private. Generated art and audio that do not derive from a book are committed.
 - Never spend OpenArt or SFX Engine credits without showing the cost and getting a yes.
 - Test Driven Development: write a failing test, see it fail for the right reason, write the minimum code, refactor. Tests never call a real model; use the fake DM provider.
+- Use targeted tests during steps and iteration rounds, full test suite on phase verification.
 - Foundry owns the mechanics, Claude (the DM) owns the story. Dice and game state change only through typed, tested tools, and every command is idempotent. No arbitrary script execution.
 - GM-only data never reaches a player client. Every database query is scoped by world and user. One approved exception: libraries imported for the whole PC (maps and book adventures) have no world or user; a game reaches an adventure only through its own campaign record, which has both.
 - The user is also the player: preparing or importing content must not print spoilers to them.
