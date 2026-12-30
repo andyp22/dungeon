@@ -90,6 +90,7 @@ async function ask<Schema extends z.ZodObject>(
   const run = provider.run({
     ...asking,
     ...request,
+    once: true,
     tools: [{ name, description, schema }],
     callTool: (called, input) => {
       if (called !== name) return Promise.resolve({ content: 'There is no such tool.', isError: true });

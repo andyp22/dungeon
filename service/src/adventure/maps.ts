@@ -22,7 +22,8 @@ import { sameMap } from './same';
 import { type Found, hashOf, openFolder } from './scan';
 import { CHECKS, type MapRow, isMarked, isOpen, signs, squaresOf, versionsOf } from './versions';
 
-const USAGE = 'Usage: npm run adventure:maps -- <folder> [name] [--count] [--images-only]';
+const USAGE = 'Usage: npm run adventure:maps -- <folder> [name] [--count] [--images-only] [--at-most=<n>]';
+const AT_MOST = /^--at-most=([1-9]\d*)$/;
 /** One look takes a model well under a minute. */
 const PATIENCE_MS = 5 * 60_000;
 /** How often an answer that was paid for is tried to be stored, and how long to wait in between. */
@@ -98,7 +99,11 @@ export async function runMaps({ argv, env, cwd, pictures, open = openDatabase, p
   try {
     const flags = argv.filter((one) => one.startsWith('--'));
     const [where, named, ...rest] = argv.filter((one) => !one.startsWith('--'));
-    if (!where || rest.length > 0 || flags.some((flag) => !['--count', '--images-only'].includes(flag))) throw new Refused(USAGE);
+    if (!where || rest.length > 0 || flags.some((flag) => !['--count', '--images-only'].includes(flag) && !AT_MOST.test(flag))) throw new Refused(USAGE);
+    const limits = flags.flatMap((flag) => AT_MOST.exec(flag)?.[1] ?? []);
+    if (limits.length > 1) throw new Refused(USAGE);
+    /** How many pictures may be sent for a first look. */
+    const atMost = Number(limits[0] ?? Infinity);
     const [onlyCount, imagesOnly] = [flags.includes('--count'), flags.includes('--images-only')];
     // npm runs scripts from the repository; INIT_CWD is where it was called.
     const root = resolve(env.INIT_CWD ?? cwd, where);
@@ -136,7 +141,7 @@ export async function runMaps({ argv, env, cwd, pictures, open = openDatabase, p
     const found = new Map(scan.pictures.map((picture) => [picture.hash, picture]));
     const fresh = scan.pictures.filter(({ hash }) => !rows.has(hash));
     const before = found.size - fresh.length;
-    log(`${count(total, 'picture')} found, ${scan.files} in files and ${imagesOnly ? 'PDF files left out' : `${scan.inPdfs} in PDF files`}: ${pick(scan.twice, 'is', 'are')} there twice, ${pick(before, 'was', 'were')} looked at before, ${fresh.length} to be looked at${fresh.length ? ` by ${gm.model}, each once and sent as 1 image` : ''}.`);
+    log(`${count(total, 'picture')} found, ${scan.files} in files and ${imagesOnly ? 'PDF files left out' : `${scan.inPdfs} in PDF files`}: ${pick(scan.twice, 'is', 'are')} there twice, ${pick(before, 'was', 'were')} looked at before, ${fresh.length} to be looked at${fresh.length > atMost ? `, at most ${atMost} of them in this run,` : ''}${fresh.length ? ` by ${gm.model}, each once and sent as 1 image` : ''}.`);
     for (const row of rows.values()) {
       // What could not be read, or was left out, may well be there.
       const isSure = row.inPdf ? scan.pdfsRead : scan.filesRead;
@@ -177,9 +182,15 @@ export async function runMaps({ argv, env, cwd, pictures, open = openDatabase, p
       return false;
     }
 
+    let sent = 0;
+    let later = 0;
     let looked = 0;
     let same = 0;
     async function look(picture: Found): Promise<void> {
+      if (sent >= atMost) {
+        later++;
+        return;
+      }
       let row: MapRow;
       try {
         const canvas = await source.canvas(picture);
@@ -189,7 +200,9 @@ export async function runMaps({ argv, env, cwd, pictures, open = openDatabase, p
           same++;
           return;
         }
-        const seen = await lookFirst(asking(), await forModel(canvas), { adventure: name, file: picture.path });
+        const image = await forModel(canvas);
+        sent++;
+        const seen = await lookFirst(asking(), image, { adventure: name, file: picture.path });
         const { isMap, gridDrawn, feetPerSquare, place, description, playersMaySee } = seen;
         const area = inPdf && isMap ? areaOf(seen.area) : null;
         // From places in all of the picture to places in the part.
@@ -204,7 +217,7 @@ export async function runMaps({ argv, env, cwd, pictures, open = openDatabase, p
         return;
       }
       await save(row);
-      log(`Looked at ${++looked} of ${fresh.length}.`);
+      log(`Looked at ${++looked} of ${Math.min(fresh.length, atMost)}.`);
     }
 
     const groupOf = (row: MapRow) => versionsOf([...rows.values()]).find((versions) => versions.some(({ hash }) => hash === row.hash)) ?? [row];
@@ -288,6 +301,7 @@ export async function runMaps({ argv, env, cwd, pictures, open = openDatabase, p
     const tried = new Set([...rows.values()].filter(({ inPdf, forPlayers }) => !inPdf && forPlayers).map(({ hash }) => hash));
     for (const picture of fresh) if (picture.at && !signal.aborted) await look(picture);
     if (same) log(`Not looked at: ${count(same, 'picture')} in PDF files that ${same === 1 ? 'is' : 'are'} there as a file for players.`);
+    if (later) log(`Left for a later run: ${count(later, 'picture')}.`);
     // One that just failed waits for the next run.
     await check(unchecked().filter(({ hash }) => !tried.has(hash)));
     if (spared.size) log(`Not painted over: ${count(spared.size, 'map')} that ${spared.size === 1 ? 'is there without its marks' : 'are there without their marks'}.`);

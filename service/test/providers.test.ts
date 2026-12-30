@@ -1,4 +1,4 @@
-import { mkdtemp, rm } from 'node:fs/promises';
+import { mkdtemp, readdir, rm } from 'node:fs/promises';
 import http, { type ServerResponse } from 'node:http';
 import type { AddressInfo } from 'node:net';
 import { homedir, tmpdir, userInfo } from 'node:os';
@@ -10,7 +10,7 @@ import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import { SYSTEM_PROMPT } from '../src/dm/prompt';
 import { type QueryFn, createAgentSdkProvider } from '../src/dm/providers/agent-sdk';
 import { createAnthropicProvider } from '../src/dm/providers/anthropic-api';
-import type { DmProvider, DmRequest, DmTool } from '../src/dm/providers/types';
+import type { DmProvider, DmRequest, DmTool, TokenCounts } from '../src/dm/providers/types';
 import { TOOLS } from '../src/dm/tools';
 
 // The real SDKs, with Claude Code's own program, against a server here that plays the API. No model
@@ -137,7 +137,7 @@ const agentSdk = (env: Record<string, string> = { CLAUDE_CODE_DISABLE_NONESSENTI
   });
 const messagesApi = () => createAnthropicProvider(new Anthropic({ apiKey: 'made-up', baseURL: url }));
 
-const callTool = vi.fn(() => Promise.resolve({ content: '"saved"', isError: false }));
+const callTool = vi.fn<DmRequest['callTool']>(() => Promise.resolve({ content: '"saved"', isError: false }));
 const run = (provider: DmProvider, tools: readonly DmTool[] = TOOLS, over: Partial<DmRequest> = {}) =>
   provider.run({
     model: 'claude-opus-5-6', system: SYSTEM_PROMPT, context: 'hello', tools, callTool, recordUsage: () => {}, signal: AbortSignal.timeout(50_000), ...over,
@@ -193,6 +193,23 @@ describe('the Agent SDK', { timeout: 60_000 }, () => {
     expectStory();
   });
 
+  it('has the cache of a run that ends at its call last five minutes everywhere', async () => {
+    const signedIn = { CLAUDE_CODE_DISABLE_NONESSENTIAL_TRAFFIC: '1', ANTHROPIC_AUTH_TOKEN: '', CLAUDE_CODE_OAUTH_TOKEN: 'sk-ant-oat01-made-up' };
+    answers = [says([], 'accepted')];
+    await run(agentSdk(signedIn), TOOLS, { ...STORY, once: true });
+    expect(bodies).toHaveLength(1);
+    expect(bodies[0]).toContain('"cache_control"');
+    expect(bodies[0]).not.toContain('"ttl":"1h"');
+  });
+
+  it('ends at its call though the response breaks off after it', async () => {
+    answers = [callsAndCuts, says([FULL])];
+    const used: TokenCounts[] = [];
+    await run(agentSdk(), TOOLS, { once: true, recordUsage: (usage) => used.push(usage) });
+    expect(bodies).toHaveLength(1);
+    expect(used).toMatchObject([{ inputTokens: 10 }]);
+  });
+
   // Claude Code names a new session by asking a small model, with everything the DM was given.
   it('asks for nothing but the reply', async () => {
     const late: Answer = (response) => void setTimeout(() => says([FULL])(response), 3_000);
@@ -241,6 +258,32 @@ it.each([
   const at = blocks.findIndex(({ type }) => type === 'image');
   expect(blocks[at]?.source).toEqual({ type: 'base64', media_type: 'image/jpeg', data: picture.toString('base64') });
   expect(blocks.findIndex(({ text }) => text === 'hello')).toBeGreaterThan(at);
+});
+
+it.each([
+  ['the Agent SDK', agentSdk, 0],
+  // The response has then long ended.
+  ['the Agent SDK, with a slow call', agentSdk, 500],
+  ['the Messages API', messagesApi, 0],
+])('asks no more once a call was accepted, when told to end there, through %s', { timeout: 60_000 }, async (_name, provider, slow) => {
+  callTool.mockClear();
+  callTool.mockResolvedValueOnce({ content: '"no"', isError: true });
+  callTool.mockImplementationOnce(() => new Promise((done) => setTimeout(() => done({ content: '"saved"', isError: false }), slow)));
+  answers = [says(['One.'], 'refused'), says(['Two.'], 'accepted'), says([FULL])];
+  const used: TokenCounts[] = [];
+  const began = Date.now();
+  expect(await run(provider(), TOOLS, { once: true, recordUsage: (usage) => used.push(usage) })).toBe('');
+  const took = Date.now() - began;
+  // Time for another request, if there were to be one.
+  await new Promise((done) => setTimeout(done, 1_000));
+  expect(callTool.mock.calls).toEqual([['add_gm_note', { text: 'refused' }], ['add_gm_note', { text: 'accepted' }]]);
+  expect(bodies).toHaveLength(2);
+  expect(bodies[1]).toMatch(/tool_result/);
+  expect(used.reduce((sum, { outputTokens }) => sum + outputTokens, 0)).toBe(40);
+  expect(used.reduce((sum, { inputTokens }) => sum + inputTokens, 0)).toBe(20);
+  // It saw the end, and did not only wait for silence.
+  expect(took).toBeLessThan(9_000);
+  expect((await readdir(scratch)).filter((name) => name.startsWith('dungeon-dm-'))).toEqual([]);
 });
 
 it.each([

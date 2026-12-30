@@ -26,8 +26,9 @@ export function createFakeProvider(script: FakeStep[][] = []) {
         if ('fail' in step) throw new Error(step.fail);
         else if ('stall' in step) await untilAborted(new Promise(() => {}), request.signal);
         else if ('tool' in step) {
-          await request.callTool(step.tool, step.input);
+          const { isError } = await request.callTool(step.tool, step.input);
           narration.clear();
+          if (request.once && !isError) break;
         } else narration.add(step.text);
       }
       return narration.text();

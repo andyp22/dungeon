@@ -154,11 +154,13 @@ The maps are taken from two places: picture files (PNG, JPEG or WebP) in the sam
     npm run adventure:maps -- <folder> --count
     npm run adventure:maps -- <folder>
     npm run adventure:maps -- <folder> "Name of the adventure"
+    npm run adventure:maps -- <folder> --at-most=10
 
 Give the same folder and name as for the import. The adventure has to be imported already. A name that you give comes after the folder; the options can stand anywhere:
 
 - `--count` only says how many pictures there are and how many would be looked at. It sends nothing and changes nothing. A picture in a PDF that turns out to be the same map as a file for players is counted, but will not be sent. The same goes for maps that wait for a check and turn out to be there without their marks.
 - `--images-only` leaves the PDF files out.
+- `--at-most=<n>` looks at no more than that many new pictures in this run (a whole number from 1), to try a few first or to spread the cost: the files first, then the pictures in the PDF files. The maps among them are checked as usual, and so are maps that wait for a check from before, so more than that many images are sent. A picture that is skipped, because it is the same as a file for players or cannot be opened, does not count; a look that failed does. The command says how many pictures are left; run it again, with or without the option, to go on with them.
 
 **This calls the model**, through the provider in `GM_PROVIDER` and with the model in `GM_MODEL`. With `GM_PROVIDER=fake` nothing can be read. The pictures are sent to Anthropic, made smaller, with the names of their file and of the adventure, and nowhere else.
 
@@ -166,7 +168,7 @@ Give the same folder and name as for the import. The adventure has to be importe
 2. **Painting over**, on this PC, for maps with such marks. A large map takes up to about half a minute each time.
 3. **A check** of every map before it can be shown, also of one that needed no painting: five images, the whole and its four quarters. What is still found is painted over and checked again, up to three checks in all.
 
-So a map that is clean from the start sends 6 images, and one with marks between 6 and 16. A picture that is no map sends 1.
+So a map that is clean from the start sends 6 images, and one with marks between 6 and 16. A picture that is no map sends 1. Each look is over as soon as the model has given its answer in the right form: nothing is sent again just for it to finish. An answer in the wrong form goes back to it to be corrected, which reads the images once more.
 
 Only a map whose last check found nothing can ever be shown. In doubt the model says no. The copies for players go into `data/adventures/`, so the DM does not need your folder during play; a map that still has its marks is never copied.
 
@@ -384,7 +386,7 @@ The phase 0 spikes read three of their own: `FOUNDRY_APP_DIR`, `FOUNDRY_DATA_DIR
 | `npm start` | Runs the service until Ctrl+C | `.env`, `db:up`, `browser:install`, Foundry with a launched world |
 | `npm run module:install` | Builds the module and copies it into `Data/modules/claude-dungeon-master`. Nothing else in Foundry's folder is written. Give the folder with `-- <user data folder>`, or set `FOUNDRY_DATA_PATH` | Restart Foundry afterwards |
 | `npm run adventure:import -- <folder> [name]` | Reads the PDF files of an adventure and stores their text, in place of an earlier import of that name. Prints counts and failures only. A relative folder is taken from where you run it | `db:up`, `DATABASE_URL` |
-| `npm run adventure:maps -- <folder> [name] [--count] [--images-only]` | Has the model look at the maps of an imported adventure, in picture files and in its PDFs, paints out the marks for the DM, checks each map, and keeps those that players may see for the DM to show. `--count` only counts, without the model; `--images-only` leaves PDFs out. **Uses tokens** and sends the pictures to Anthropic. Prints counts and kinds of failure only. A relative folder is taken from where you run it | `db:up`, `DATABASE_URL`, `adventure:import`, a sign-in or key for the model |
+| `npm run adventure:maps -- <folder> [name] [--count] [--images-only] [--at-most=<n>]` | Has the model look at the maps of an imported adventure, in picture files and in its PDFs, paints out the marks for the DM, checks each map, and keeps those that players may see for the DM to show. `--count` only counts, without the model; `--images-only` leaves PDFs out; `--at-most=<n>` looks at no more than that many new pictures and leaves the rest for a later run. **Uses tokens** and sends the pictures to Anthropic. Prints counts and kinds of failure only. A relative folder is taken from where you run it | `db:up`, `DATABASE_URL`, `adventure:import`, a sign-in or key for the model |
 | `npm run maps:check` | Says how many maps in `data/maps` can be used and what is wrong with the others, by file name only | |
 | `npm run maps:sample [-- <seed>]` | Draws three made-up dungeons with the map generator into `data/samples/`, to judge its look by. They are no part of any campaign. Another seed gives other layouts | |
 | `npm run maps:paint -- <command>` | Keeps the books of the painted maps, for `/prepare-session`. Run by hand, use only `status` (how many maps each game wants) and `style` (the approved style). The others are the skill's: `style-save`, and `start`, `submitted`, `save` and `release` for one map, and `done`, which removes the list. `release` gives up a recorded, paid generation only with `--drop-generation`. `subagent-list <game>` writes what the maps show into `data/paint/`, which is a spoiler. Without a command it lists them all | `db:up`, `DATABASE_URL` |

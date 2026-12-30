@@ -40,6 +40,11 @@ export interface DmRequest {
   tools: readonly DmTool[];
   /** A campaign is being planned: think harder, and allow for a long answer and many requests. */
   planning?: boolean;
+  /**
+   * The run is over as soon as a tool call was accepted, without another request for the model to
+   * finish. One that was refused still goes back to it, so that it can correct itself.
+   */
+  once?: boolean;
   /** Validates and applies a call. Never throws. */
   callTool: (name: string, input: unknown) => Promise<ToolOutcome>;
   signal: AbortSignal;

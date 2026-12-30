@@ -111,6 +111,16 @@ describe('the Messages API provider', () => {
     ]);
   });
 
+  it('asks no more once a call was accepted, when told to end there', async () => {
+    const { client, sent } = stub(reply('tool_use', [call('1', 'bad')]), reply('tool_use', [said('So.'), call('2', 'one'), call('3', 'bad')]), reply('end_turn', [said('Never.')]));
+    const made = request({ once: true });
+    expect(await createAnthropicProvider(client).run(made)).toBe('');
+    expect(sent).toHaveLength(2);
+    expect(sent[1]?.messages[2]?.content).toMatchObject([{ content: 'did bad', is_error: true }]);
+    expect(made.callTool).toHaveBeenCalledTimes(3);
+    expect(made.recordUsage).toHaveBeenCalledTimes(2);
+  });
+
   // Several turns of a fight, with a few calls each.
   it('has room for a long answer, but not for one without an end', async () => {
     const calls = (n: number) => Array.from({ length: n }, (_, i) => reply('tool_use', [call(`${i}`, 'one')]));

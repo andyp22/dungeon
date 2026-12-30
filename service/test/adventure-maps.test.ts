@@ -209,7 +209,14 @@ describe('reading the maps of an adventure', () => {
 
   it('keeps an answer that was given before the run broke off', async () => {
     put('a.png');
-    expect(await run([[{ tool: 'record_picture', input: SAID }, { fail: 'late' }], checks(true)])).toMatchObject({ code: 0 });
+    const provider: DmProvider = {
+      name: 'fake',
+      run: async ({ callTool, tools: [tool] }) => {
+        await callTool(tool?.name ?? '', tool?.name === 'record_check' ? { playersMaySee: true, marks: [] } : SAID);
+        throw new Error('late');
+      },
+    };
+    expect(await run([], { provider })).toMatchObject({ code: 0 });
     expect(await stored()).toHaveLength(1);
   });
 
@@ -231,6 +238,12 @@ describe('reading the maps of an adventure', () => {
     expect(code).toBe(1);
     expect(said).toMatch(/Stopped\. What was read is kept/);
     expect(await stored()).toHaveLength(1);
+  });
+
+  it('has each look end at its answer', async () => {
+    put('a.png');
+    const { requests } = await run([says(), checks(true)]);
+    expect(requests.map(({ once }) => once)).toEqual([true, true]);
   });
 
   it('never lets players see what is no map', async () => {
@@ -472,9 +485,89 @@ describe('the maps printed in a PDF', () => {
   });
 });
 
+describe('a run that is limited', () => {
+  const limited = (n: number, ...more: string[]) => ({ argv: [folder, `--at-most=${n}`, ...more] });
+  const lines = Array.from({ length: 12 }, (_, i) => ({ text: `This is SECRET line ${i} of a page that tells of something`, y: 700 - 12 * i }));
+  /** One page for each map. */
+  const book = async (...maps: Buffer[]) => writeFileSync(join(folder, 'SECRET.pdf'), testPdf(await Promise.all(maps.map(async (map) => ({ lines, images: [await testImage(map, [300, 0, 0, 240, 50, 50])] })))));
+  const asked = ({ requests }: { requests: { tools: readonly { name: string }[] }[] }) => requests.map(({ tools }) => tools[0]?.name);
+
+  it('looks at so many new pictures, checks those, and leaves the rest as they were for a later run', async () => {
+    const hashes = [1, 2, 3, 4, 5].map((seed) => put(`${seed}.png`, { seed }));
+    const first = await run([says(), says({ isMap: false }), checks(true)], limited(2));
+    expect(first.code).toBe(0);
+    expect(asked(first)).toEqual(['record_picture', 'record_picture', 'record_check']);
+    expect(first.printed[0]).toBe('5 pictures found, 5 in files and 0 in PDF files: 0 are there twice, 0 were looked at before, 5 to be looked at, at most 2 of them in this run, by some-model, each once and sent as 1 image.');
+    expect(first.printed).toEqual(expect.arrayContaining(['Looked at 2 of 2.', 'Left for a later run: 3 pictures.', 'Kept: 2 pictures, 1 of them maps. 1 map can be shown, 0 of them painted over.']));
+    expect((await stored()).map(({ hash, used }) => [hash, used])).toEqual(hashes.slice(0, 2).map((hash) => [hash, true]));
+
+    const second = await run([says(), says(), says(), checks(true), checks(true), checks(true)]);
+    expect(second.code).toBe(0);
+    expect(second.printed[0]).toMatch(/2 were looked at before, 3 to be looked at by some-model/);
+    expect(asked(second)).toEqual([...Array<string>(3).fill('record_picture'), ...Array<string>(3).fill('record_check')]);
+    expect(second.said).not.toMatch(/later run/);
+    expect((await stored()).map(({ hash }) => hash).sort()).toEqual([...hashes].sort());
+    expect((await stored()).every(({ used }) => used)).toBe(true);
+  }, 30_000);
+
+  it('goes from the files on to the PDF files', async () => {
+    put('a.png', { seed: 9 });
+    await book(testMap({ seed: 1 }), testMap({ seed: 2 }));
+    const first = await run([says(), checks(true), says(), checks(true)], limited(2));
+    expect(asked(first)).toEqual(['record_picture', 'record_check', 'record_picture', 'record_check']);
+    expect(first.printed).toContain('Left for a later run: 1 picture.');
+    expect(await stored()).toMatchObject([{ inPdf: false }, { inPdf: true }]);
+    expect(asked(await run([says(), checks(true)]))).toEqual(['record_picture', 'record_check']);
+    expect(await stored()).toHaveLength(3);
+  }, 30_000);
+
+  it('does not count what is there as a file for players', async () => {
+    writeFileSync(join(folder, 'a.png'), testPlan(1));
+    await run([says(), checks(true)]);
+    await book(testPlan(1, { mark: 'A1' }), testMap({ seed: 1 }), testMap({ seed: 2 }));
+    const { printed, requests } = await run([says({ isMap: false })], limited(1));
+    expect(requests).toHaveLength(1);
+    expect(printed).toEqual(expect.arrayContaining(['Not looked at: 1 picture in PDF files that is there as a file for players.', 'Left for a later run: 1 picture.']));
+  }, 30_000);
+
+  it('does not count a picture that could not be sent, but one whose look failed', async () => {
+    writeFileSync(join(folder, '0.png'), 'SECRET words');
+    for (const seed of [1, 2]) put(`${seed}.png`, { seed });
+    const { code, printed, requests } = await run([[{ fail: 'SECRET' }], says()], limited(1));
+    expect(code).toBe(1);
+    expect(requests).toHaveLength(1);
+    expect(printed).toContain('Left for a later run: 1 picture.');
+  });
+
+  it('still checks the maps that wait for it', async () => {
+    put('a.png');
+    await run([says(), [{ fail: 'SECRET' }]]);
+    for (const seed of [2, 3]) put(`${seed}.png`, { seed });
+    const second = await run([says({ isMap: false }), checks(true)], limited(1));
+    expect(asked(second)).toEqual(['record_picture', 'record_check']);
+    expect(await stored()).toMatchObject([{ clean: true }, { isMap: false }]);
+  });
+
+  it('says nothing of a limit that is not reached', async () => {
+    put('a.png');
+    const { printed, said } = await run([says(), checks(true)], limited(1));
+    expect(printed[0]).toMatch(/1 to be looked at by some-model, each once/);
+    expect(said).not.toMatch(/later run/);
+  });
+
+  it('is counted without asking', async () => {
+    for (const seed of [1, 2]) put(`${seed}.png`, { seed });
+    const { code, printed, requests } = await run([], limited(1, '--count'));
+    expect({ code, requests }).toEqual({ code: 0, requests: [] });
+    expect(printed[0]).toMatch(/2 to be looked at, at most 1 of them in this run, by some-model/);
+    expect(printed.at(-1)).toBe('Only counted: nothing was sent and nothing was changed.');
+    expect(await stored()).toEqual([]);
+  });
+});
+
 describe('the command', () => {
-  it.each([[[]], [['a', 'b', 'c']], [['a', '--other']]])('says how it is used, given %j', async (argv) => {
-    expect(await run([], { argv })).toMatchObject({ code: 1, said: 'Usage: npm run adventure:maps -- <folder> [name] [--count] [--images-only]' });
+  it.each([[[]], [['a', 'b', 'c']], [['a', '--other']], [['a', '--at-most']], [['a', '--at-most=']], [['a', '--at-most=0']], [['a', '--at-most=-1']], [['a', '--at-most=1.5']], [['a', '--at-most=1e3']], [['a', '--at-most=ten']], [['a', '--at-most=1', '--at-most=2']]])('says how it is used, given %j', async (argv) => {
+    expect(await run([], { argv })).toMatchObject({ code: 1, said: 'Usage: npm run adventure:maps -- <folder> [name] [--count] [--images-only] [--at-most=<n>]' });
   });
 
   it('refuses an adventure that was not imported, and takes another name for the folder', async () => {
