@@ -2,7 +2,7 @@
  * The imported adventures. They belong to no game (see the schema), so every query here names its
  * adventure.
  */
-import { and, asc, eq, inArray, notInArray } from 'drizzle-orm';
+import { and, asc, eq, inArray, notInArray, isNotNull } from 'drizzle-orm';
 import type { AdventureFile } from '../adventure/folder';
 import type { MapRow } from '../adventure/versions';
 import { nameKey } from '../dm/plan';
@@ -80,6 +80,12 @@ export function adventureStore(db: Database) {
         delete row.adventure;
         return { ...row, grid: grid === null ? null : { size: grid, x: gridX ?? 0, y: gridY ?? 0 } };
       });
+    },
+
+    /** The names of the copies for players that any adventure has. */
+    async copies(): Promise<Set<string>> {
+      const rows = await db.select({ shown: adventureMaps.shown }).from(adventureMaps).where(isNotNull(adventureMaps.shown));
+      return new Set(rows.flatMap(({ shown }) => shown?.file ?? []));
     },
 
     /** In place of what was known of that picture. */

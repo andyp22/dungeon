@@ -1,7 +1,8 @@
 import { type Canvas, createCanvas, loadImage } from '@napi-rs/canvas';
 import { describe, expect, it } from 'vitest';
 import { type Marks, joined, paintOut } from './paint-out';
-import { testMap } from './test-map';
+import { resized } from './picture';
+import { testMap, testScan } from './test-map';
 
 const NOTHING: Marks = { circles: [], rects: [], lines: [] };
 const signal = new AbortController().signal;
@@ -134,6 +135,45 @@ describe('painting marks out', () => {
       }
     }
   });
+
+  const covers = (marks: Partial<Marks>): Marks => ({ ...NOTHING, ...marks });
+  it.each([
+    ['a large circle on a large scan with a grid', { width: 3_000, height: 2_400, grid: 100, thick: 9, jpeg: 40 }, 72, covers({ circles: [{ x: 500, y: 500, radius: 100 }] })],
+    ['a large rectangle', { width: 2_400, height: 2_000 }, undefined, covers({ rects: [{ x: 100, y: 100, width: 600, height: 700 }] })],
+    ['a circle that leaves only the corners', { width: 1_000, height: 800 }, undefined, covers({ circles: [{ x: 500, y: 500, radius: 375 }] })],
+    ['a thick line', { width: 1_600, height: 1_200 }, undefined, covers({ lines: [{ points: [{ x: 300, y: 300 }, { x: 700, y: 700 }], thickness: 350 }] })],
+  ])('finds something for %s, however far away', async (_case, made, square, marks) => {
+    const scan = await testScan({ painted: true, jpeg: 90, ...made });
+    // As it is worked on: with squares of 72 pixels.
+    const canvas = square ? resized(scan, 2_160, 1_728) : scan;
+    const ctx = canvas.getContext('2d');
+    const [w, h] = [canvas.width / 1_000, canvas.height / 1_000];
+    ctx.fillStyle = ctx.strokeStyle = '#f00';
+    for (const { x, y, radius } of marks.circles) {
+      ctx.beginPath();
+      ctx.arc(x * w, y * h, radius * w, 0, 7);
+      ctx.fill();
+    }
+    for (const { x, y, width, height } of marks.rects) ctx.fillRect(x * w, y * h, width * w, height * h);
+    for (const { points, thickness } of marks.lines) {
+      ctx.lineWidth = thickness * w;
+      ctx.lineCap = 'round';
+      ctx.beginPath();
+      for (const { x, y } of points) ctx.lineTo(x * w, y * h);
+      ctx.stroke();
+    }
+    expect(red(canvas)).toBeGreaterThan(100_000);
+    expect(await paintOut(canvas, marks, signal, square)).toBe(0);
+    expect(red(canvas)).toBe(0);
+  }, 60_000);
+
+  it('says how much it could not paint, as when nothing is left to fill it with', async () => {
+    const canvas = plain();
+    const before = pixels(canvas).slice();
+    expect(await paintOut(canvas, { ...NOTHING, rects: [{ x: 0, y: 0, width: 1_000, height: 1_000 }] }, signal)).toBeGreaterThan(0);
+    expect(Buffer.from(pixels(canvas)).equals(Buffer.from(before))).toBe(true);
+    expect(await paintOut(canvas, NOTHING, signal)).toBe(0);
+  }, 20_000);
 
   it('bears marks at and over the edge, and ones that cover everything', async () => {
     const canvas = await canvasOf({});

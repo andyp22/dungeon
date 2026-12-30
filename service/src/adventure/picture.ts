@@ -29,12 +29,21 @@ const MAX_PIXELS = 120_000_000;
 const SCENE_SQUARE = 72;
 const SCENE_SIDE = 4_000;
 
-/** The squares that are looked for, in pixels. */
-const SQUARE = { least: 16, most: 400 };
-/** A line is a pixel that differs by this much from those beside it, of 255. */
-const LINE = 12;
-/** How well the lines have to repeat, from 0 to 1. Of a picture without a grid they hardly do. */
-const REPEATS = 0.15;
+/** The squares that are looked for, in pixels. Lines every 16 pixels cannot be told from the blocks of a JPEG. */
+const SQUARE = { least: 17, most: 400 };
+/** A pixel is on a line if it is darker, or lighter, by more than `by` of 255 than both that are `away` from it: lines are up to 5 pixels thick. */
+const LINE = { away: 3, by: 5 };
+/** The blocks of a JPEG are this large, and their edges are known by so many others on each side. */
+const BLOCK = { size: 8, others: 6 };
+/**
+ * How well the lines have to repeat, those a pixel off counted half. Maps with a grid were measured at 0.6 to
+ * 1.6, and those without at less than 0.55. Light lines are rare, so they have to be clearer.
+ */
+const REPEATS = { dark: 0.55, light: 0.8 };
+/** A shorter size is taken before its multiples if it repeats this well next to the best of them. */
+const NEARLY = 0.6;
+/** While whole squares repeat at least this well over a distance, the size is taken from it. */
+const FAR = 0.075;
 /** How far the two directions may differ. */
 const SQUARENESS = 0.02;
 
@@ -79,29 +88,61 @@ function greyOf(canvas: Canvas): Grey {
   return { pixels, width, height };
 }
 
-/** For each column, or row: how much of it is a line, less what is usual, and how strong the line is. */
-function lines({ pixels, width, height }: Grey, across: boolean): { share: Float64Array; strength: Float64Array } {
-  const [count, length, step, along] = across ? [width, height, 1, width] : [height, width, width, 1];
-  const share = new Float64Array(count);
-  const strength = new Float64Array(count);
-  for (let i = 1; i < count - 1; i++) {
-    let found = 0;
-    let sum = 0;
-    for (let j = 0, at = i * step; j < length; j++, at += along) {
-      const change = Math.abs(2 * pixels[at]! - pixels[at - step]! - pixels[at + step]!);
-      if (change <= LINE) continue;
-      found++;
-      sum += change;
-    }
-    share[i] = found / length;
-    strength[i] = sum;
-  }
-  const mean = share.reduce((sum, value) => sum + value, 0) / count;
-  return { share: share.map((value) => value - mean), strength };
+/** For each column, or row: how much of it is on a line, and how strong the line is. */
+interface Profile {
+  share: Float64Array;
+  strength: Float64Array;
+}
+interface Lines {
+  columns: Profile;
+  rows: Profile;
 }
 
-/** After how many pixels the lines repeat, if they do. */
-function periodOf(profile: Float64Array): number | null {
+/** What is there at the edge of each block of a JPEG is no line. A line of a grid is at few of the edges, even if its size is a multiple of theirs. */
+function withoutBlocks(profile: Float64Array): Float64Array {
+  return profile.map((value, i) => {
+    const others: number[] = [];
+    for (let k = -BLOCK.others; k <= BLOCK.others; k++) {
+      const other = profile[i + k * BLOCK.size];
+      if (k && other !== undefined) others.push(other);
+    }
+    return Math.max(0, value - (others.sort((a, b) => a - b)[others.length >> 1] ?? 0));
+  });
+}
+
+function linesOf({ pixels, width, height }: Grey): { dark: Lines; light: Lines } {
+  const profile = (count: number): Profile => ({ share: new Float64Array(count), strength: new Float64Array(count) });
+  const [dark, light] = [0, 1].map((): Lines => ({ columns: profile(width), rows: profile(height) })) as [Lines, Lines];
+  const { away, by } = LINE;
+  const add = ({ share, strength }: Profile, i: number, much: number) => {
+    share[i]!++;
+    strength[i]! += much;
+  };
+  for (let y = 0, at = 0; y < height; y++) {
+    const isInside = y >= away && y < height - away;
+    for (let x = 0; x < width; x++, at++) {
+      const here = pixels[at]!;
+      if (x >= away && x < width - away) {
+        const [before, after] = [pixels[at - away]! - here, pixels[at + away]! - here];
+        if (before > by && after > by) add(dark.columns, x, Math.min(before, after));
+        else if (before < -by && after < -by) add(light.columns, x, -Math.max(before, after));
+      }
+      if (isInside) {
+        const [above, below] = [pixels[at - away * width]! - here, pixels[at + away * width]! - here];
+        if (above > by && below > by) add(dark.rows, y, Math.min(above, below));
+        else if (above < -by && below < -by) add(light.rows, y, -Math.max(above, below));
+      }
+    }
+  }
+  const cleaned = ({ share, strength }: Profile, length: number): Profile => ({ share: withoutBlocks(share.map((n) => n / length)), strength: withoutBlocks(strength) });
+  const both = ({ columns, rows }: Lines): Lines => ({ columns: cleaned(columns, height), rows: cleaned(rows, width) });
+  return { dark: both(dark), light: both(light) };
+}
+
+/** After how many pixels the lines repeat, if they do as well as is asked. */
+function periodOf(share: Float64Array, least: number): number | null {
+  const mean = share.reduce((sum, value) => sum + value, 0) / share.length;
+  const profile = share.map((value) => value - mean);
   const energy = profile.reduce((sum, value) => sum + value * value, 0);
   if (!energy) return null;
   const repeats = (lag: number) => {
@@ -113,16 +154,15 @@ function periodOf(profile: Float64Array): number | null {
   const scores = new Map<number, number>();
   for (let lag = SQUARE.least - 1; lag <= most + 1; lag++) scores.set(lag, repeats(lag));
   const score = (lag: number) => scores.get(lag) ?? 0;
-  const best = Math.max(...scores.values());
-  if (best < REPEATS) return null;
   // A size between two pixels has its repeats spread over both.
-  const near = (lag: number) => score(lag - 1) + score(lag) + score(lag + 1);
+  const near = (lag: number) => score(lag) + 0.5 * (score(lag - 1) + score(lag + 1));
   let bestNear = 0;
   for (let lag = SQUARE.least; lag <= most; lag++) bestNear = Math.max(bestNear, near(lag));
+  if (bestNear < least) return null;
   // The shortest that repeats nearly as well as the best: the others are its multiples.
   let first = 0;
   for (let lag = SQUARE.least; lag <= most && !first; lag++) {
-    if (near(lag) > 0.6 * bestNear && score(lag) >= score(lag - 1) && score(lag) >= score(lag + 1)) first = lag;
+    if (near(lag) > NEARLY * bestNear && score(lag) >= score(lag - 1) && score(lag) >= score(lag + 1)) first = lag;
   }
   if (!first) return null;
   // Over many squares what is lost by whole pixels in one adds up, and so gives the part of a pixel.
@@ -130,7 +170,7 @@ function periodOf(profile: Float64Array): number | null {
   for (let n = 2; n * size < profile.length * 0.6; n++) {
     const around = [-1, 0, 1].map((by) => Math.round(n * size) + by).map((lag) => ({ lag, repeats: repeats(lag) }));
     const top = around.reduce((a, b) => (b.repeats > a.repeats ? b : a));
-    if (top.repeats < 0.5 * REPEATS) break;
+    if (top.repeats < FAR) break;
     [size, squares] = [top.lag / n, n];
   }
   // Whole if it may be: that far off, the last repeat would still be on the same pixel.
@@ -138,7 +178,7 @@ function periodOf(profile: Float64Array): number | null {
 }
 
 /** Where the first line is: with one there, the others are where the picture has its strongest. */
-function firstLine(strength: Float64Array, size: number): number {
+function firstLine(strength: Float64Array, size: number): { at: number; strength: number } {
   let [best, from] = [-Infinity, 0];
   for (let start = 0; start < size; start++) {
     let sum = 0;
@@ -147,16 +187,22 @@ function firstLine(strength: Float64Array, size: number): number {
     for (let at = start || size; Math.round(at) < strength.length - 1; at += size, lines++) sum += strength[Math.round(at)]!;
     if (sum / lines > best) [best, from] = [sum / lines, start];
   }
-  return from;
+  return { at: from, strength: best };
 }
 
 function gridOf(grey: Grey): Grid | null {
-  const [columns, rows] = [lines(grey, true), lines(grey, false)];
-  const [across, down] = [periodOf(columns.share), periodOf(rows.share)];
-  if (across === null || down === null || Math.abs(across / down - 1) > SQUARENESS) return null;
-  // The longer side shows more squares, and so tells it better.
-  const size = grey.width >= grey.height ? across : down;
-  return { size, x: firstLine(columns.strength, size), y: firstLine(rows.strength, size) };
+  const lines = linesOf(grey);
+  const found = (['dark', 'light'] as const).flatMap((kind) => {
+    const { columns, rows } = lines[kind];
+    const [across, down] = [periodOf(columns.share, REPEATS[kind]), periodOf(rows.share, REPEATS[kind])];
+    if (across === null || down === null || Math.abs(across / down - 1) > SQUARENESS) return [];
+    // The longer side shows more squares, and so tells it better.
+    const size = grey.width >= grey.height ? across : down;
+    const [x, y] = [firstLine(columns.strength, size), firstLine(rows.strength, size)];
+    return [{ grid: { size, x: x.at, y: y.at }, strength: x.strength / grey.height + y.strength / grey.width }];
+  });
+  // Beside a light line it is darker than on it, and the other way round. The line itself is the stronger.
+  return found.sort((a, b) => b.strength - a.strength)[0]?.grid ?? null;
 }
 
 /** The sides of the small grey picture. */
@@ -191,6 +237,9 @@ export function measure(canvas: Canvas): Measured {
   const grey = greyOf(canvas);
   return { width: canvas.width, height: canvas.height, grid: gridOf(grey), print: printOf(grey) };
 }
+
+/** What `alike` compares, without the grid. */
+export const lookOf = (canvas: Canvas): Look => ({ width: canvas.width, height: canvas.height, print: printOf(greyOf(canvas)) });
 
 const WHOLE: Part = { x: 0, y: 0, width: 1_000, height: 1_000 };
 /** A part that is given in thousandths, in whole pixels and none of it outside the picture. */

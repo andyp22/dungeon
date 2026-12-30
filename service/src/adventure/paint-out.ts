@@ -43,8 +43,11 @@ const TILE = 90;
 /** How far around a piece its surroundings are compared, and how far away a patch may be. */
 const RING = 22;
 const REACH = 420;
-/** The search goes in steps of this many pixels first. */
+/** The search goes in steps of this many pixels first. If nothing fits within reach, all of the picture is searched in larger ones. */
 const STEP = 4;
+const FAR_STEP = 8;
+/** What still finds nothing is halved, down to this many pixels. */
+const SMALLEST = 8;
 /**
  * A line is filled in pieces of about this length. A shorter one shows too little of the ground around it to
  * be filled from where the grid lies as it does here, and what is left is a trail of small ticks.
@@ -79,6 +82,16 @@ function run(points: readonly (readonly [number, number])[], r: number): Piece {
     has: within(r), isNear: within(r + RING),
     ...(points.length > 1 && { halves: () => [run(points.slice(0, middle), r), run(points.slice(middle), r)] }),
   };
+}
+
+/** The two halves of any piece, across its longer side. Nothing if it is too small for that. */
+function halvesOf(piece: Piece, width: number, height: number): Piece[] {
+  const [x0, y0, x1, y1] = [Math.max(0, Math.floor(piece.x0)), Math.max(0, Math.floor(piece.y0)), Math.min(width - 1, piece.x1), Math.min(height - 1, piece.y1)];
+  if (Math.max(x1 - x0, y1 - y0) <= SMALLEST) return [];
+  const { has, isNear } = piece;
+  const half = { x0, y0, x1, y1, has, ...(isNear && { isNear }) };
+  const [x, y] = [Math.floor((x0 + x1) / 2), Math.floor((y0 + y1) / 2)];
+  return x1 - x0 >= y1 - y0 ? [{ ...half, x1: x }, { ...half, x0: x + 1 }] : [{ ...half, y1: y }, { ...half, y0: y + 1 }];
 }
 
 function piecesOf({ circles, rects, lines }: Marks, width: number, height: number): Piece[] {
@@ -125,10 +138,11 @@ function piecesOf({ circles, rects, lines }: Marks, width: number, height: numbe
 }
 
 /**
- * Changes the picture in place. A mark that no patch fits stays, for the next look to find. Where a grid of
+ * Changes the picture in place, and gives the number of pieces of marks that no patch in all of it fits: they
+ * stay as they are, so a picture with any is not for players. Where a grid of
  * squares of that many pixels is drawn, it is filled from whole squares away, so that the lines go on.
  */
-export async function paintOut(canvas: Canvas, marks: Marks, signal: AbortSignal, square?: number): Promise<void> {
+export async function paintOut(canvas: Canvas, marks: Marks, signal: AbortSignal, square?: number): Promise<number> {
   const { width: W, height: H } = canvas;
   const ctx = canvas.getContext('2d');
   const image = ctx.getImageData(0, 0, W, H);
@@ -155,6 +169,9 @@ export async function paintOut(canvas: Canvas, marks: Marks, signal: AbortSignal
   let since = Date.now();
   /** From where the last pieces were filled. */
   const recent: [number, number][] = [];
+  /** The sizes, with their surroundings, that nowhere in the picture is free of marks. What is as large need not be tried. */
+  const nowhere: [number, number][] = [];
+  let left = 0;
   const waiting = pieces.reverse();
   let index = -1;
   for (let piece = waiting.pop(); piece; piece = waiting.pop()) {
@@ -187,6 +204,7 @@ export async function paintOut(canvas: Canvas, marks: Marks, signal: AbortSignal
       [ring[k], ring[other]] = [ring[other]!, ring[k]!];
     }
 
+    const isHopeless = nowhere.some(([w, h]) => x1 - x0 >= w && y1 - y0 >= h);
     let best = Infinity;
     let [bestX, bestY] = [0, 0];
     const look = (dx: number, dy: number) => {
@@ -199,7 +217,12 @@ export async function paintOut(canvas: Canvas, marks: Marks, signal: AbortSignal
       }
       if (sum < best) [best, bestX, bestY] = [sum, dx, dy];
     };
-    if (square) {
+    /** Every pixel about the best place that was found. */
+    const closer = (step: number) => {
+      const [nearX, nearY] = [bestX, bestY];
+      if (best < Infinity) for (let dy = nearY - step + 1; dy < nearY + step; dy++) for (let dx = nearX - step + 1; dx < nearX + step; dx++) look(dx, dy);
+    };
+    if (square && !isHopeless) {
       const most = Math.floor(REACH / square);
       for (let down = -most; down <= most; down++) {
         for (let across = -most; across <= most; across++) {
@@ -209,15 +232,28 @@ export async function paintOut(canvas: Canvas, marks: Marks, signal: AbortSignal
       }
     }
     // Smaller pieces keep the grid better than large ones from anywhere.
-    if (best === Infinity && !(square && piece.halves)) {
+    if (best === Infinity && !isHopeless && !(square && piece.halves)) {
       // The next piece of a line often fits from the same side. A good patch found early ends the look at a bad one sooner.
       for (const [dx, dy] of recent) look(dx, dy);
       for (let dy = -REACH; dy <= REACH; dy += STEP) for (let dx = -REACH; dx <= REACH; dx += STEP) look(dx, dy);
-      const [nearX, nearY] = [bestX, bestY];
-      if (best < Infinity) for (let dy = nearY - STEP + 1; dy < nearY + STEP; dy++) for (let dx = nearX - STEP + 1; dx < nearX + STEP; dx++) look(dx, dy);
+      closer(STEP);
+    }
+    // A line that is halved finds something near more often.
+    if (best === Infinity && !isHopeless && !piece.halves) {
+      if (square) {
+        for (let down = Math.ceil(-y0 / square); y1 + down * square <= H; down++) for (let across = Math.ceil(-x0 / square); x1 + across * square <= W; across++) look(Math.round(across * square), Math.round(down * square));
+        closer(2);
+      }
+      if (best === Infinity) {
+        for (let dy = -y0; dy <= H - y1; dy += FAR_STEP) for (let dx = -x0; dx <= W - x1; dx += FAR_STEP) look(dx, dy);
+        closer(FAR_STEP);
+      }
+      if (best === Infinity) nowhere.push([x1 - x0, y1 - y0]);
     }
     if (best === Infinity) {
-      if (piece.halves) waiting.push(...piece.halves().map(placed).reverse());
+      const halves = piece.halves?.() ?? halvesOf(piece, W, H);
+      if (halves.length) waiting.push(...halves.map(placed).reverse());
+      else left++;
       continue;
     }
 
@@ -250,4 +286,5 @@ export async function paintOut(canvas: Canvas, marks: Marks, signal: AbortSignal
     });
   }
   ctx.putImageData(image, 0, 0);
+  return left;
 }

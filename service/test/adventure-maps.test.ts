@@ -463,6 +463,49 @@ describe('the maps printed in a PDF', () => {
     expect(await stored()).toMatchObject([{ clean: true }, { inPdf: true, clean: true }]);
   }, 30_000);
 
+  describe('with a black part at the edge', () => {
+    const edged = async (file: Buffer) => {
+      const canvas = await decode(file);
+      const ctx = canvas.getContext('2d');
+      ctx.fillStyle = '#000';
+      ctx.fillRect(0, 0, 250, 2_000);
+      return canvas.toBuffer('image/png');
+    };
+    const marked = () => says({ playersMaySee: false, marks: circle(262, 293) });
+
+    it('are not looked at when the same is there as a file for players, however often it is run', async () => {
+      writeFileSync(join(folder, 'a.png'), await edged(testPlan(1)));
+      await book(await edged(testPlan(1, { mark: 'A1' })));
+      const first = await run([says(), checks(true), says()]);
+      expect(first.requests).toHaveLength(2);
+      const again = await run([says()]);
+      expect(again).toMatchObject({ code: 0, requests: [] });
+      for (const { printed } of [first, again]) expect(printed).toContain('Not looked at: 1 picture in PDF files that is there as a file for players.');
+    }, 60_000);
+
+    it('stay without a check when the file for players came later', async () => {
+      await book(await edged(testPlan(1, { mark: 'A1' })));
+      await run([marked(), [{ fail: 'SECRET' }]]);
+      writeFileSync(join(folder, 'a.png'), await edged(testPlan(1)));
+      expect((await run([says(), checks(true)])).requests).toHaveLength(2);
+      const again = await run([]);
+      expect(again).toMatchObject({ code: 0, requests: [] });
+      expect(again.printed).toContain('Not painted over: 1 map that is there without its marks.');
+    }, 60_000);
+
+    it.each(['file', 'picture in the PDF'])('spare a marked %s of the same map a check', async (kind) => {
+      const other = await edged(testPlan(1, { mark: 'A1' }));
+      const pages = [await edged(testPlan(1))];
+      if (kind === 'file') writeFileSync(join(folder, 'a.png'), other);
+      else pages.unshift(other);
+      writeFileSync(join(folder, 'SECRET.pdf'), testPdf(await Promise.all(pages.map(async (map) => ({ lines, images: [await testImage(map, [300, 0, 0, 240, 50, 50])] })))));
+      const { requests, printed } = await run([marked(), says(), checks(true)]);
+      expect(requests).toHaveLength(3);
+      expect(printed).toContain('Not painted over: 1 map that is there without its marks.');
+      expect(await run([])).toMatchObject({ code: 0, requests: [] });
+    }, 60_000);
+  });
+
   it('can be left out, and are not taken for gone then', async () => {
     put('a.png', { seed: 9 });
     await book(testMap());
@@ -482,6 +525,74 @@ describe('the maps printed in a PDF', () => {
     expect(printed[1]).toMatch(/sent as 5 images.*up to 3 checks/);
     expect(printed.at(-1)).toBe('Only counted: nothing was sent and nothing was changed.');
     expect(await stored()).toEqual([]);
+  });
+});
+
+describe('a copy for players', () => {
+  const OLD = `${'0'.repeat(64)}.webp`;
+  const black: MadeUp = { black: [[0, 0, 208, 800]], grid: 50 };
+  /** A marked map of a PDF, whose copy an earlier version of the command made. */
+  async function old() {
+    writeFileSync(join(folder, 'SECRET.pdf'), testPdf([{ images: [await testImage(testMap(black), [300, 0, 0, 240, 50, 50])] }]));
+    await run([says({ gridDrawn: true, playersMaySee: false, marks: circle(600, 500) }), checks(true)]);
+    const [row] = await stored();
+    if (!row?.shown) throw new Error('no copy');
+    const { columns, rows, feet, crop } = row.shown;
+    await store().saveMap((await store().find('SECRET-Tale'))!, { ...row, grid: { size: 16, x: 0, y: 0 }, shown: { file: OLD, columns, rows, feet, crop } });
+    writeFileSync(join(pictures, OLD), 'old');
+    rmSync(join(pictures, row.shown.file));
+    return row;
+  }
+
+  it('is made again without a look when the picture is measured or filled in another way now, and the old one is removed', async () => {
+    const row = await old();
+    expect(await run([])).toMatchObject({ code: 0, requests: [] });
+    expect(await stored()).toEqual([row]);
+    expect(row).toMatchObject({ clean: true, grid: { size: 50 }, marks: [{}, NO_MARKS] });
+    expect(readdirSync(pictures)).toEqual([row.shown?.file]);
+    const copy = await decode(readFileSync(join(pictures, row.shown?.file ?? '')));
+    expect(copy.getContext('2d').getImageData(0, 0, 200, 800).data.reduce((least, value) => Math.min(least, value), 255)).toBeGreaterThan(245);
+  });
+
+  it('is not made again when nothing changed', async () => {
+    await old();
+    await run([]);
+    const [file = ''] = readdirSync(pictures);
+    // Its name says what is in it, but nobody looks.
+    writeFileSync(join(pictures, file), 'untouched');
+    expect(await run([])).toMatchObject({ code: 0, requests: [] });
+    expect(readFileSync(join(pictures, file), 'utf8')).toBe('untouched');
+  });
+
+  it('is not made again, nor the old one shown, when a mark cannot be painted over now', async () => {
+    const row = await old();
+    const marks: Marks[] = [{ ...NO_MARKS, rects: [{ x: 0, y: 0, width: 1_000, height: 1_000 }] }, NO_MARKS];
+    await store().saveMap((await store().find('SECRET-Tale'))!, { ...row, marks, shown: { ...row.shown!, file: OLD } });
+    for (const time of ['first', 'second']) {
+      const again = await run([]);
+      expect(again, time).toMatchObject({ code: 0, requests: [] });
+      expect(again.printed).toEqual(expect.arrayContaining(['Not shown: 1 map with marks that could not all be painted over.', 'Kept: 1 picture, 1 of them maps. 0 maps can be shown, 0 of them painted over.']));
+      expect(await stored()).toEqual([{ ...row, marks, shown: null }]);
+      expect(readdirSync(pictures)).toEqual([]);
+    }
+  }, 30_000);
+
+  it('is not made of a map that a check passed with a mark that could not be painted over', async () => {
+    put('a.png');
+    const { requests, printed } = await run([says({ playersMaySee: false, marks: { ...NO_MARKS, rects: [{ x: 0, y: 0, width: 1_000, height: 1_000 }] } }), checks(true)]);
+    expect(requests).toHaveLength(2);
+    expect(printed).toContain('Not shown: 1 map with marks that could not all be painted over.');
+    expect(await stored()).toMatchObject([{ clean: true, shown: null }]);
+    expect(existsSync(pictures)).toBe(false);
+  }, 30_000);
+
+  it('stays while another adventure has it, and so does what no adventure had', async () => {
+    const row = await old();
+    await store().replace('Other', [{ path: 'book.pdf', hash: 'h1', pages: 1, role: 'book', sections: [] }]);
+    await store().saveMap((await store().find('Other'))!, { ...row, shown: { ...row.shown!, file: OLD } });
+    writeFileSync(join(pictures, 'mine.webp'), 'mine');
+    await run([]);
+    expect(readdirSync(pictures).sort()).toEqual([OLD, row.shown?.file, 'mine.webp'].sort());
   });
 });
 

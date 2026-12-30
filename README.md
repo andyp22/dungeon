@@ -174,7 +174,7 @@ Only a map whose last check found nothing can ever be shown. In doubt the model 
 
 Every map that players may see is offered to the DM, also when there is another version of it. Those without a drawn grid come first, and the DM is told which have one. Painting over is left out only for a map that is surely there without its marks as well, and a picture in a PDF is not looked at if it is surely the same as a file for players. For that the pictures themselves are compared, and only small spots such as letters may differ. In doubt, as when only one of them has a grid, they count as two maps, which costs some tokens more.
 
-From a PDF come pictures of at least 1000 pixels on their long side, but no narrow strips and no scans of ordinary pages. The scan of a page is taken if it is much finer than the others of that file or has almost no text on it, and no other large picture.
+From a PDF come pictures of at least 1000 pixels on their long side, but no narrow strips and no scans of ordinary pages. The scan of a page is taken if it is much finer than the others of that file or has almost no text on it, and no other large picture. A large part at the edge of such a picture that is all black, as where the page shows something else, is made white.
 
 The size of the squares, and where the first one begins, is measured on the picture, and the copy is cut so that Foundry's grid lies on the drawn lines. A square can stand for more than 5 feet. Where neither the map nor its other versions show squares, the size is a guess, and the DM is told so, also when it puts the map on the table. Maps of more than 200 squares on a side and copies over 50 MB cannot be shown. These maps have no walls.
 
@@ -182,7 +182,7 @@ The command first says how many pictures are to be looked at, and at the end how
 
 It prints counts and kinds of failure only, never a file name or what a picture shows. A failure names the picture by its number, counted like the PDF files above: first the picture files, then the pictures in the PDF files. The others are read all the same, and running it again tries only what failed. If all of them fail, check that the DM answers in the game (`npm start`), as both use the same sign-in or key.
 
-Run it again after you add or remove pictures. What is no longer in the folder is no longer used, but its answer is kept, so it costs nothing when it comes back. Importing the adventure again keeps what was read of its pictures.
+Run it again after you add or remove pictures. What is no longer in the folder is no longer used, but its answer is kept, so it costs nothing when it comes back. Importing the adventure again keeps what was read of its pictures. After an update that measures or paints the pictures in another way, the next run makes the copies for players again and removes the old ones. That can take some time, but making the copies again asks the model nothing; new pictures and waiting checks are sent as usual. A map on which not every mark can be painted over is not shown, and the command says how many those are.
 
 After an update from a version without this, run `npm run module:install` and restart Foundry, as the module and the service must be of the same version.
 

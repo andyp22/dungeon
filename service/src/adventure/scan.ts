@@ -105,8 +105,9 @@ export function openFolder(folder: string) {
       return bytes;
     },
 
-    async canvas(picture: Found): Promise<Canvas> {
-      return picture.at ? (await pdfAt(picture.path)).picture(picture.at) : decode(await this.bytes(picture));
+    /** What is black at the edge of one in a PDF is white, unless it is asked for as it is stored. */
+    async canvas(picture: Found, asStored = false): Promise<Canvas> {
+      return picture.at ? (await pdfAt(picture.path)).picture(picture.at, asStored) : decode(await this.bytes(picture));
     },
   };
 }

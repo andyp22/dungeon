@@ -2,7 +2,7 @@ import { type Canvas, createCanvas, loadImage } from '@napi-rs/canvas';
 import { describe, expect, it } from 'vitest';
 import { png } from '../maps/fixtures';
 import { alike, cut, decode, forModel, measure, working } from './picture';
-import { type MadeUp, testFloor, testMap } from './test-map';
+import { type MadeUp, testFloor, testMap, testScan } from './test-map';
 
 const read = async (made: MadeUp, kind?: 'png' | 'jpg' | 'webp') => measure(await decode(testMap(made, kind)));
 const plain = () => createCanvas(300, 300).toBuffer('image/png');
@@ -37,6 +37,40 @@ describe('the grid of a picture', () => {
     ['the lines are not of squares', { grid: [72, 50] as [number, number] }],
   ])('is not there when %s', async (_case, made) => {
     expect((await read(made)).grid).toBeNull();
+  });
+
+  it.each([
+    ['of a painting', { painted: true, jpeg: 40 }],
+    ['of a painting, hardly saved with losses', { painted: true, seed: 4, jpeg: 80 }],
+    ['of a large painting', { painted: true, seed: 2, width: 2_000, height: 1_500, jpeg: 55 }],
+    ['of a map', { jpeg: 25 }],
+  ])('is not taken from the blocks of a JPEG, %s', async (_case, made) => {
+    expect(measure(await testScan(made)).grid).toBeNull();
+  });
+
+  it('is not taken from the blocks of a JPEG that was cut', async () => {
+    const canvas = await testScan({ painted: true, width: 1_200, height: 1_000, jpeg: 40 });
+    expect(measure(cut(canvas, { x: 101, y: 59, width: 1_003, height: 850 })).grid).toBeNull();
+  });
+
+  it.each([
+    [47.3, 11, {}],
+    [44, 30, {}],
+    [72, 0, {}],
+    [18.17, 5, {}],
+    [36.4, 9, { thick: 3 }],
+    [125, 60, { thick: 5 }],
+    [41.25, 20, { thick: 2, line: 'rgba(255, 255, 255, 0.7)' }],
+  ])('is measured in spite of the blocks of a JPEG, of %d pixels', async (size, from, more) => {
+    const { grid } = measure(await testScan({ painted: true, width: 2_000, height: 1_500, jpeg: 50, grid: size, from, ...more }));
+    expect(Math.abs((grid?.size ?? 0) - size)).toBeLessThan(0.05);
+    // In the middle of a thick line, or nearly.
+    const middle = from + (((more as MadeUp).thick ?? 1) - 1) / 2;
+    for (const at of [grid?.x ?? -9, grid?.y ?? -9]) expect(Math.abs(at - middle)).toBeLessThanOrEqual(1.5);
+  });
+
+  it('is measured when its lines are light', async () => {
+    expect((await read({ grid: 50, from: 12, line: '#eee' })).grid).toEqual({ size: 50, x: 12, y: 12 });
   });
 
   it('is not there in a picture of one colour', async () => {

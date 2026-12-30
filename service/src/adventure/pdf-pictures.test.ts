@@ -1,3 +1,4 @@
+import { createHash } from 'node:crypto';
 import type { Canvas } from '@napi-rs/canvas';
 import { beforeAll, describe, expect, it } from 'vitest';
 import { cut, decode } from './picture';
@@ -91,6 +92,25 @@ describe('a picture in a PDF', () => {
     expect(pixels(cut(mirrored, { x: 0, y: 0, width: 1, height: 700 })).equals(pixels(cut(upright, { x: 999, y: 0, width: 1, height: 700 })))).toBe(true);
     const turned = await read({ lines, images: [await testImage(MAP, [300, 0, 0, 210, 50, 50])], turned: 90 });
     expect([turned.width, turned.height]).toEqual([700, 1_000]);
+  });
+
+  it('is white where it is black at its edge, and is known by the pixels that it had before', async () => {
+    const black = testMap({ width: 1_000, height: 700, seed: 4, black: [[0, 0, 208, 700]] });
+    const before = pixels(await decode(black));
+    const pdf = await openPictures(testPdf([{ lines, images: [await testImage(black, [300, 0, 0, 210, 50, 50])] }]));
+    try {
+      const seen: Canvas[] = [];
+      const { pictures } = await pdf.list((_hash, canvas) => void seen.push(canvas));
+      // The answers of the model are stored under it, and would else all be paid for again.
+      expect(pictures.map(({ hash }) => hash)).toEqual([createHash('sha256').update('1000x700:').update(before).digest('hex')]);
+      for (const canvas of [seen[0]!, await pdf.picture(pictures[0]!)]) {
+        const after = pixels(canvas);
+        expect([after.length, after.subarray(0, 4).toString('hex'), after.subarray(207 * 4, 208 * 4).toString('hex')]).toEqual([before.length, 'ffffffff', 'ffffffff']);
+        expect(after.subarray(208 * 4, 1_000 * 4).equals(before.subarray(208 * 4, 1_000 * 4))).toBe(true);
+      }
+    } finally {
+      await pdf.close();
+    }
   });
 
   it('cannot be read from what is no PDF', async () => {

@@ -14,6 +14,8 @@ export interface Shown {
   feet: number | null;
   /** How much was cut off at the left and at the top, so that the first lines are at the edge. */
   crop: [number, number];
+  /** Says from what it was made: another is made if that changed. Not there on those of an earlier version. */
+  from?: string;
 }
 
 /** What is known of a picture: what the model said and what code measured. It is about the book, and so the DM's secret. */
@@ -72,7 +74,7 @@ export const isMarked = ({ marks }: MapRow): boolean => !marks.every(isEmpty);
 export const isOpen = ({ used, isMap, clean, marks }: MapRow): boolean => used && isMap && !clean && marks.length <= CHECKS && (marks.length <= 1 || !isEmpty(marks.at(-1)!));
 
 /** The squares of one version, as it or another of them tells. Nothing if a scene cannot be that large. */
-export function squaresOf(versions: readonly MapRow[], map: MapRow): Omit<Shown, 'file'> | undefined {
+export function squaresOf(versions: readonly MapRow[], map: MapRow): Omit<Shown, 'file' | 'from'> | undefined {
   // Its own lines first, as the players will see them. What was measured where the model saw no grid counts least.
   const measured = [map, ...versions].filter(({ grid }) => grid !== null).sort((a, b) => Number(b.gridDrawn) - Number(a.gridDrawn))[0];
   const scale = measured ? map.width / measured.width : 1;

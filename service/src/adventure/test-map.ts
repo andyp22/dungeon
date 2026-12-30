@@ -1,5 +1,5 @@
 // Made-up maps for tests: blotches of colour that a seed settles, with a grid if one is asked for.
-import { createCanvas } from '@napi-rs/canvas';
+import { type Canvas, createCanvas, loadImage } from '@napi-rs/canvas';
 import type { Marks } from './paint-out';
 import type { MapRow } from './versions';
 
@@ -11,6 +11,15 @@ export interface MadeUp {
   grid?: number | [number, number];
   /** Where the first line is. */
   from?: number;
+  /** How thick its lines are, in pixels, and their colour. */
+  thick?: number;
+  line?: string;
+  /** Soft shades with a grain in place of the blotches, as a scan of a painting has. */
+  painted?: boolean;
+  /** Parts that are black, in pixels: left, top, width and height. */
+  black?: [number, number, number, number][];
+  /** Saved as a JPEG of this quality before, as what is in a PDF often was. */
+  jpeg?: number;
   /** A word written on it. */
   mark?: string;
   /** Tiles of a floor in one part of it, which are no grid. */
@@ -23,7 +32,7 @@ function random(seed: number) {
   return () => (state = (state * 48_271) % 2_147_483_647) / 2_147_483_647;
 }
 
-export function testMap({ width = 1_000, height = 800, seed = 1, grid, from = 0, mark, tiles }: MadeUp = {}, kind: 'png' | 'jpg' | 'webp' = 'png'): Buffer {
+export function testMap({ width = 1_000, height = 800, seed = 1, grid, from = 0, thick = 1, line = 'rgba(0, 0, 0, 0.45)', painted, black = [], mark, tiles }: Omit<MadeUp, 'jpeg'> = {}, kind: 'png' | 'jpg' | 'webp' = 'png'): Buffer {
   const canvas = createCanvas(width, height);
   const ctx = canvas.getContext('2d');
   // Drawn as large as the picture, so that one of another size shows the same.
@@ -37,22 +46,44 @@ export function testMap({ width = 1_000, height = 800, seed = 1, grid, from = 0,
     ctx.fillRect(next() * 1_000 - 20, next() * 800 - 20, size, size * (0.3 + next()));
   }
   ctx.setTransform(1, 0, 0, 1, 0, 0);
+  if (painted) {
+    const image = ctx.createImageData(width, height);
+    for (let y = 0, at = 0; y < height; y++) {
+      for (let x = 0; x < width; x++, at += 4) {
+        const shade = 130 + 45 * Math.sin(x / 90 + seed) * Math.cos(y / 70) + 25 * Math.sin((x + 2 * y) / 31) + 50 * (next() - 0.5);
+        image.data.set([shade + 15, shade, shade - 25, 255], at);
+      }
+    }
+    ctx.putImageData(image, 0, 0);
+  }
   if (tiles) {
     ctx.strokeStyle = '#222';
     for (let at = 0; at <= width / 6; at += tiles) ctx.strokeRect(at, 0, tiles, height / 6);
   }
   if (grid) {
     const [across, down] = typeof grid === 'number' ? [grid, grid] : grid;
-    ctx.fillStyle = 'rgba(0, 0, 0, 0.45)';
-    for (let x = from; x < width; x += across) ctx.fillRect(Math.round(x), 0, 1, height);
-    for (let y = from; y < height; y += down) ctx.fillRect(0, Math.round(y), width, 1);
+    ctx.fillStyle = line;
+    for (let x = from; x < width; x += across) ctx.fillRect(Math.round(x), 0, thick, height);
+    for (let y = from; y < height; y += down) ctx.fillRect(0, Math.round(y), width, thick);
   }
+  ctx.fillStyle = '#000';
+  for (const part of black) ctx.fillRect(...part);
   if (mark) {
     ctx.fillStyle = '#c00';
     ctx.font = 'bold 40px sans-serif';
     ctx.fillText(mark, width / 2, height / 2);
   }
   return kind === 'png' ? canvas.toBuffer('image/png') : kind === 'jpg' ? canvas.toBuffer('image/jpeg', 85) : canvas.toBuffer('image/webp', 85);
+}
+
+/** The same, saved as a JPEG in between, so that it has the blocks of one. */
+export async function testScan({ jpeg = 60, ...made }: MadeUp): Promise<Canvas> {
+  const image = await loadImage(testMap(made));
+  const canvas = createCanvas(image.width, image.height);
+  const ctx = canvas.getContext('2d');
+  ctx.drawImage(image, 0, 0);
+  ctx.drawImage(await loadImage(canvas.toBuffer('image/jpeg', jpeg)), 0, 0);
+  return canvas;
 }
 
 /** One floor of a building that has several: the ground and the walls around it are the same on each, what is inside is not. */

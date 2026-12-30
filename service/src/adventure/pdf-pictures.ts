@@ -2,10 +2,11 @@
 import { createHash } from 'node:crypto';
 import { type Canvas, createCanvas } from '@napi-rs/canvas';
 import { getDocument, OPS, type PDFPageProxy } from 'pdfjs-dist/legacy/build/pdf.mjs';
+import { whiten } from './black';
 import { fonts, wasm } from './pdf';
 
 export interface PdfPicture {
-  /** SHA-256 of its pixels. */
+  /** SHA-256 of its pixels, as they are in the PDF. What the model said is stored under it, so it must stay the same. */
   hash: string;
   /** Counted from 1. */
   page: number;
@@ -99,7 +100,8 @@ async function canvasOf(page: PDFPageProxy, { id, matrix: [a, b, c, d] }: Drawn)
   return seen;
 }
 
-function hashOf(canvas: Canvas): string {
+/** SHA-256 of the size and the pixels. */
+export function pixelHash(canvas: Canvas): string {
   const { data } = canvas.getContext('2d').getImageData(0, 0, canvas.width, canvas.height);
   return createHash('sha256').update(`${canvas.width}x${canvas.height}:`).update(data).digest('hex');
 }
@@ -126,7 +128,7 @@ export async function openPictures(data: Uint8Array) {
     /**
      * Those that can be maps, each once: the pictures that lie on a page, or the page's own scan if it
      * has none and is much finer than usual, or has no text. `see` is given the pixels of each, and of
-     * some that turn out to be none of them, a page at a time.
+     * some that turn out to be none of them, a page at a time. What is black at an edge is white there.
      */
     async list(see: (hash: string, canvas: Canvas) => void): Promise<{ pictures: PdfPicture[]; failed: unknown[] }> {
       const all: (PdfPicture & { scan?: { width: number; text: boolean } })[] = [];
@@ -144,8 +146,8 @@ export async function openPictures(data: Uint8Array) {
           const taken = separate.length ? separate : isScan && usable(first) ? [{ picture: first, index: 0 }] : [];
           for (const { picture, index } of taken) {
             const canvas = await canvasOf(page, picture);
-            const hash = hashOf(canvas);
-            see(hash, canvas);
+            const hash = pixelHash(canvas);
+            see(hash, whiten(canvas));
             all.push({ hash, page: number, index, ...(!separate.length && { scan: { width: picture.width, text: await hasText(page) } }) });
           }
         } catch (error) {
@@ -163,13 +165,14 @@ export async function openPictures(data: Uint8Array) {
       return { pictures: [...pictures.values()], failed };
     },
 
-    /** The pixels of one of them. */
-    async picture({ page: number, index }: Pick<PdfPicture, 'page' | 'index'>): Promise<Canvas> {
+    /** The pixels of one of them, in the same way or as they are in the PDF. */
+    async picture({ page: number, index }: Pick<PdfPicture, 'page' | 'index'>, asStored = false): Promise<Canvas> {
       const page = await document.getPage(number);
       try {
         const drawn = (await drawnOn(page))[index];
         if (!drawn) throw new RangeError('no such picture');
-        return await canvasOf(page, drawn);
+        const canvas = await canvasOf(page, drawn);
+        return asStored ? canvas : whiten(canvas);
       } finally {
         page.cleanup();
       }
