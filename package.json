@@ -20,6 +20,8 @@
     "test:e2e": "npm run build && node scripts/run-from-real-path.mjs node_modules/vitest/vitest.mjs run --config vitest.e2e.config.ts",
     "build": "npm run build --workspaces --if-present",
     "start": "node --env-file-if-exists=.env --import tsx service/src/main.ts",
+    "adventure:import": "node scripts/run-from-real-path.mjs node_modules/tsx/dist/cli.mjs --env-file-if-exists=.env service/src/adventure/cli.ts",
+    "adventure:maps": "node scripts/run-from-real-path.mjs node_modules/tsx/dist/cli.mjs --env-file-if-exists=.env service/src/adventure/maps-cli.ts",
     "maps:check": "node scripts/run-from-real-path.mjs node_modules/tsx/dist/cli.mjs service/src/maps/check-cli.ts",
     "maps:paint": "node scripts/run-from-real-path.mjs node_modules/tsx/dist/cli.mjs --env-file-if-exists=.env service/src/paint/cli.ts",
     "maps:sample": "node scripts/run-from-real-path.mjs node_modules/tsx/dist/cli.mjs mapgen/src/sample-cli.ts",

@@ -3,14 +3,18 @@ import type { Fight, PlayerAction, RollData, RollLacks, Square } from '@dungeon/
 import { randomBytes } from 'node:crypto';
 import { type SQL, and, asc, desc, eq, gt, gte, inArray, isNotNull, isNull, ne, or, sql } from 'drizzle-orm';
 import type { PgColumn } from 'drizzle-orm/pg-core';
+import type { BookSection } from '../adventure/reading';
+import type { MapRow, Shown } from '../adventure/versions';
 import type { ModuleClient } from '../bridge/server';
 import { current, fightKey, roundBefore, roundOf, waitsForPlayer } from '../dm/fight';
 import { type ChapterDetail, type ChapterPlan, type Clue, type Draft, type Encounter, type Goal, type Outline, type PaintShape, type Plan, emptyDraft, nameKey } from '../dm/plan';
 import type { Agreement } from '../dm/campaign';
 import type { TokenCounts } from '../dm/providers/types';
 import type { AskedRoll, Verdict } from '../dm/rolls';
+import type { KnownOfMap } from '../maps/book-walls';
+import type { OfBook } from '../maps/library';
 import type { Database } from './client';
-import { type TurnKind, campaigns, chapters, clues, drawnMaps, encounters, events, gmNotes, mapFiles, mapWishes, npcs, places, playerActions, playerMessages, rollRequests, summaries, tokenUsage, toolCalls, turns } from './schema';
+import { type TurnKind, adventureFiles, adventureMaps, adventureSections, adventures, campaigns, chapters, clues, drawnMaps, encounters, events, gmNotes, mapFiles, mapWishes, npcs, places, playerActions, playerMessages, rollRequests, summaries, tokenUsage, toolCalls, turns } from './schema';
 
 /** What waits beyond this is left to the next turn. */
 export const MESSAGES_PER_TURN = 20;
@@ -134,6 +138,8 @@ export interface Campaign {
   planRequested: boolean;
   /** There is a plan. */
   planned: boolean;
+  /** It runs an imported adventure. */
+  book: boolean;
 }
 
 /** A plan as it is kept. */
@@ -188,6 +194,12 @@ export const drawnId = (name: string) => `drawn:${name}`;
 /** The id of a painted map among the maps of the library. */
 export const paintedId = (name: string) => `painted:${name}`;
 
+/** A map of the book that players may be shown. The words are for the DM. */
+export type BookMap = Pick<MapRow, 'hash' | 'place' | 'description' | 'gridDrawn'> & { shown: Shown };
+
+/** The id of a map of the book among the maps of the library. */
+export const bookId = (hash: string) => `book:${hash.slice(0, 16)}`;
+
 /** Whether a wish may be painted: `go`, or why it may not. */
 export type PaintStart = 'go' | 'painted' | 'recorded' | 'started' | 'unknown';
 
@@ -207,8 +219,8 @@ export interface GameChanges {
   saveNpc: (npc: Npc) => Promise<void>;
   /** In place of what was known of that hex or name. */
   savePlace: (place: KnownPlace) => Promise<void>;
-  /** Starts the campaign of this game and asks for its plan. False, and nothing changes, if there is one. */
-  startCampaign: (agreement: Agreement) => Promise<boolean>;
+  /** Starts the campaign of this game, with its book if one was agreed, and asks for its plan. Nothing changes if there is one (false) or the book was not imported. */
+  startCampaign: (agreement: Agreement) => Promise<boolean | 'unknown book'>;
   /** Marks a clue as found. If there is none of that name, gives the names there are. */
   findClue: (name: string) => Promise<{ found: true } | { found: false; clues: string[] }>;
   /** Ends the chapter now, if it is that one. Doing it again changes nothing. */
@@ -635,9 +647,15 @@ export function gameStore(db: Database, { worldId, userId }: ModuleClient) {
         if (done?.result) return done.result.value;
         const value = await change({
           startCampaign: async (agreement) => {
+            let book: string | undefined;
+            if (agreement.book !== undefined) {
+              const [adventure] = await tx.select({ key: adventures.key }).from(adventures).where(eq(adventures.key, nameKey(storable(agreement.book))));
+              if (!adventure) return 'unknown book';
+              book = adventure.key;
+            }
             const started = await tx
               .insert(campaigns)
-              .values({ ...game, agreement, planRequestedAt: sql`now()` })
+              .values({ ...game, agreement, book, planRequestedAt: sql`now()` })
               .onConflictDoNothing({ target: [campaigns.worldId, campaigns.userId] })
               .returning({ seq: campaigns.seq });
             return started.length > 0;
@@ -918,8 +936,40 @@ export function gameStore(db: Database, { worldId, userId }: ModuleClient) {
     },
 
     async campaign(): Promise<Campaign | null> {
-      const [row] = await db.select({ agreement: campaigns.agreement, planRequestedAt: campaigns.planRequestedAt, goal: campaigns.goal }).from(campaigns).where(mine(campaigns));
-      return row ? { agreement: row.agreement, planRequested: row.planRequestedAt !== null, planned: row.goal !== null } : null;
+      const [row] = await db.select({ agreement: campaigns.agreement, planRequestedAt: campaigns.planRequestedAt, goal: campaigns.goal, book: campaigns.book }).from(campaigns).where(mine(campaigns));
+      return row ? { agreement: row.agreement, planRequested: row.planRequestedAt !== null, planned: row.goal !== null, book: row.book !== null } : null;
+    },
+
+    /** The names of the imported adventures. The one thing of them that a game without a campaign may see. */
+    async bookNames(): Promise<string[]> {
+      const rows = await db.select({ name: adventures.name }).from(adventures).orderBy(asc(adventures.seq));
+      return rows.map(({ name }) => name);
+    },
+
+    /** The sections of the adventure that the campaign runs, the book first. None if it runs none. */
+    bookSections: (): Promise<BookSection[]> =>
+      db
+        .select({
+          file: adventureFiles.hash, role: adventureFiles.role, number: adventureSections.number, title: adventureSections.title, above: adventureSections.above,
+          also: adventureSections.also, page: adventureSections.page, lastPage: adventureSections.lastPage, text: adventureSections.text,
+        })
+        .from(campaigns)
+        .innerJoin(adventures, eq(adventures.key, campaigns.book))
+        .innerJoin(adventureFiles, eq(adventureFiles.adventure, adventures.seq))
+        .innerJoin(adventureSections, eq(adventureSections.file, adventureFiles.seq))
+        .where(mine(campaigns))
+        .orderBy(sql`${adventureFiles.role} <> 'book'`, asc(adventureFiles.path), asc(adventureSections.number)),
+
+    /** The maps of the adventure that the campaign runs, if players may be shown them. None if it runs none. */
+    async bookMaps(): Promise<BookMap[]> {
+      const rows = await db
+        .select({ hash: adventureMaps.hash, place: adventureMaps.place, description: adventureMaps.description, gridDrawn: adventureMaps.gridDrawn, shown: adventureMaps.shown })
+        .from(campaigns)
+        .innerJoin(adventures, eq(adventures.key, campaigns.book))
+        .innerJoin(adventureMaps, eq(adventureMaps.adventure, adventures.seq))
+        .where(mine(campaigns, eq(adventureMaps.used, true), eq(adventureMaps.isMap, true), isNotNull(adventureMaps.shown), eq(adventureMaps.clean, true)))
+        .orderBy(asc(adventureMaps.seq));
+      return rows.flatMap(({ shown, ...map }) => (shown ? [{ ...map, shown }] : []));
     },
 
     /** What has been saved of a plan that is not finished. */
@@ -1036,12 +1086,27 @@ export function gameStore(db: Database, { worldId, userId }: ModuleClient) {
     drawnMaps: (): Promise<DrawnMap[]> =>
       db.select({ name: drawnMaps.name, spec: drawnMaps.spec, seed: drawnMaps.seed, layout: drawnMaps.layout }).from(drawnMaps).where(mine(drawnMaps)).orderBy(asc(drawnMaps.seq)),
 
-    /** The name of the copy of a map, made up the first time and the same ever after. */
-    async mapFile(hash: string, kind: string): Promise<string> {
-      await db.insert(mapFiles).values({ ...game, hash, file: `${randomBytes(16).toString('hex')}.${kind}` }).onConflictDoNothing({ target: [mapFiles.worldId, mapFiles.userId, mapFiles.hash] });
+    /** The name of the copy of a map, made up the first time and the same ever after. What is known of one of the book is kept with it. */
+    async mapFile(hash: string, kind: string, book?: OfBook): Promise<string> {
+      const about = book && { bookMap: book.map, known: book.known };
+      const target = [mapFiles.worldId, mapFiles.userId, mapFiles.hash];
+      const added = db.insert(mapFiles).values({ ...game, hash, file: `${randomBytes(16).toString('hex')}.${kind}`, ...about });
+      await (about ? added.onConflictDoUpdate({ target, set: about }) : added.onConflictDoNothing({ target }));
       const [row] = await db.select({ file: mapFiles.file }).from(mapFiles).where(mine(mapFiles, eq(mapFiles.hash, hash)));
       if (!row) throw new Error('The name of a map was not kept');
       return row.file;
+    },
+
+    /** What only the DM may know of the scene with that file, if it is of a map of the adventure that the campaign runs. */
+    async mapKnown(file: string): Promise<KnownOfMap | undefined> {
+      const [row] = await db
+        .select({ known: mapFiles.known })
+        .from(campaigns)
+        .innerJoin(adventures, eq(adventures.key, campaigns.book))
+        .innerJoin(adventureMaps, eq(adventureMaps.adventure, adventures.seq))
+        .innerJoin(mapFiles, and(eq(mapFiles.bookMap, adventureMaps.hash), mine(mapFiles)))
+        .where(mine(campaigns, eq(mapFiles.file, file)));
+      return row?.known ?? undefined;
     },
 
     /**

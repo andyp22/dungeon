@@ -1,17 +1,24 @@
 import type { Dungeon, Layout } from '@dungeon/mapgen';
 /**
- * Every row belongs to a game: a Foundry world, and the DM user the module signed in as. A row that
- * belongs to a turn has a foreign key on all three, so the database refuses one of another game.
+ * Every row of a game belongs to it: a Foundry world, and the DM user the module signed in as. A row
+ * that belongs to a turn has a foreign key on all three, so the database refuses one of another game.
+ * The imported adventures, at the end, belong to no game: they are the library of this PC.
  * After a change, run `npm run db:generate` and commit the migration.
  */
 import type { PlayerAction, RollData, RollLacks } from '@dungeon/shared';
 import { sql } from 'drizzle-orm';
+import type { FloorPlan } from '../adventure/floor-plan';
+import type { AdventureFile } from '../adventure/folder';
+import type { Marks, Part } from '../adventure/paint-out';
+import type { Shown } from '../adventure/versions';
 import type { Agreement } from '../dm/campaign';
 import type { ChapterDetail, Draft, Goal, Monster, Outline, PaintShape } from '../dm/plan';
 import type { AskedRoll } from '../dm/rolls';
+import type { KnownOfMap } from '../maps/book-walls';
 import { bigint, boolean, doublePrecision, foreignKey, index, integer, jsonb, pgTable, text, timestamp, unique, uniqueIndex, uuid } from 'drizzle-orm/pg-core';
 
 export type TurnKind = 'play' | 'recap' | 'plan';
+type AdventureRole = AdventureFile['role'];
 
 const game = () => ({ worldId: text('world_id').notNull(), userId: text('user_id').notNull() });
 /** Gives rows their order. */
@@ -213,6 +220,8 @@ export const campaigns = pgTable('campaigns', {
   draft: jsonb('draft').$type<Draft>(),
   /** The campaign is planned, and no turn has opened its first scene yet. */
   openingDue: boolean('opening_due').notNull().default(false),
+  /** The `key` of the imported adventure that the campaign runs, if it runs one. All a game reaches of those tables goes by this. */
+  book: text('book'),
   createdAt: createdAt(),
 }, (t) => [unique('campaigns_once').on(t.worldId, t.userId)]);
 
@@ -277,6 +286,10 @@ export const mapFiles = pgTable('map_files', {
   /** Of what the scene is made of, the picture included. */
   hash: text('hash').notNull(),
   file: text('file').notNull(),
+  /** The `hash` of the map of the campaign's adventure that it is a copy of. */
+  bookMap: text('book_map'),
+  /** What only the DM may know of that scene, such as its secret doors. It never goes to Foundry. */
+  known: jsonb('known').$type<KnownOfMap>(),
 }, (t) => [unique('map_files_once').on(t.worldId, t.userId, t.hash)]);
 
 /**
@@ -356,3 +369,92 @@ export const tokenUsage = pgTable('token_usage', {
   cacheWriteTokens: integer('cache_write_tokens').notNull(),
   createdAt: createdAt(),
 }, (t) => [index('token_usage_game').on(t.worldId, t.userId, t.seq), ofTurn('token_usage_turn_game', t)]);
+
+/**
+ * The adventures imported from PDFs, with `npm run adventure:import`. That is run on the PC, with no
+ * world, and every game of this PC can be offered them, so these tables are scoped by adventure and not
+ * by game. They hold only what was in the files. Whatever a game makes of them belongs in its own tables.
+ * All of it is the DM's secret.
+ */
+export const adventures = pgTable('adventures', {
+  seq: seq(),
+  /** The name in lower case, by which it is known. */
+  key: text('key').notNull(),
+  name: text('name').notNull(),
+  importedAt: timestamp('imported_at', { withTimezone: true }).notNull().defaultNow(),
+}, (t) => [unique('adventures_once').on(t.key)]);
+
+/**
+ * A PDF with text. The row stays when the adventure is imported again and the file has not changed,
+ * so that what hangs on it, such as what a model read from the file, stays too.
+ */
+export const adventureFiles = pgTable('adventure_files', {
+  seq: seq(),
+  adventure: bigint('adventure', { mode: 'number' }).notNull().references(() => adventures.seq, { onDelete: 'cascade' }),
+  /** SHA-256 of the file. */
+  hash: text('hash').notNull(),
+  /** From the imported folder. */
+  path: text('path').notNull(),
+  pages: integer('pages').notNull(),
+  role: text('role').$type<AdventureRole>().notNull(),
+}, (t) => [unique('adventure_files_once').on(t.adventure, t.hash)]);
+
+/** The parts of a file that the DM reads one at a time. */
+export const adventureSections = pgTable('adventure_sections', {
+  seq: seq(),
+  file: bigint('file', { mode: 'number' }).notNull().references(() => adventureFiles.seq, { onDelete: 'cascade' }),
+  /** Its place in the file, counted from 1. */
+  number: integer('number').notNull(),
+  title: text('title').notNull(),
+  above: jsonb('above').$type<string[]>().notNull(),
+  /** Other titles that lead here. */
+  also: jsonb('also').$type<string[]>().notNull(),
+  page: integer('page').notNull(),
+  lastPage: integer('last_page').notNull(),
+  text: text('text').notNull(),
+}, (t) => [unique('adventure_sections_once').on(t.file, t.number)]);
+
+/**
+ * The pictures that came with an adventure, as files or in its PDFs, with what a model said of each and what
+ * code measured, from `npm run adventure:maps`. Also those that are no maps or are in the folder no
+ * more: each answer was paid for, and is never asked for again.
+ */
+export const adventureMaps = pgTable('adventure_maps', {
+  seq: seq(),
+  adventure: bigint('adventure', { mode: 'number' }).notNull().references(() => adventures.seq, { onDelete: 'cascade' }),
+  /** SHA-256 of the file, or of the pixels of a picture in a PDF. */
+  hash: text('hash').notNull(),
+  inPdf: boolean('in_pdf').notNull().default(false),
+  /** It is in the folder. */
+  used: boolean('used').notNull().default(true),
+  width: integer('width').notNull(),
+  height: integer('height').notNull(),
+  /** Pixels a square, and where the first lines are. Null if no grid could be measured. */
+  grid: doublePrecision('grid'),
+  gridX: doublePrecision('grid_x'),
+  gridY: doublePrecision('grid_y'),
+  /** The picture in grey and very small, in base64, to know versions of one map by. */
+  print: text('print').notNull(),
+  isMap: boolean('is_map').notNull(),
+  /** The first look found nothing on it that players must not see. It is shown only once it is `clean` too. */
+  forPlayers: boolean('for_players').notNull(),
+  gridDrawn: boolean('grid_drawn').notNull(),
+  /** The side of a square in the world of the game. Null if there is no telling. */
+  feet: doublePrecision('feet'),
+  place: text('place').notNull(),
+  description: text('description').notNull(),
+  /** The part of the picture that is the map, if that is not all of it. */
+  area: jsonb('area').$type<Part>(),
+  /** What each look found that players must not see. */
+  marks: jsonb('marks').$type<Marks[]>().notNull().default([]),
+  /** What a person gave to be painted out as well, before those. Kept, as a check may have passed only thanks to it. */
+  byHand: jsonb('by_hand').$type<Marks>(),
+  /** All of that was painted out, and a check of the whole and its quarters found nothing more: players may see it. */
+  clean: boolean('clean').notNull().default(false),
+  /** The copy that players may be shown. Nothing else of this table ever leaves the service. */
+  shown: jsonb('shown').$type<Shown>(),
+  /** Where its rooms and doors are, as a model read them once. With one version of each map that was asked about. */
+  floorPlan: jsonb('floor_plan').$type<FloorPlan>(),
+  /** The hash of the version whose `floor_plan` serves this one as well, so that it is not asked about again. */
+  planOf: text('plan_of'),
+}, (t) => [unique('adventure_maps_once').on(t.adventure, t.hash)]);

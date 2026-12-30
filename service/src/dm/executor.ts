@@ -20,10 +20,10 @@ export interface Table {
   turn: Pick<Turn, 'id' | 'privateTo' | 'fight'>;
   store: Pick<
     GameStore,
-    'runStep' | 'openStep' | 'openSteps' | 'closeStep' | 'dropStep' | 'addRollRequest' | 'rollPosted' | 'rollStatus' | 'spentFor' | 'closeRoll' | 'takeActions' | 'actionsFor' | 'settledInRound' | 'exchanges' | 'plan' | 'places' | 'mapFile' | 'drawnMaps'
+    'runStep' | 'openStep' | 'openSteps' | 'closeStep' | 'dropStep' | 'addRollRequest' | 'rollPosted' | 'rollStatus' | 'spentFor' | 'closeRoll' | 'takeActions' | 'actionsFor' | 'settledInRound' | 'exchanges' | 'plan' | 'places' | 'bookSections' | 'mapFile' | 'drawnMaps'
   >;
   /** The map library, if there is one. */
-  maps?: Pick<Maps, 'search' | 'has' | 'rooms' | 'scene'> | undefined;
+  maps?: (Pick<Maps, 'search' | 'has' | 'rooms' | 'scale' | 'scene'> & Partial<Pick<Maps, 'known'>>) | undefined;
   command: RunCommand;
   /** Ends a wait for a player. What is unfinished then goes on when the turn is played again. */
   signal: AbortSignal;
@@ -55,7 +55,7 @@ async function perform({ turn, store, maps = NO_MAPS, command, signal, timing }:
 
   const mapScene: Acting['mapScene'] = async (map) => {
     try {
-      return await maps.scene(map, (hash, kind) => store.mapFile(hash, kind));
+      return await maps.scene(map, (hash, kind, ...book) => store.mapFile(hash, kind, ...book));
     } catch (error) {
       throw error instanceof MapProblem ? new Refused(error.message) : error;
     }
@@ -111,7 +111,7 @@ async function perform({ turn, store, maps = NO_MAPS, command, signal, timing }:
   let outcome: Outcome;
   try {
     if (!tool) throw new Uncertain('This cannot be finished any more');
-    outcome = await tool.run({ id, privateTo: turn.privateTo, change, ask, mapScene, mapRooms: (map) => maps.rooms(map) }, input);
+    outcome = await tool.run({ id, privateTo: turn.privateTo, change, ask, mapScene, mapRooms: (map) => maps.rooms(map), mapKnown: async (file) => maps.known?.(file), mapScale: (map) => maps.scale(map) }, input);
   } catch (error) {
     if (error instanceof Refused) await store.dropStep(turn.id, seq);
     if (!(error instanceof Uncertain)) throw error;
@@ -216,7 +216,7 @@ export function createToolExecutor({ onFatal, hold, earlier, ...table }: Table &
     onFatal(error);
     return refuse('The turn has ended.');
   };
-  const records = () => ({ plan: () => store.plan(), places: (limit: number) => store.places(limit), maps: table.maps ?? NO_MAPS });
+  const records = () => ({ plan: () => store.plan(), places: (limit: number) => store.places(limit), bookSections: () => store.bookSections(), maps: table.maps ?? NO_MAPS });
   const look: Look = async (name, args) => {
     const answer = await command(`look-${randomUUID()}`, name, args);
     if (answer.ok) return answer.data;
@@ -332,7 +332,7 @@ export function createToolExecutor({ onFatal, hold, earlier, ...table }: Table &
           const key = count(identity, tool.adds ? earlier.filter((step) => step.key.startsWith(`${baseOf(name, identity)}#`)).length : 0);
           // What it depends on is settled before it is written down, so that it goes on alike after a crash.
           const known = earlier.some((step) => step.key === key);
-          const prepared = known ? undefined : await tool.prepare?.(look, found, turn);
+          const prepared = known ? undefined : await tool.prepare?.(look, found, turn, records());
           return act(tool, { name, input: { ...found, ...(prepared !== undefined && { prepared }) } }, key);
         });
       }

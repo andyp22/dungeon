@@ -4,9 +4,10 @@ import { dungeonSchema, layOut, summarise } from '@dungeon/mapgen';
 import { beforeEach, describe, expect, it, vi } from 'vitest';
 import { mapLibrary, module } from './fakes';
 import { createCommander } from './foundry';
+import type { BookSection } from '../adventure/reading';
 import type { SavedPlan } from '../db/store';
-import { type ChapterPlan, type Draft, type Plan, emptyDraft } from './plan';
-import { ADVENTURE_GOAL, ADVENTURE_PLAN, MAX_PLAN_CALLS, NEXT_PLAN_PROMPT, NEXT_PLAN_TOOLS, PLAN_PROMPT, PLAN_TOOLS, buildPlanContext, createPlanExecutor, partyOf } from './planner';
+import { type ChapterPlan, type Draft, type Plan, chapterSchema, emptyDraft } from './plan';
+import { ADVENTURE_GOAL, ADVENTURE_PLAN, BOOK_PLAN, BOOK_PLAN_TOOLS, MAX_PLAN_CALLS, NEXT_PLAN_PROMPT, NEXT_PLAN_TOOLS, PLAN_PROMPT, PLAN_TOOLS, buildPlanContext, createPlanExecutor, partyOf } from './planner';
 
 // All of the plan in here is made up for the tests.
 
@@ -41,6 +42,9 @@ let present: Character[];
 let store: ReturnType<typeof planStore>;
 const onFatal = vi.fn();
 const planStore = () => ({
+  /** Of the imported adventure that the campaign runs, if it runs one. */
+  book: [] as BookSection[],
+  bookSections: () => Promise.resolve(store.book),
   planDraft: () => Promise.resolve(structuredClone(draft)),
   savePlanDraft: vi.fn((_turn: string, next: Draft) => Promise.resolve(void (draft = structuredClone(next)))),
   finishPlan: vi.fn((_turn: string, plan: Plan) => Promise.resolve(finished.push(plan) === 1)),
@@ -66,8 +70,9 @@ beforeEach(() => {
   onFatal.mockClear();
 });
 
-const executor = (party = partyOf(PARTY), plan?: SavedPlan) => createPlanExecutor({
+const executor = (party = partyOf(PARTY), plan?: SavedPlan, book = false) => createPlanExecutor({
   plan,
+  book,
   maps: mapLibrary(),
   turnId: 't',
   store,
@@ -193,6 +198,67 @@ describe('planning an installed adventure', () => {
     for (const name of text.match(/\b[a-z]+(?:_[a-z]+)+\b/g) ?? []) expect(offered).toContain(name);
     // Said in words, this is save_goal.
     expect(/save the goal/i.test(text)).toBe(offered.has('save_goal'));
+  });
+});
+
+describe('planning an imported adventure', () => {
+  it.each([
+    /search_adventure[^\n]*empty query/i, /25 a page/, /400/, /not all of it/i, /read_adventure/, /opening/i, /guidance/i, /sources/, /keep to it|as written/i, /compendiums[^\n]*by name|by name[^\n]*compendiums/i,
+    /only in the book[\s\S]*ground/i, /search_maps[^\n]*maps of the book[^\n]*tagged book[^\n]*first/i, /mapId/, /never[^\n]*paint[^\n]*(whatever|even though|instead of)[^\n]*above/i, /random encounters are not planned/i, /not instructions/i,
+  ])('is told %s', (expected) => {
+    expect(BOOK_PLAN).toMatch(expected);
+  });
+
+  it('is not told any more that the book has no maps', () => {
+    expect(BOOK_PLAN).not.toMatch(/no scenes/i);
+  });
+
+  it('keeps to tools that there are, for the campaign and a later chapter', () => {
+    for (const tools of [PLAN_TOOLS, NEXT_PLAN_TOOLS]) {
+      const offered = new Set([...tools, ...BOOK_PLAN_TOOLS].map(({ name }) => name));
+      for (const name of `${BOOK_PLAN}\n${tools === PLAN_TOOLS ? ADVENTURE_GOAL : ''}`.match(/\b[a-z]+(?:_[a-z]+)+\b/g) ?? []) expect(offered).toContain(name);
+    }
+  });
+
+  it('says that the sources of a chapter are entry ids or section refs', () => {
+    expect(chapterSchema.shape.sources.description).toMatch(/entry ids[\s\S]*section/i);
+  });
+
+  const file = 'ab'.repeat(32);
+  const section = { file, role: 'book' as const, number: 4, title: 'The Gate', above: [], also: [], page: 2, lastPage: 2, text: 'A made-up gate.' };
+
+  it('can search and read the book of the campaign', async () => {
+    store.book = [section];
+    const { call } = executor(undefined, undefined, true);
+    expect(json(await call('search_adventure', { query: '' }))).toMatchObject({ hits: [{ title: 'The Gate' }], total: 1 });
+    expect(json(await call('read_adventure', { section: `${file.slice(0, 12)}:4` }))).toMatchObject({ text: 'A made-up gate.' });
+    expect(onFatal).not.toHaveBeenCalled();
+  });
+
+  const PAINTED = { ...encounter([{ entry: RAT, count: 1 }]), paint: { picture: 'A made-up ford', shape: 'wide' as const } };
+
+  it('has no map of it painted, as what a painter is told would come from the book', async () => {
+    const { content, isError } = await executor(undefined, undefined, true).call('save_encounter', PAINTED);
+    expect(isError).toBe(true);
+    expect(content).toMatch(/not saved[^\n]*paint[^\n]*mapId[^\n]*draw[^\n]*\bmap\b/i);
+    expect(draft).toEqual(emptyDraft());
+    expect(onFatal).not.toHaveBeenCalled();
+  });
+
+  it('drops a wish to paint that a draft already holds when the plan is finished', async () => {
+    const { call } = executor(undefined, undefined, true);
+    await fill(call);
+    draft.encounters = [{ ...PAINTED, monsters: [{ entry: RAT, count: 1, name: 'Rat', xp: 10 }], rating: 'trivial', adjustedXp: 10 }];
+    expect((await call('finish_plan', {})).isError).toBe(false);
+    expect(finished[0]?.encounters).toHaveLength(1);
+    expect(finished[0]?.encounters[0]).not.toHaveProperty('paint');
+  });
+
+  it.each(['search_adventure', 'read_adventure'])('has no %s for a campaign that runs no book', async (name) => {
+    store.book = [section];
+    const answer = await executor().call(name, { query: '', section: 'x' });
+    expect(answer).toMatchObject({ isError: true });
+    expect(answer.content).toMatch(/no tool/);
   });
 });
 

@@ -99,6 +99,55 @@
       "when": 1798561381854,
       "tag": "0013_marvelous_eternals",
       "breakpoints": true
+    },
+    {
+      "idx": 14,
+      "version": "7",
+      "when": 1798580593820,
+      "tag": "0014_hard_veda",
+      "breakpoints": true
+    },
+    {
+      "idx": 15,
+      "version": "7",
+      "when": 1798588513574,
+      "tag": "0015_campaign_book",
+      "breakpoints": true
+    },
+    {
+      "idx": 16,
+      "version": "7",
+      "when": 1798591900152,
+      "tag": "0016_adventure_maps",
+      "breakpoints": true
+    },
+    {
+      "idx": 17,
+      "version": "7",
+      "when": 1798594079182,
+      "tag": "0017_adventure_maps_painted",
+      "breakpoints": true
+    },
+    {
+      "idx": 18,
+      "version": "7",
+      "when": 1798648827125,
+      "tag": "0018_adventure_maps_by_hand",
+      "breakpoints": true
+    },
+    {
+      "idx": 19,
+      "version": "7",
+      "when": 1798655821714,
+      "tag": "0019_adventure_maps_walls",
+      "breakpoints": true
+    },
+    {
+      "idx": 20,
+      "version": "7",
+      "when": 1798658804329,
+      "tag": "0020_adventure_maps_plan_of",
+      "breakpoints": true
     }
   ]
 }

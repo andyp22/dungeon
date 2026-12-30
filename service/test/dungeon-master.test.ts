@@ -1,19 +1,22 @@
-import { ABILITIES, COINS, SKILLS, type ActionEvent, type Character, type ChatEvent, type Command, type CommandResult, type Creature, type Fight, LIMITS, type RollResultEvent } from '@dungeon/shared';
+import { ABILITIES, COINS, SKILLS, type ActionEvent, type Character, type ChatEvent, type Command, type CommandResult, type Creature, type Fight, type MapScene, LIMITS, type RollResultEvent } from '@dungeon/shared';
 import { sql } from 'drizzle-orm';
 import { writeFileSync } from 'node:fs';
 import { join } from 'node:path';
 import { afterAll, afterEach, beforeAll, beforeEach, describe, expect, it, vi } from 'vitest';
 import type { ModuleClient } from '../src/bridge/server';
+import { adventureStore } from '../src/db/adventures';
 import { migrateDatabase } from '../src/db/migrate';
+import { campaigns } from '../src/db/schema';
 import { type GameStore, gameStore } from '../src/db/store';
 import { ENDED_UNTOLD, GAVE_UP, LOST, MAPS_WANTED, NEXT_PLANNED, NEXT_PLANNING, NEXT_PLAN_FAILED, NOTHING_YET, PLANNED, PLANNING as NOTICE, PLAN_FAILED, createDungeonMaster } from '../src/dm/dungeon-master';
 import { type FakeStep, createFakeProvider } from '../src/dm/providers/fake';
 import type { MemoryLimits } from '../src/dm/memory';
-import { ADVENTURE_GOAL, ADVENTURE_PLAN, NEXT_PLAN_PROMPT, NEXT_PLAN_TOOLS, PLAN_PROMPT, PLAN_TOOLS } from '../src/dm/planner';
-import { FROM_ADVENTURE, FROM_PLAN, NO_PLAN, SESSION_ZERO, SYSTEM_PROMPT } from '../src/dm/prompt';
+import { ADVENTURE_GOAL, ADVENTURE_PLAN, BOOK_PLAN, BOOK_PLAN_TOOLS, NEXT_PLAN_PROMPT, NEXT_PLAN_TOOLS, PLAN_PROMPT, PLAN_TOOLS } from '../src/dm/planner';
+import { FROM_ADVENTURE, FROM_BOOK, FROM_PLAN, NO_PLAN, SESSION_ZERO, SYSTEM_PROMPT } from '../src/dm/prompt';
 import type { DmProvider } from '../src/dm/providers/types';
 import { openEmptyTestDatabase } from './database';
 import { mapLibrary } from '../src/dm/fakes';
+import { testRow } from '../src/adventure/test-map';
 import { folder, png } from '../src/maps/fixtures';
 import { createMaps } from '../src/maps/library';
 
@@ -70,15 +73,23 @@ function fakeTable() {
   const results = new Map<string, unknown>();
   let hp = 12;
   let fight: Fight | null = null;
+  let map: MapScene | null = null;
   const apply = (command: Command, game: ModuleClient): unknown => {
     switch (command.name) {
       case 'post_chat':
         posts.push({ game, id: command.id, text: command.args.text, to: command.args.to });
         return { messageId: 'posted0000000001' };
       case 'activate_scene':
+        if ('map' in command.args) map = command.args.map;
         return { id: 'scene00000000001', name: 'Map 000000' };
+      case 'reveal_door': {
+        const { args } = command;
+        if (!('door' in args) || !map) throw new Error('no such door');
+        map.walls.push({ c: args.door, kind: 'door' });
+        return { at: { col: 1, row: 1 }, locked: false };
+      }
       case 'read_scene':
-        return { scene: null, scenes: [], creatures: CREATURES, leftOut: 0, fight };
+        return { scene: map && { id: 'scene00000000001', name: 'Map 000000', columns: 20, rows: 10, perSquare: 5, units: 'ft', map: map.file, secretDoors: [], lockedDoors: [], doors: map.walls.filter(({ kind }) => kind === 'door').map(({ c }) => c) }, scenes: [], creatures: CREATURES, leftOut: 0, fight };
       case 'use_item':
         return USED;
       case 'next_turn': {
@@ -131,7 +142,7 @@ beforeAll(async () => {
 });
 afterAll(() => connection.close());
 beforeEach(async () => {
-  await connection.db.execute(sql`truncate turns, player_messages, tool_calls, gm_notes, token_usage, roll_requests, player_actions, events, npcs, summaries, campaigns, chapters, encounters, clues, map_files, map_wishes, drawn_maps`);
+  await connection.db.execute(sql`truncate turns, player_messages, tool_calls, gm_notes, token_usage, roll_requests, player_actions, events, npcs, summaries, campaigns, chapters, encounters, clues, map_files, map_wishes, drawn_maps, adventures cascade`);
   table = fakeTable();
   log.mockClear();
 });
@@ -334,7 +345,7 @@ describe('a world with no campaign', () => {
     for (const request of requests.slice(0, 2)) {
       expect(request.system).toContain(SESSION_ZERO);
       expect(offered(request)).toBe(true);
-      for (const name of ['plan_campaign', ...PLAY_FROM_PLAN]) expect(offered(request, name)).toBe(false);
+      for (const name of ['plan_campaign', 'search_adventure', 'read_adventure', ...PLAY_FROM_PLAN]) expect(offered(request, name)).toBe(false);
     }
     expect(requests[4]?.system).toBe(PLANNED_SYSTEM);
     expect(requests[4] && offered(requests[4])).toBe(false);
@@ -351,7 +362,7 @@ describe('a world with no campaign', () => {
     expect(table.said()).toEqual([['Agreed.'], [NOTICE], [PLANNED], ['The marsh stinks.']]);
     expect(requests[1]?.context).toMatch(/Already done in this turn[\s\S]*start_campaign/);
     expect(requests[1] && offered(requests[1])).toBe(false);
-    expect(await campaign()).toEqual({ agreement, planRequested: false, planned: true });
+    expect(await campaign()).toEqual({ agreement, planRequested: false, planned: true, book: false });
   });
 
   it('chooses a map of the library while it plans, and puts it on the table in play', async () => {
@@ -432,6 +443,131 @@ describe('a world with no campaign', () => {
     expect(requests[1]?.system).toBe(`${PLAN_PROMPT}\n\n${ADVENTURE_PLAN}\n${ADVENTURE_GOAL}`);
     expect(requests[1]?.context).toContain(adventure);
     expect(requests[2]?.system).toBe(`${PLANNED_SYSTEM}\n\n${FROM_ADVENTURE}`);
+  });
+
+  it('offers the imported adventures by name, and plans and plays the one chosen by instructions of its own', async () => {
+    await adventureStore(connection.db).replace('Made Up', [{ path: 'book.pdf', hash: 'cd'.repeat(32), role: 'book', pages: 1, sections: [{ title: 'SECRET gate', above: [], also: [], page: 1, lastPage: 1, text: 'SECRET words' }] }]);
+    const { dm, requests } = start([[{ tool: 'start_campaign', input: { ...agreement, book: 'Made Up' } }, { text: 'Agreed.' }], WHOLE, OPENING]);
+    await dm.receive(chat('Yes, that one'), GAME);
+    await posted(4);
+    expect(requests[0]?.context).toContain('## Adventures imported from books, by name\n["Made Up"]');
+    expect(requests[0]?.context).not.toContain('SECRET');
+    expect(requests[1]?.system).toBe(`${PLAN_PROMPT}\n\n${BOOK_PLAN}\n${ADVENTURE_GOAL}`);
+    expect(requests[1]?.tools.map(({ name }) => name)).toEqual([...PLAN_TOOLS, ...BOOK_PLAN_TOOLS].map(({ name }) => name));
+    expect(requests[2]?.system).toBe(`${PLANNED_SYSTEM}\n\n${FROM_BOOK}`);
+    for (const name of ['search_adventure', 'read_adventure']) expect(requests[2] && offered(requests[2], name)).toBe(true);
+    expect(requests[2]?.context).not.toContain('## Adventures imported');
+    expect(await campaign()).toMatchObject({ book: true, planned: true });
+  });
+
+  /** A fake model that keeps what its tools answered, with the name of each. */
+  function listening(script: FakeStep[][]) {
+    const fake = createFakeProvider(script);
+    const answers: { name: string; isError: boolean; content: unknown }[] = [];
+    const provider: DmProvider = {
+      name: fake.name,
+      run: (request) => fake.run({
+        ...request,
+        callTool: async (name, input) => {
+          const answer = await request.callTool(name, input);
+          answers.push({ name, isError: answer.isError, content: JSON.parse(answer.content) as unknown });
+          return answer;
+        },
+      }),
+    };
+    return { fake, provider, answers };
+  }
+
+  describe('an imported adventure', () => {
+    const file = 'ab'.repeat(32);
+    const section = { title: 'SECRET gate', above: [], also: [], page: 1, lastPage: 1, text: 'SECRET words' };
+    const BOOK_TOOLS = ['search_adventure', 'read_adventure'];
+    const read = [{ tool: 'search_adventure', input: { query: 'gate' } }, { tool: 'read_adventure', input: { section: `${file.slice(0, 12)}:1` } }, { text: 'A gate stands there.' }];
+
+    async function underWay(book: boolean) {
+      await adventureStore(connection.db).replace('Tale', [{ path: 'book.pdf', hash: file, role: 'book', pages: 1, sections: [section] }]);
+      await connection.db.insert(campaigns).values({ ...GAME, agreement, ...(book && { book: 'tale' }) });
+      const { fake, provider, answers } = listening([read]);
+      const { dm } = start(provider);
+      await dm.receive(chat('What is ahead?'), GAME);
+      await posted(1);
+      return { request: fake.requests[0]!, answers: answers.map(({ isError, content }) => ({ isError, content })) };
+    }
+
+    it('is read in play by a campaign that runs it, with nothing of it in the chat or the log', async () => {
+      const { request, answers } = await underWay(true);
+      for (const name of BOOK_TOOLS) expect(offered(request, name)).toBe(true);
+      expect(answers).toMatchObject([
+        { isError: false, content: { total: 1, hits: [{ section: `${file.slice(0, 12)}:1`, title: 'SECRET gate' }] } },
+        { isError: false, content: { title: 'SECRET gate', text: 'SECRET words' } },
+      ]);
+      expect(table.said()).toEqual([['A gate stands there.']]);
+      expect(JSON.stringify(table.execute.mock.calls)).not.toContain('SECRET');
+      expect(logged()).not.toContain('SECRET');
+    });
+
+    it('has the maps that players may see put on the table, and no other, by the campaign that runs it', async () => {
+      const [open, secret] = ['1'.repeat(64), '2'.repeat(64)];
+      const adventures = adventureStore(connection.db);
+      await adventures.replace('Tale', [{ path: 'book.pdf', hash: file, role: 'book', pages: 1, sections: [section] }]);
+      const picture = (hash: string, clean: boolean) => testRow(hash, { clean, place: 'SECRET mill', description: 'SECRET river', shown: { file: `${hash}.png`, columns: 20, rows: 10, feet: 10, crop: [0, 0] } });
+      const adventure = (await adventures.find('Tale')) ?? 0;
+      await adventures.saveMap(adventure, picture(open, true));
+      await adventures.saveMap(adventure, picture(secret, false));
+      await connection.db.insert(campaigns).values({ ...GAME, agreement, book: 'tale' });
+      const maps = createMaps({
+        folder: folder(),
+        bookFolder: folder({ [`${open}.png`]: png(1_440, 720), [`${secret}.png`]: png(1_440, 720) }),
+        foundryData: folder({ 'Data/keep': '' }),
+      });
+      const show = (hash: string) => ({ tool: 'activate_scene', input: { map: `book:${hash.slice(0, 16)}` } });
+      const { provider, answers } = listening([[{ tool: 'search_maps', input: { query: 'mill' } }, show(secret), show(open), { text: 'The mill.' }]]);
+      const { dm } = start(provider, { maps });
+      await dm.receive(chat('On to the mill'), GAME);
+      await posted(1);
+      expect(answers).toMatchObject([
+        { isError: false, content: { total: 1, maps: [{ map: `book:${'1'.repeat(16)}`, tags: ['book'], squares: '20 x 10', scale: '10 feet a square' }] } },
+        { isError: true },
+        { isError: false, content: { map: `book:${'1'.repeat(16)}`, scale: '10 feet a square' } },
+      ]);
+      expect(table.applied.filter(({ name }) => name === 'activate_scene').map(({ args }) => args)).toMatchObject([{ map: { width: 1_440, height: 720, gridSize: 72, feet: 10 } }]);
+      expect(JSON.stringify(table.execute.mock.calls)).not.toMatch(/SECRET|1{16}/);
+      expect(logged()).not.toContain('SECRET');
+    });
+
+    it('has its secret doors kept from Foundry until one is found, on a map with walls', async () => {
+      const adventures = adventureStore(connection.db);
+      await adventures.replace('Tale', [{ path: 'book.pdf', hash: file, role: 'book', pages: 1, sections: [section] }]);
+      const walls = { of: 'x', from: 'x', lines: [[1, 1, 9, 1], [9, 1, 9, 5]] as [number, number, number, number][], doors: [], secrets: [{ open: [[9, 1, 9, 2]] as [number, number, number, number][], add: [], door: [9.5, 1, 9.5, 2] as [number, number, number, number] }], rooms: [{ label: '7', at: { col: 3, row: 2 } }] };
+      await adventures.saveMap((await adventures.find('Tale')) ?? 0, testRow('1'.repeat(64), { clean: true, shown: { file: `${'1'.repeat(64)}.png`, columns: 20, rows: 10, feet: 10, crop: [0, 0], walls } }));
+      await connection.db.insert(campaigns).values({ ...GAME, agreement, book: 'tale' });
+      const maps = createMaps({ folder: folder(), bookFolder: folder({ [`${'1'.repeat(64)}.png`]: png(1_440, 720) }), foundryData: folder({ 'Data/keep': '' }) });
+      const find = { tool: 'reveal_secret_door', input: { door: '' } };
+      const read = { tool: 'read_scene', input: {} };
+      const { provider, answers } = listening([[{ tool: 'activate_scene', input: { map: `book:${'1'.repeat(16)}` } }, read, { text: 'A hall.' }], [find, read, { text: 'A door!' }]]);
+      const { dm } = start(provider, { maps });
+      await dm.receive(chat('In we go'), GAME);
+      await posted(1);
+      const [, seen] = answers as { content: { scene: { secretDoors: { id: string; at: object }[]; rooms: object[] } } }[];
+      expect(seen?.content.scene).toMatchObject({ secretDoors: [{ at: { col: 9, row: 1 } }], rooms: [{ label: '7', middle: { col: 3, row: 2 } }] });
+      expect(table.applied.find(({ name }) => name === 'activate_scene')?.args).toMatchObject({ map: { walls: [{ kind: 'wall' }, { kind: 'wall' }] } });
+      expect(JSON.stringify(table.execute.mock.calls)).not.toMatch(/secret|"7"|684/i);
+
+      find.input.door = seen?.content.scene.secretDoors[0]?.id ?? '';
+      await dm.receive(chat('I search the wall'), GAME);
+      await posted(2);
+      expect(answers.slice(2)).toMatchObject([{ isError: false }, { isError: false, content: { scene: { secretDoors: [] } } }]);
+      expect(table.applied.filter(({ name }) => name === 'reveal_door').map(({ args }) => args)).toEqual([{ sceneId: 'scene00000000001', open: [[648, 72, 648, 144]], add: [], door: [684, 72, 684, 144] }]);
+      expect(logged()).not.toMatch(/secret/i);
+    });
+
+    it('is not offered to a campaign that runs none', async () => {
+      const { request, answers } = await underWay(false);
+      for (const name of BOOK_TOOLS) expect(offered(request, name)).toBe(false);
+      // Called all the same, they give nothing of it.
+      expect(answers.map(({ isError }) => isError)).toEqual([true, true]);
+      expect(JSON.stringify(answers)).not.toContain('SECRET');
+    });
   });
 
   it('then opens the first scene from the plan, without being asked', async () => {
@@ -607,6 +743,27 @@ describe('a world with no campaign', () => {
       await opened([ENDS, wishing]);
       await posted(7);
       expect(table.said()[6]).toEqual([`${NEXT_PLANNED}\n\n${MAPS_WANTED}`]);
+    });
+
+    it('has its book read by the planner, for the first chapter and for a later one', async () => {
+      const file = 'ef'.repeat(32);
+      const section = { title: 'Made-up gate', above: [], also: [], page: 1, lastPage: 1, text: 'Made-up words' };
+      await adventureStore(connection.db).replace('Made Up', [{ path: 'book.pdf', hash: file, role: 'book', pages: 1, sections: [section] }]);
+      const reading = [{ tool: 'search_adventure', input: { query: 'gate' } }, { tool: 'read_adventure', input: { section: `${file.slice(0, 12)}:1` } }];
+      const { provider, answers } = listening([
+        [{ tool: 'start_campaign', input: { ...agreement, book: 'Made Up' } }, { text: 'Agreed.' }], [...reading, ...TWO], OPENING, ENDS, [...reading, ...NEXT],
+      ]);
+      const { dm } = start(provider);
+      await dm.receive(chat('Yes, that one'), GAME);
+      await posted(4);
+      await dm.receive(chat('We go north'), GAME);
+      await posted(7);
+      const found = [
+        { name: 'search_adventure', isError: false, content: { total: 1, hits: [{ title: 'Made-up gate' }] } },
+        { name: 'read_adventure', isError: false, content: { text: 'Made-up words' } },
+      ];
+      expect(answers.filter(({ name }) => name.endsWith('_adventure'))).toMatchObject([...found, ...found]);
+      expect(await chapters()).toEqual([[true, true], [false, true]]);
     });
 
     it('plans the next chapter when one ends, saying nothing of it', async () => {
@@ -836,7 +993,8 @@ describe('what a turn does in Foundry', () => {
     await dm.receive(chat('Hello'), GAME);
     await posted(1);
     expect(table.hp()).toBe(7);
-    expect((await gameStore(connection.db, GAME).history(5))[0]?.events).toHaveLength(1);
+    // The reply is posted before the turn is recorded as finished, and only then is it history.
+    await vi.waitFor(async () => expect((await gameStore(connection.db, GAME).history(5))[0]?.events).toHaveLength(1), WAIT);
   });
 
   it('is in the record even if the turn is given up', async () => {

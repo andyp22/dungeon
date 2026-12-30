@@ -132,6 +132,118 @@ Nothing to set up beyond `FOUNDRY_DATA_PATH` (above). For an indoor place or a d
 
 To judge the look without playing, `npm run maps:sample` draws made-up dungeons into `data/samples/`.
 
+### 10. Import an adventure from PDFs (optional)
+
+This is not finished: you can choose an imported adventure and play it (see "Run an imported adventure" below), but its own monsters and its other documents without text are not used yet. Its maps are used once you have them read (see "Its maps" below).
+
+If you have an adventure as PDF files, put them in one folder under `reference/` (not committed) and, with the database up (`npm run db:up`), run:
+
+    npm run adventure:import -- <folder>
+    npm run adventure:import -- <folder> "Name of the adventure"
+
+The folder and those under it are searched for PDF files. Their text is read on this PC, cut into sections and stored in Postgres; no model is called and nothing is sent anywhere. The file with the most pages is taken for the book. PDFs without text, such as pages saved as pictures and blank character sheets, are left out for now, and so are other kinds of files; pictures and maps are for the next command. A large book takes a few minutes.
+
+It prints counts and failures only, never a file name, title or text of the adventure, so it gives nothing away. The DM will offer the adventure by its name, which is the folder's name unless you give one, so choose a name you do not mind seeing. Running it again under the same name, in any mix of capitals, replaces what was imported. Another name makes a second adventure. Do not import an adventure again while a campaign runs it, if you can avoid it: its chapters record which sections they were made from, and afterwards these may point at other sections or at none.
+
+If any file cannot be read, nothing is changed and the earlier import stays. The file is named by its number: its place when the paths of the PDF files, from the folder, are sorted by character code (capitals before small letters).
+
+#### Its maps
+
+The maps are taken from two places: picture files (PNG, JPEG or WebP) in the same folder or one under it, and the pictures in the PDF files there. After the import, run:
+
+    npm run adventure:maps -- <folder> --count
+    npm run adventure:maps -- <folder>
+    npm run adventure:maps -- <folder> "Name of the adventure"
+    npm run adventure:maps -- <folder> --at-most=10
+    npm run adventure:maps -- <folder> --walls --count
+    npm run adventure:maps -- <folder> --walls
+
+Give the same folder and name as for the import. The adventure has to be imported already. A name that you give comes after the folder; the options can stand anywhere:
+
+- `--count` only says how many pictures there are and how many would be looked at. It sends nothing and changes nothing. A picture in a PDF that turns out to be the same map as a file for players is counted, but will not be sent. The same goes for maps that wait for a check and turn out to be there without their marks.
+- `--images-only` leaves the PDF files out.
+- `--at-most=<n>` looks at no more than that many new pictures in this run (a whole number from 1), to try a few first or to spread the cost: the files first, then the pictures in the PDF files. The maps among them are checked as usual, and so are maps that wait for a check from before, so more than that many images are sent. A picture that is skipped, because it is the same as a file for players or cannot be opened, does not count; a look that failed does. The command says how many pictures are left; run it again, with or without the option, to go on with them.
+- `--walls` asks where the walls and doors are, on maps that are ready to be shown, and does nothing else that uses the model. See "Walls and doors" below. With `--count` it only says how many maps that would be and about how many tokens; with `--at-most=<n>` it asks about no more than that many maps.
+
+**This calls the model**, through the provider in `GM_PROVIDER` and with the model in `GM_MODEL`. With `GM_PROVIDER=fake` nothing can be read. The pictures are sent to Anthropic, made smaller, with the names of their file and of the adventure, and nowhere else.
+
+1. **A first look**, one image for each picture. The model says whether it is a map, which part of the picture the map is, whether players may see it as it is, which place it shows, how many feet a square is if the map tells, and where there are marks for the DM: room numbers, names, legends, notes, secret doors, traps.
+2. **Painting over**, on this PC, for maps with such marks. A large map takes up to about half a minute each time.
+3. **A check** of every map before it can be shown, also of one that needed no painting: five images, the whole and its four quarters. What is still found is painted over and checked again, up to three checks in all.
+
+So a map that is clean from the start sends 6 images, and one with marks between 6 and 16. A picture that is no map sends 1. Each look is over as soon as the model has given its answer in the right form: nothing is sent again just for it to finish. An answer in the wrong form goes back to it to be corrected, which reads the images once more.
+
+Only a map whose last check found nothing can ever be shown. In doubt the model says no. The copies for players go into `data/adventures/`, so the DM does not need your folder during play; a map that still has its marks is never copied.
+
+Every map that players may see is offered to the DM, also when there is another version of it. Those without a drawn grid come first, and the DM is told which have one. Painting over is left out only for a map that is surely there without its marks as well, and a picture in a PDF is not looked at if it is surely the same as a file for players. For that the pictures themselves are compared, and only small spots such as letters may differ. In doubt, as when only one of them has a grid, they count as two maps, which costs some tokens more.
+
+From a PDF come pictures of at least 1000 pixels on their long side, but no narrow strips and no scans of ordinary pages. The scan of a page is taken if it is much finer than the others of that file or has almost no text on it, and no other large picture. A large part at the edge of such a picture that is all black, as where the page shows something else, is made white.
+
+The size of the squares, and where the first one begins, is measured on the picture, unless you give it yourself (see "Correcting a map by hand" below), and the copy is cut so that Foundry's grid lies on the drawn lines. A square can stand for more than 5 feet. Where neither the map nor its other versions show squares, the size is a guess, and the DM is told so, also when it puts the map on the table. Maps of more than 200 squares on a side and copies over 50 MB cannot be shown. The maps have no walls until you ask for them (below).
+
+The command first says how many pictures are to be looked at, and at the end how many tokens that used. Every answer is stored as soon as it is there, so you can stop with Ctrl+C and run it again to go on, and no look is paid for twice. If the database fails, it tries a few times to store an answer and then stops, before the model is asked for more. Only that one answer is lost.
+
+It prints counts and kinds of failure only, never a file name or what a picture shows. A failure names the picture by its number, counted like the PDF files above: first the picture files, then the pictures in the PDF files. The others are read all the same, and running it again tries only what failed. If all of them fail, check that the DM answers in the game (`npm start`), as both use the same sign-in or key.
+
+Run it again after you add or remove pictures. What is no longer in the folder is no longer used, but its answer is kept, so it costs nothing when it comes back. Importing the adventure again keeps what was read of its pictures. After an update that measures or paints the pictures in another way, the next run makes the copies for players again and removes the old ones. That can take some time, but making the copies again asks the model nothing; new pictures and waiting checks are sent as usual. A map on which not every mark can be painted over is not shown, and the command says how many those are.
+
+After an update from a version without this, or without walls on these maps, run `npm run module:install` and restart Foundry, as the module and the service must be of the same version.
+
+##### Walls and doors
+
+`npm run adventure:maps -- <folder> --walls` gives maps of dungeons, caves and buildings walls and doors, so that Foundry stops tokens and sight at them. Run it after the maps themselves are done: it takes only those that can be shown, whose squares are known to be 20 feet or less, and whose description names an inside, such as a room, hall, cave or house. Without the option nothing is ever asked about walls.
+
+**This calls the model**, once for each map: five images, the whole and its four quarters, about 13,000 tokens in and 10,000 out (6,000 to 13,400 measured on two maps; more rooms give more). An answer in the wrong form may be put right once, which costs about as much again. Run it with `--count` first: it compares the pictures, says how many maps are to be asked about and what that is expected to cost, and sends nothing. The maps are sent with the marks for the DM on them, as only those show secret doors. Three are asked about at a time, each takes one to two minutes.
+
+- One answer serves all versions of a map that are surely the same picture. As with the maps themselves, one with drawn squares and one without count as two.
+- Every answer is stored as soon as it is there and is never asked for again, also that walls make no sense on a map. Each version of a map keeps which answer serves it. One that may be a version of a map that was asked about, but could not be compared with it now (its file is not there or cannot be read), is left out of that run, and the command says how many those are. A failure of one map does not stop the others. Ctrl+C keeps what was read, and the walls that are there.
+- One `adventure:maps` runs at a time: a second is refused until the first has ended. `--count` can always be used.
+- The model says where the rooms and doors are. Code moves the sides of the rooms to the drawn edges, makes the walls and checks them: the rooms are where the map shows edges, most rooms are not closed off, nothing leads out of the rooms, and nearly all doors have a room on both sides. A door in the wall of a room that leads out of the drawing is no fault: there the wall stays solid. A map that fails is shown without walls, and the command says how many those are.
+- **Ways that the map does not show.** Gates, fences, bridges and stairs are often no doors to the model, and it can miss a door. Where rooms that are drawn together would stay closed off from each other, the service keeps the shortest way between them (at most 2 squares through the wall) as it keeps a secret door: nothing of it is in Foundry. The DM is told of them, that they may be no ways at all, and compares with the book. It opens one, as an ordinary door, when your characters go through there. The command says on how many maps there are such ways. Parts that lie further apart, such as other floors, stay apart.
+- Later runs, with or without `--walls`, make the walls again from the stored answers when something changed, such as the squares. That asks the model nothing.
+- A map that was on the table before it had walls gets a new scene the next time the DM shows it. The old one stays as it is.
+- **Secret doors** are not in Foundry at all until they are found. Foundry sends every wall to each player's browser, so the walls are those that the map would have without the door: straight, with no gap and nothing that marks the place. Only the service knows where the doors are, and tells the DM. When a character finds one, the module cuts the way through the walls and puts an ordinary door in it. As your Game Master user you see nothing of it either, until then. Two rooms that touch without a wall on the map get a plain wall between them if a secret door is there. If secret doors hide any part of a map, no place to begin is set. Nor is one set in a part that only an unshown way leads to, unless most rooms are there. Without a place to begin the DM has to say where the characters come in.
+- Locked doors are locked only where the map itself shows it. Pillars and furniture get no walls.
+
+##### Correcting a map by hand
+
+The model can miss a mark, and a drawn grid may not be found or be measured wrong. You can put that right in `data/adventure-corrections.json`, which you make yourself. It names each picture by its hash and gives marks to paint over, a grid, that it is to have no walls, or several of these. An invented example:
+
+```json
+{
+  "0123456789abcdef0123456789abcdef0123456789abcdef0123456789abcdef": {
+    "marks": {
+      "circles": [{ "x": 412, "y": 630, "radius": 9 }],
+      "rects": [{ "x": 100, "y": 40, "width": 180, "height": 35 }],
+      "lines": [{ "points": [{ "x": 300, "y": 500 }, { "x": 340, "y": 520 }], "thickness": 6 }]
+    },
+    "grid": { "size": 36.5, "x": 12, "y": 4.2 }
+  }
+}
+```
+
+Everything is in thousandths of the map: of the whole picture, or of the part that is the map if the command cut one out.
+
+- **Marks**: `x`, `width`, `radius` and `thickness` are thousandths of the width, `y` and `height` of the height, from 0 to 1000. A circle is given by its middle, a rectangle by its left upper corner, a line by at least two points. Kinds you do not need can be left out. The marks of an entry replace those you gave for that picture before.
+- **Grid**: `size` is the side of a square, `x` and `y` are where the first line is from the left and from the top. **All three are thousandths of the width**, `y` too, `size` is at least 4, and `x` and `y` are smaller than `size`. For a map 2000 pixels wide with squares of 73 pixels, `size` is 36.5. A picture can have only one grid: on a sheet with several plans that do not line up, choose one plan and give its grid. It tells the squares only: marks are painted over in the same way as without it.
+- **Walls**: `"walls": false` shows the map without walls and doors, if those that were made do not fit it (see "Walls and doors"). The same goes for its other versions, and none of them is asked about. A map that may be one of them, but cannot be compared now because the picture you named is not in the run or cannot be read, is not asked about either, and keeps the walls it has. An answer that was paid for is kept: take the line out, and the next run gives the walls back without asking the model. No other value is allowed.
+
+Then run the command again as before, with the same folder and name. A map that was already checked needs no new look: only its copy is made again. To be sure that nothing is sent, set `GM_PROVIDER=fake` for that run; pictures that still wait for a look or a check then fail, and stay as they were. The command says how many corrections there are and how many are for pictures that are not in this run, such as those in PDF files with `--images-only`. If you change the marks of a map, its old copy is withdrawn at once, and the map is offered again after a run that can read its picture. So do not leave out the PDF files when you correct a picture in one. A file that is not right ends the run before anything is changed.
+
+A scene that was made of the map before keeps its walls; the DM gets a new one the next time it shows the map.
+
+Marks count for one picture. Another version of the same map, or its copy in a PDF, has its own hash and needs its own entry. A grid always counts for its own picture, and like a measured one it can also tell the size of the squares to versions of the map without a grid of their own. A correction does not take the place of the check: a map that did not pass is still not shown. If you take a grid out, the next run goes back to the measured one.
+
+Marks are also stored in the database and **stay in force when you take their entry out or lose the file**, as a check may have passed only because they were painted over. To take them away on purpose, give the picture `"marks": {}`. That, or giving fewer marks, brings back what was painted over there, and players may then see it: the map is not checked again.
+
+The hash is in the database. This lists the pictures of every imported adventure without their names, in the order in which they were first looked at. `area` is the part that is the map (empty for all of it), and `copy` the file in `data/adventures`:
+
+    docker compose exec db psql -U dungeon -d dungeon -c "select seq, hash, in_pdf, width, height, area, shown->>'file' as copy from adventure_maps where is_map order by seq"
+
+For a picture file it is also the SHA-256 of the file, in small letters.
+
+Git does not keep this file, so keep a copy somewhere else. You still need it for the grids, which are only there, and for the marks if the database is ever made new.
+
 ## Play
 
 ### Start
@@ -175,6 +287,12 @@ The DM can run an adventure module instead of making a story up, if the module k
 The DM then reads the adventure and plans from it in secret, a chapter at a time, and runs it as written, fitted to your party and to what you do. It rolls on the adventure's tables without showing you, keeps a record of what each place held, and travels on its hex map in miles. The words on an adventure's maps appear only as you discover what they name. Foundry sends compendiums to every player's browser, so the adventure is not hidden from someone who looks with developer tools.
 
 Adventures that tie map pins to journal rooms, or come with monsters already placed on their maps, are not supported yet: neither is used.
+
+### Run an imported adventure
+
+The DM can also run an adventure that you imported from PDF files (see "Import an adventure from PDFs" above). The import and the service must use the same `DATABASE_URL`. In a world with no campaign, start session zero as usual: the DM offers each imported adventure by its name, beside installed adventures and a story made up for you. Choose one by saying so, for example "Let's play <name>". Before the campaign starts the DM cannot read the book, so it tells you nothing of the story beyond the name. You still agree the tone, what to leave out, your character and companions; the setting and length are the book's. The choice is fixed with the rest of the agreement.
+
+The DM then searches and reads the book in secret and plans from it a chapter at a time, which takes more tokens than a story of its own, and runs it as written, fitted to your party and to what you do. It rolls on the book's random tables without showing you. No map is ever painted for such a campaign, so nothing of the book is sent to a painter or committed with the painted maps. It shows the maps of the book that players may see, if you had them read, and otherwise uses your maps or draws one. Monsters that are only in the book are not supported yet: it uses the closest one from your compendiums.
 
 ### Play the campaign
 
@@ -260,17 +378,19 @@ Restart Foundry, then `npm start`, which also brings the database up to date. Do
 
 ### What is kept where
 
-- **Postgres** (127.0.0.1:5434, a Docker volume): the conversation, rolls and changes to characters, what you did in Foundry during fights, the DM's secret notes, what it knows of its characters and companions, summaries of older turns, the campaign and its plan, the layouts of drawn maps, and the tokens used, kept apart per world and DM user. The notes never reach Foundry. A reply is stored before it is posted, so a restart neither loses it nor posts it twice.
+- **Postgres** (127.0.0.1:5434, a Docker volume): the conversation, rolls and changes to characters, what you did in Foundry during fights, the DM's secret notes, what it knows of its characters and companions, summaries of older turns, the campaign and its plan, the text of imported adventures and what a model said of their maps, the layouts of drawn maps, and the tokens used, kept apart per world and DM user (imported adventures are for every world). The notes never reach Foundry. A reply is stored before it is posted, so a restart neither loses it nor posts it twice.
 - **`data/maps`**: your maps. The service only reads it.
 - **`art/`**: the painted maps (`art/maps/`), the approved style (`art/map-style.json`) and its test picture. They are committed. **`data/paint`** holds the list that the painting subagent reads, which is story: do not open it.
 - **`Data/assets/claude-dungeon-master/maps`** in the Foundry user data folder: copies of the pictures of the maps that were shown, and the pictures of drawn maps. Their scenes in Foundry need them.
+- **`data/adventures`**: copies of the maps of imported adventures that players may see, with the marks for the DM painted out. They are not committed. Do not open them if you are the player. If one is gone, `npm run adventure:maps` makes it again from your folder, without calling the model.
+- **`data/adventure-corrections.json`**: what you corrected on those maps by hand, if you did (see "Correcting a map by hand"). It is not committed and nothing can make it again, so keep a copy. The marks are in Postgres too, the rest is not.
 - **`data/keeper`**: the hidden browser's profile. It records which commands were applied and which messages were passed on, so do not delete it during a campaign. The record belongs to the address in `FOUNDRY_URL`: changing that starts a new one.
 - **`data/claude-config`**: the DM's own Claude Code settings folder, if you set `CLAUDE_CONFIG_DIR` to it.
 - **`%ProgramData%`** (`/tmp` on Linux): with `agent-sdk`, an empty working folder for each reply, removed afterwards. This keeps your user name out of requests.
 
 ## Environment variables
 
-Set these in `.env`. A variable already set in your terminal wins over the file. An empty value counts as not set. `npm start`, `module:install`, `db:migrate`, `maps:paint`, `test:integration` and `test:e2e` read `.env`. `maps:check` needs none.
+Set these in `.env`. A variable already set in your terminal wins over the file. An empty value counts as not set. `npm start`, `module:install`, `db:migrate`, `adventure:import`, `adventure:maps`, `maps:paint`, `test:integration` and `test:e2e` read `.env`. `maps:check` needs none.
 
 Never commit or share the values marked secret.
 
@@ -291,6 +411,10 @@ Never commit or share the values marked secret.
 | `ANTHROPIC_API_KEY` | With `anthropic-api` | **Secret.** An API key from the Anthropic console. `agent-sdk` never passes it on | none |
 | `CLAUDE_CODE_OAUTH_TOKEN` | No | **Secret.** The token from `claude setup-token`, for `agent-sdk` | your normal sign-in |
 | `CLAUDE_CONFIG_DIR` | No | Full path of the settings folder for `agent-sdk`, such as `<repository>/data/claude-config` | `~/.claude` |
+
+### Reading the maps of an adventure
+
+`npm run adventure:maps` needs `DATABASE_URL`, and reads `GM_PROVIDER`, `GM_MODEL`, `ANTHROPIC_API_KEY`, `CLAUDE_CODE_OAUTH_TOKEN` and `CLAUDE_CONFIG_DIR` as the service does. It has none of its own.
 
 ### Painting maps
 
@@ -320,6 +444,8 @@ The phase 0 spikes read three of their own: `FOUNDRY_APP_DIR`, `FOUNDRY_DATA_DIR
 |---|---|---|
 | `npm start` | Runs the service until Ctrl+C | `.env`, `db:up`, `browser:install`, Foundry with a launched world |
 | `npm run module:install` | Builds the module and copies it into `Data/modules/claude-dungeon-master`. Nothing else in Foundry's folder is written. Give the folder with `-- <user data folder>`, or set `FOUNDRY_DATA_PATH` | Restart Foundry afterwards |
+| `npm run adventure:import -- <folder> [name]` | Reads the PDF files of an adventure and stores their text, in place of an earlier import of that name. Prints counts and failures only. A relative folder is taken from where you run it | `db:up`, `DATABASE_URL` |
+| `npm run adventure:maps -- <folder> [name] [--count] [--images-only] [--at-most=<n>]` | Has the model look at the maps of an imported adventure, in picture files and in its PDFs, paints out the marks for the DM, checks each map, and keeps those that players may see for the DM to show. `--count` only counts, without the model; `--images-only` leaves PDFs out; `--at-most=<n>` looks at no more than that many new pictures and leaves the rest for a later run. **Uses tokens** and sends the pictures to Anthropic. Prints counts and kinds of failure only. A relative folder is taken from where you run it | `db:up`, `DATABASE_URL`, `adventure:import`, a sign-in or key for the model |
 | `npm run maps:check` | Says how many maps in `data/maps` can be used and what is wrong with the others, by file name only | |
 | `npm run maps:sample [-- <seed>]` | Draws three made-up dungeons with the map generator into `data/samples/`, to judge its look by. They are no part of any campaign. Another seed gives other layouts | |
 | `npm run maps:paint -- <command>` | Keeps the books of the painted maps, for `/prepare-session`. Run by hand, use only `status` (how many maps each game wants) and `style` (the approved style). The others are the skill's: `style-save`, and `start`, `submitted`, `save` and `release` for one map, and `done`, which removes the list. `release` gives up a recorded, paid generation only with `--drop-generation`. `subagent-list <game>` writes what the maps show into `data/paint/`, which is a spoiler. Without a command it lists them all | `db:up`, `DATABASE_URL` |
@@ -352,7 +478,7 @@ You do not normally run these yourself.
 
 | Script | Used for |
 |---|---|
-| `node scripts/run-from-real-path.mjs <JavaScript file> [arguments]` | Runs a tool from the folder as the file system spells it. Windows can start a shell in `e:\` instead of `E:\`, which breaks Vitest. The test and `db:migrate` scripts use it |
+| `node scripts/run-from-real-path.mjs <JavaScript file> [arguments]` | Runs a tool from the folder as the file system spells it. Windows can start a shell in `e:\` instead of `E:\`, which breaks Vitest. The test, `db:migrate`, `adventure` and `maps` scripts use it |
 | `scripts/install-browser.mjs` | Behind `browser:install` |
 | `module/build/install-cli.ts` | Behind `module:install` |
 | `npm run build --workspace @dungeon/module` | Builds the module alone |
@@ -360,18 +486,26 @@ You do not normally run these yourself.
 `spikes/phase0/` holds throwaway experiments from phase 0, with their own `package.json` (`install-world`, `server`, `probe`, `soak`). The product does not use them. To run one, follow [its README](spikes/phase0/README.md). `FOUNDRY_APP_DIR` and `FOUNDRY_DATA_DIR` override where they look for Foundry, and `MINUTES` how long `soak` runs.
 
 `spikes/phase7/probe.ts` tries the commands on installed adventure modules in the disposable test world, and prints counts and settings only. Run `npm run build`, close Foundry, set `FOUNDRY_APP_PATH` and `FOUNDRY_DATA_PATH` as for `test:e2e`, then run `node scripts/run-from-real-path.mjs node_modules/tsx/dist/cli.mjs spikes/phase7/probe.ts <module id>...`.
+`spikes/phase8/` measures the files of an adventure to be imported. Run each with `node` from the repository root, after `npm install`. `inventory.mjs <folder>` comes first: it numbers the files, and the others take those numbers. `structure.mjs`, `headings.mjs`, `anchors.mjs` and `match.mjs <number>` count how a PDF is laid out; `grids.mjs` finds the grid spacing of the maps. `page.mjs <number> <page>...` and `sheet.mjs images` or `sheet.mjs pdf <number>...` write pages and thumbnails to `data/phase8/`. Those files are spoilers if you are the player; `page.mjs` and `sheet.mjs` print only their paths and counts. `crop.mjs <number> <page> <scale>` and `layers.mjs <number> <page>` write a page, or the pictures it is made of, to `data/phase8/trial/`, and `paint-out.mjs <picture> <marks.json> <out.png>` paints marks out of one; those files are spoilers too. `count-maps.mjs <number> <first page> <last page>` prints the sizes of the large pictures in those pages. `guidance.ts` reads the imported adventures from the database at `DATABASE_URL` in `.env` and prints counts only: run it with `node scripts/run-from-real-path.mjs node_modules/tsx/dist/cli.mjs spikes/phase8/guidance.ts`.
+
+Four more in `spikes/phase8/` try walls and doors on one map. All of them print counts only, but the files they write are spoilers: write them to `data/`.
+
+- `npx tsx spikes/phase8/walls-original.ts <pdf> <start of hash> <out.png> <first page> <last page> [area as JSON]` takes one picture as it is printed out of those pages. The hash and the area are in the table `adventure_maps`.
+- `node spikes/phase8/walls-trace.mjs <picture> <pixels a square> <walls.json> <overlay.jpg>` traces walls by brightness alone.
+- `npx tsx --env-file=.env spikes/phase8/walls-ask.ts <picture> <answer.json>` asks the model in `GM_MODEL` for the rooms and doors. **It uses tokens:** about 13,000 in and 6,000 to 13,000 out for each map.
+- `node spikes/phase8/walls-build.mjs <picture> <answer.json> <pixels a square> <walls.json> <overlay.jpg>` makes walls and doors of that answer, draws them over the picture and counts the rooms that can be reached.
 
 ## Layout
 
 - `shared/`: the messages between service and module, as Zod schemas. To add a command, add an entry to `shared/src/commands.ts`.
 - `mapgen/`: the map generator: lays out a dungeon from a description of its rooms and draws it.
-- `service/`: the Node service: the keeper that holds the DM's browser (`keeper/`), the DM's turns, prompt, tools and model providers (`dm/`), the map library (`maps/`), painted maps (`paint/`), and the database (`db/`).
+- `service/`: the Node service: the keeper that holds the DM's browser (`keeper/`), the DM's turns, prompt, tools and model providers (`dm/`), the map library (`maps/`), the import of adventures (`adventure/`), painted maps (`paint/`), and the database (`db/`).
 - `module/`: the Foundry module.
 - `art/`: generated art that is committed, so far painted maps.
 - `.claude/skills/`: the `/prepare-session` command.
 - `e2e/`: tests that drive the real Foundry.
 - `scripts/`: helpers for the npm scripts.
-- `spikes/`: throwaway experiments of phases 0 and 7, outside the workspaces and the checks.
+- `spikes/`: throwaway experiments of phases 0, 7 and 8, outside the workspaces and the checks.
 
 ## Licences
 

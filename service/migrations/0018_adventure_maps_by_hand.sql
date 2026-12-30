@@ -1,0 +1,1 @@
+ALTER TABLE "adventure_maps" ADD COLUMN "by_hand" jsonb;

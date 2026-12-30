@@ -1,5 +1,5 @@
 import {
-  type CommandData, type Creature, type CreatureKind, type Fight, type Fighter, type HpChange, LIMITS, MODULE_ID, clip, creatureSchema, mapFileSchema, fightSchema,
+  type CommandData, type Creature, type CreatureKind, type Fight, type Fighter, type HpChange, LIMITS, MODULE_ID, clip, creatureSchema, mapFileSchema, wallPlaceSchema, fightSchema,
 } from '@dungeon/shared';
 import { Rejection } from './rejection';
 
@@ -84,11 +84,15 @@ export const SECRET_DOOR = 2;
 export const CLOSED = 0;
 export const LOCKED = 2;
 /** A square that touches the middle of a wall. */
-export function besideWall(scene: FoundryScene, { c: [fromX = 0, fromY = 0, toX = 0, toY = 0] }: FoundryWall) {
+export function besideWall(scene: FoundryScene, { c: [fromX = 0, fromY = 0, toX = 0, toY = 0] }: Pick<FoundryWall, 'c'>) {
   return squares(scene).under({ x: (fromX + toX) / 2, y: (fromY + toY) / 2 });
 }
 const doorsThat = (scene: FoundryScene, which: (wall: FoundryWall) => boolean) =>
   [...scene.walls].filter(which).slice(0, LIMITS.creatures).map((wall) => ({ id: wall.id, at: besideWall(scene, wall) }));
+
+/** Where the doors are that everyone sees. */
+const doorPlaces = (scene: FoundryScene) =>
+  [...scene.walls].filter(({ door }) => door === DOOR).map(({ c }) => wallPlaceSchema.safeParse(c).data).filter((place) => place !== undefined).slice(0, LIMITS.doors);
 
 const DISPOSITIONS: Record<number, Creature['disposition']> = { [-2]: 'secret', [-1]: 'hostile', 0: 'neutral', 1: 'friendly' };
 
@@ -164,8 +168,9 @@ export function readScene(): CommandData<'read_scene'> {
     }
   });
   const creatures = readable.slice(0, LIMITS.creatures);
+  const map = scene && (mapFileSchema.safeParse(flagOf(scene, 'map')).data ?? null);
   return {
-    scene: scene && { id: scene.id, map: mapFileSchema.safeParse(flagOf(scene, 'map')).data ?? null, name: named(scene.name), columns: squares(scene).columns, rows: squares(scene).rows, perSquare: scene.grid.distance, units: unitsOf(scene), ...(scene.grid.isHexagonal && { hexes: lie(scene) }), secretDoors: doorsThat(scene, ({ door }) => door === SECRET_DOOR), lockedDoors: doorsThat(scene, ({ door, ds }) => door === DOOR && ds === LOCKED) },
+    scene: scene && { id: scene.id, map: map ?? null, ...(map && { doors: doorPlaces(scene) }), name: named(scene.name), columns: squares(scene).columns, rows: squares(scene).rows, perSquare: scene.grid.distance, units: unitsOf(scene), ...(scene.grid.isHexagonal && { hexes: lie(scene) }), secretDoors: doorsThat(scene, ({ door }) => door === SECRET_DOOR), lockedDoors: doorsThat(scene, ({ door, ds }) => door === DOOR && ds === LOCKED) },
     scenes: [...game.scenes].slice(0, LIMITS.creatures).map(({ id, name }) => ({ id, name: named(name) })),
     creatures,
     leftOut: everyone.size - creatures.length,

@@ -305,6 +305,80 @@ describe('a secret door that is found', () => {
   });
 });
 
+describe('a secret door of a map that is in no way in its walls', () => {
+  const map = { 'claude-dungeon-master': { map: `${'0a'.repeat(16)}.webp` } };
+  type C = [number, number, number, number];
+  type Way = { open: C[]; add: C[]; door: C };
+  function vault(walls: { c: number[]; door?: number; sight?: number }[]) {
+    const scene = makeScene({ flags: map, walls });
+    stubWorld({ scenes: [scene] });
+    return { scene, sceneId: scene.id, now: () => [...as(scene).walls].map(({ c, door }) => (door ? `door ${c.join()}` : c.join())).sort() };
+  }
+  /** A way of 100 pixels through a wall between x = 900 and x = 1000. */
+  const wayAt = (y: number): Way => ({
+    open: [[900, y, 900, y + 100], [1_000, y, 1_000, y + 100]],
+    add: [[900, y, 950, y], [950, y, 1_000, y], [900, y + 100, 950, y + 100], [950, y + 100, 1_000, y + 100]],
+    door: [950, y, 950, y + 100],
+  });
+  const FACES = [{ c: [900, 1_000, 900, 400] }, { c: [1_000, 400, 1_000, 1_000] }, { c: [500, 400, 900, 400] }];
+  const [one, other] = [wayAt(500), wayAt(800)];
+  const adds = (...ways: Way[]) => ways.flatMap(({ add, door }) => [...add.map(String), `door ${door.join()}`]);
+  const WITH_ONE = [...adds(one), '500,400,900,400', '900,1000,900,600', '900,500,900,400', '1000,400,1000,500', '1000,600,1000,1000'].sort();
+
+  it('is given a way through the walls when it is found, and once', async () => {
+    const { scene, sceneId, now } = vault(FACES);
+    expect(await revealDoor({ sceneId, ...one })).toEqual({ at: { col: 4, row: 1 }, locked: false });
+    expect(now()).toEqual(WITH_ONE);
+    const calls = [scene.createEmbeddedDocuments.mock.calls.length, scene.deleteEmbeddedDocuments.mock.calls.length];
+    expect(await revealDoor({ sceneId, ...one })).toEqual({ at: { col: 4, row: 1 }, locked: false });
+    expect(now()).toEqual(WITH_ONE);
+    expect([scene.createEmbeddedDocuments.mock.calls.length, scene.deleteEmbeddedDocuments.mock.calls.length]).toEqual(calls);
+  });
+
+  it.each([[[one, other]], [[other, one]]])('may be one of several in a wall, in any order', async (ways) => {
+    const { sceneId, now } = vault(FACES);
+    for (const way of ways) await revealDoor({ sceneId, ...way });
+    expect(now()).toEqual([...adds(one, other), '500,400,900,400', '900,1000,900,900', '900,800,900,600', '900,500,900,400', '1000,400,1000,500', '1000,600,1000,800', '1000,900,1000,1000'].sort());
+  });
+
+  it('is finished if Foundry stopped before the old walls were gone, and never leaves a hole until then', async () => {
+    const { scene, sceneId, now } = vault(FACES);
+    scene.deleteEmbeddedDocuments.mockRejectedValueOnce(new Error('gone'));
+    await expect(revealDoor({ sceneId, ...one })).rejects.toThrow('gone');
+    // All that is new came first.
+    expect(now()).toEqual(expect.arrayContaining([...WITH_ONE, '900,1000,900,400', '1000,400,1000,1000']));
+    expect(await revealDoor({ sceneId, ...one })).toMatchObject({ locked: false });
+    expect(now()).toEqual(WITH_ONE);
+  });
+
+  it('is finished also if the door alone is there', async () => {
+    const { sceneId, now } = vault([...FACES, { c: [950, 600, 950, 500], door: 1 }]);
+    await revealDoor({ sceneId, ...one });
+    expect(now()).toEqual(WITH_ONE.map((wall) => (wall.startsWith('door') ? 'door 950,600,950,500' : wall)).sort());
+  });
+
+  it('leaves what is kept of a wall as that was, and doors alone', async () => {
+    const { scene, sceneId, now } = vault([{ c: [900, 400, 900, 1_000], sight: 30 }, { c: [1_000, 400, 1_000, 1_000], door: 1 }]);
+    await revealDoor({ sceneId, ...one });
+    expect(now()).toContain('door 1000,400,1000,1000');
+    expect(scene.createEmbeddedDocuments.mock.calls[0]?.[1]).toContainEqual(expect.objectContaining({ c: [900, 400, 900, 500], sight: 30 }));
+  });
+
+  it('has to be there', async () => {
+    const { scene, sceneId } = vault([{ c: [500, 400, 900, 400] }]);
+    await expect(revealDoor({ sceneId, ...one })).rejects.toThrow(Rejection);
+    await expect(revealDoor({ sceneId: 'scene99999999999', ...one })).rejects.toThrow(Rejection);
+    expect(scene.createEmbeddedDocuments).not.toHaveBeenCalled();
+  });
+
+  it('is told of, as all doors that everyone sees, when the scene is read, but not on a scene of another kind', async () => {
+    vault([{ c: [500, 400, 600, 400] }, { c: [900, 400, 900, 500], door: 1 }, { c: [1, 2, 3, 4], door: 2 }]);
+    expect((await readSceneWithLabels(from(GOBLIN))).scene?.doors).toEqual([[900, 400, 900, 500]]);
+    stubWorld({ scenes: [makeScene({ walls: [{ c: [900, 400, 900, 500], door: 1 }] })] });
+    expect((await readSceneWithLabels(from(GOBLIN))).scene).not.toHaveProperty('doors');
+  });
+});
+
 describe('a locked door', () => {
   function cellar(door: number, ds: number) {
     const scene = makeScene({ walls: [{ c: [500, 400, 600, 400] }, { c: [900, 400, 900, 500], door, ds }] });
@@ -381,6 +455,13 @@ describe('a map from the library', () => {
     expect(canvas.scene?.id).toBe(shown.id);
     // The user's own scene is left as it was.
     expect(inn).toMatchObject({ name: 'Inn', flags: {} });
+  });
+
+  it('has squares of as many feet as the map says, and its lights reach as many squares', async () => {
+    const { create } = stubWorld({ scenes: [makeScene()] });
+    served();
+    await activateScene({ map: { ...map, feet: 10 } }, from(GOBLIN));
+    expect(create.scene.mock.calls[0]?.[0]).toMatchObject({ grid: { distance: 10, units: 'ft' }, lights: [{ config: { dim: 40, bright: 20 } }] });
   });
 
   it('is made once, however often it is shown, and though the record of that was lost', async () => {

@@ -125,6 +125,18 @@ describe('the Agent SDK provider', () => {
     expect(existsSync(options?.cwd ?? '')).toBe(false);
   });
 
+  it('sends pictures before the words', async () => {
+    const { query, calls } = fakeQuery([init(), result()]);
+    await provider({ query }).run(request({ images: [{ mediaType: 'image/jpeg', data: Buffer.from('dots') }] }));
+    const sent: object[] = [];
+    for await (const message of calls[0]?.prompt as AsyncIterable<object>) sent.push(message);
+    expect(sent).toEqual([{
+      type: 'user',
+      parent_tool_use_id: null,
+      message: { role: 'user', content: [{ type: 'image', source: { type: 'base64', media_type: 'image/jpeg', data: Buffer.from('dots').toString('base64') } }, { type: 'text', text: 'the state' }] },
+    }]);
+  });
+
   // A plan is long, and takes many searches.
   it('gives a planning turn more effort, room and turns', async () => {
     const { query, calls } = fakeQuery([init(), result()]);
@@ -295,5 +307,245 @@ describe('the Agent SDK provider', () => {
     ['the model refuses', [init(), result({ stop_reason: 'refusal' })], /refusal/],
   ])('fails when %s', async (_why, messages, expected) => {
     await expect(provider(fakeQuery(messages)).run(request())).rejects.toThrow(expected);
+  });
+});
+
+/** What the program tells the server of a call: which part of the response it is. */
+type Call = (id: string, text?: string) => Promise<unknown>;
+
+describe('a run that is over once a call was accepted', () => {
+  const noted = (id: string) => ({ type: 'tool_use', id, name: 'mcp__game__add_gm_note', input: { text: id } });
+  /** A response with this call, in two parts: up to where the call is complete, and its end with what it used. */
+  const calling = (id: string) => {
+    const all = response(id, 'I note it.', noted(id));
+    return { call: all.slice(0, -2), end: all.slice(-2) };
+  };
+  const once = { inputTokens: 10, outputTokens: 5, cacheReadTokens: 20, cacheWriteTokens: 0 };
+  const twice = { inputTokens: 20, outputTokens: 10, cacheReadTokens: 40, cacheWriteTokens: 0 };
+  const forever = () => new Promise(() => {});
+
+  /** A query that calls the tools as Claude Code does. Once aborted it ends, as the real one. */
+  function playing(play: (call: Call) => AsyncGenerator<object>, interrupt: () => Promise<unknown> = () => Promise.resolve()) {
+    const seen: { options?: Options; answers: unknown[]; closed: boolean; interrupted: 'before it was closed' | 'too late' | undefined } = { answers: [], closed: false, interrupted: undefined };
+    const query = ((params: Parameters<QueryFn>[0]) => {
+      seen.options = params.options;
+      const stopped = new Promise<IteratorResult<object>>((resolve) => {
+        params.options.abortController?.signal.addEventListener('abort', () => resolve({ done: true, value: undefined }));
+      });
+      const connected = (async () => {
+        const server = params.options.mcpServers?.game as unknown as { instance: { connect: (transport: unknown) => Promise<void> } };
+        const [ours, theirs] = InMemoryTransport.createLinkedPair();
+        const client = new Client({ name: 'test', version: '1' });
+        await server.instance.connect(theirs);
+        await client.connect(ours);
+        return client;
+      })();
+      const messages = play(async (id, text = id) => {
+        const answer = await (await connected).callTool({ name: 'add_gm_note', arguments: { text }, _meta: { 'claudecode/toolUseId': id } });
+        seen.answers.push(answer);
+        return answer;
+      });
+      return {
+        interrupt: () => {
+          seen.interrupted = params.options.abortController?.signal.aborted ? 'too late' : 'before it was closed';
+          return interrupt();
+        },
+        [Symbol.asyncIterator]: () => ({
+          next: () => Promise.race([messages.next(), stopped]),
+          return: () => {
+            seen.closed = true;
+            return Promise.resolve({ done: true, value: undefined });
+          },
+        }),
+      };
+    }) as unknown as QueryFn;
+    return { query, seen };
+  }
+  const refusing = (...refused: string[]) =>
+    vi.fn((_name: string, input: unknown) => Promise.resolve({ content: '{}', isError: refused.includes((input as { text: string }).text) }));
+  /** Runs it, and gives what was recorded. */
+  async function play(steps: (call: Call) => AsyncGenerator<object>, over: Partial<DmRequest> = {}) {
+    const recordUsage = vi.fn<DmRequest['recordUsage']>();
+    const made = request({ once: true, callTool: refusing('bad'), ...over, recordUsage });
+    const { query, seen } = playing(steps);
+    const text = await provider({ query, patienceMs: 60 }).run(made);
+    // Nothing comes after it, and no call is still to be answered.
+    await new Promise((done) => setTimeout(done, 20));
+    expect(seen.options?.abortController?.signal.aborted).toBe(true);
+    expect(seen.closed).toBe(true);
+    expect(existsSync(seen.options?.cwd ?? '')).toBe(false);
+    return { text, answers: seen.answers, interrupted: seen.interrupted, used: recordUsage.mock.calls.map(([usage]) => usage), callTool: made.callTool };
+  }
+
+  it('ends when the call is run before the response has ended', async () => {
+    const { call, end } = calling('a');
+    const { text, answers, used } = await play(async function* (run) {
+      yield init();
+      yield* call;
+      void run('a');
+      await new Promise((done) => setTimeout(done, 10));
+      yield* end;
+      throw new Error('asked on');
+    });
+    expect({ text, answers, used }).toEqual({ text: '', answers: [], used: [{ model: 'main-model', ...once }] });
+  });
+
+  it('ends when the call is run after the response has ended', async () => {
+    const { call, end } = calling('a');
+    const { text, answers, used } = await play(async function* (run) {
+      yield init();
+      yield* call;
+      yield* end;
+      setTimeout(() => void run('a'), 10);
+      await forever();
+    });
+    expect({ text, answers, used }).toEqual({ text: '', answers: [], used: [{ model: 'main-model', ...once }] });
+  });
+
+  // Closed while a call has no answer, the program asks the model once more before it dies.
+  it('stops the turn before it closes the program', async () => {
+    const { interrupted } = await play(async function* (run) {
+      yield init();
+      yield* calling('a').call;
+      void run('a');
+      await new Promise((done) => setTimeout(done, 10));
+      yield* calling('a').end;
+      await forever();
+    });
+    expect(interrupted).toBe('before it was closed');
+  });
+
+  it.each<[string, () => Promise<unknown>]>([
+    ['fails', () => Promise.reject(new Error('closed'))],
+    ['is not answered', forever],
+  ])('ends though stopping the turn %s', async (_how, interrupt) => {
+    const made = request({ once: true });
+    const { query } = playing(async function* (run) {
+      yield init();
+      yield* calling('a').call;
+      void run('a');
+      await new Promise((done) => setTimeout(done, 10));
+      yield* calling('a').end;
+      await forever();
+    }, interrupt);
+    expect(await provider({ query, patienceMs: 60 }).run(made)).toBe('');
+    expect(made.recordUsage).toHaveBeenCalledOnce();
+  });
+
+  it('gives a refused call back to the model, and ends after the one that is accepted', async () => {
+    const [first, second] = [calling('bad'), calling('good')];
+    const { answers, used, callTool } = await play(async function* (run) {
+      yield init();
+      yield* [...first.call, ...first.end];
+      await run('bad');
+      yield toolResult;
+      yield* second.call;
+      void run('good');
+      await new Promise((done) => setTimeout(done, 10));
+      yield* second.end;
+      throw new Error('asked on');
+    });
+    expect(callTool).toHaveBeenCalledTimes(2);
+    expect(answers).toMatchObject([{ isError: true }]);
+    expect(used).toEqual([{ model: 'main-model', ...twice }]);
+  });
+
+  // The program's calls overtake its messages, which wait to be read.
+  it('waits for the use of the response with the accepted call, not of one before it', async () => {
+    const [first, second] = [calling('bad'), calling('good')];
+    const { used } = await play(async function* (run) {
+      yield init();
+      yield* [...first.call, ...first.end];
+      await run('bad');
+      void run('good');
+      await new Promise((done) => setTimeout(done, 10));
+      yield* [...second.call, ...second.end];
+      throw new Error('asked on');
+    });
+    expect(used).toEqual([{ model: 'main-model', ...twice }]);
+  });
+
+  it.each<[string, object[]]>([
+    ['the messages end', []],
+    ['a result comes', [result({ modelUsage: {} })]],
+    ['a failure comes', [result({ subtype: 'error_during_execution', is_error: true, modelUsage: {} })]],
+  ])('ends when %s without the use of the response', async (_when, messages) => {
+    const { used } = await play(async function* (run) {
+      yield init();
+      yield* calling('a').call;
+      void run('a');
+      await new Promise((done) => setTimeout(done, 10));
+      yield* messages;
+    });
+    expect(used).toEqual([{ model: 'main-model', ...once, outputTokens: 1 }]);
+  });
+
+  it('ends when the program fails after the call', async () => {
+    const { used } = await play(async function* (run) {
+      yield init();
+      yield* calling('a').call;
+      void run('a');
+      await new Promise((done) => setTimeout(done, 10));
+      throw new Error('exited with code 1');
+    });
+    expect(used).toEqual([{ model: 'main-model', ...once, outputTokens: 1 }]);
+  });
+
+  it('counts a result once', async () => {
+    const { used } = await play(async function* (run) {
+      yield init();
+      yield* calling('a').call;
+      void run('a');
+      await new Promise((done) => setTimeout(done, 10));
+      yield result();
+    });
+    expect(used).toEqual([{ model: 'main-model', inputTokens: 1, outputTokens: 2, cacheReadTokens: 3, cacheWriteTokens: 4 }]);
+  });
+
+  it('ends when nothing more comes of a response that broke off', async () => {
+    const { used } = await play(async function* (run) {
+      yield init();
+      yield* calling('a').call;
+      void run('a');
+      await forever();
+    });
+    expect(used).toEqual([{ model: 'main-model', ...once, outputTokens: 1 }]);
+  });
+
+  it('can be called off while it waits for the use', async () => {
+    const controller = new AbortController();
+    const made = request({ once: true, signal: controller.signal });
+    const { query } = playing(async function* (run) {
+      yield init();
+      yield* calling('a').call;
+      void run('a');
+      setTimeout(() => controller.abort(), 20);
+      await forever();
+    });
+    await expect(provider({ query, patienceMs: 5_000 }).run(made)).rejects.toThrow(/abort/i);
+    expect(made.recordUsage).toHaveBeenCalledOnce();
+  });
+
+  it('goes on after an accepted call without the flag', async () => {
+    const { text, answers, used } = await play(async function* (run) {
+      yield init();
+      yield* response('a', noted('a'));
+      await run('a');
+      yield* response('b', 'Done.');
+      yield result();
+    }, { once: false });
+    expect(text).toBe('Done.');
+    expect(answers).toHaveLength(1);
+    expect(used).toHaveLength(1);
+  });
+
+  // An hour costs more to write, and nothing reads it that late.
+  it.each([[true, '5m'], [undefined, '1h']] as const)('has the cache last as long as it is of use, with the flag %s', async (flag, ttl) => {
+    const { query, calls } = fakeQuery([init(), result()]);
+    await provider({ query, env: {} }).run(request({ breaks: [4], ...(flag && { once: flag }) }));
+    expect(calls[0]?.options.env).toMatchObject({ CLAUDE_CODE_PROMPT_CACHE_TTL: ttl });
+    const sent: object[] = [];
+    for await (const message of calls[0]?.prompt as AsyncIterable<object>) sent.push(message);
+    expect(sent).toMatchObject([{ message: { content: [{ cache_control: { type: 'ephemeral', ttl } }, {}] } }]);
   });
 });

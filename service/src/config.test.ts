@@ -2,7 +2,7 @@ import { readFileSync } from 'node:fs';
 import { parseEnv as parseDotEnv } from 'node:util';
 import { LIMITS } from '@dungeon/shared';
 import { describe, expect, it } from 'vitest';
-import { loadConfig, loadDatabaseUrl, loadPaintConfig, loadTestDatabaseUrl } from './config';
+import { loadConfig, loadDatabaseUrl, loadLookConfig, loadPaintConfig, loadTestDatabaseUrl } from './config';
 
 const TOKEN = '0123456789abcdef0123456789abcdef';
 const example = parseDotEnv(readFileSync(new URL('../../.env.example', import.meta.url), 'utf8'));
@@ -79,6 +79,13 @@ describe('loadConfig', () => {
     }
     expect(message).toMatch(/BRIDGE_TOKEN.*DATABASE_URL|DATABASE_URL.*BRIDGE_TOKEN/);
     expect(message).not.toContain('secret');
+  });
+});
+
+describe('loadLookConfig', () => {
+  it('needs only the database and the model that plays', () => {
+    expect(loadLookConfig({ DATABASE_URL: env.DATABASE_URL, GM_MODEL: 'a', PLAN_MODEL: 'b' })).toEqual({ databaseUrl: env.DATABASE_URL, gm: { provider: 'agent-sdk', model: 'a', apiKey: undefined } });
+    expect(() => loadLookConfig({ DATABASE_URL: env.DATABASE_URL, GM_PROVIDER: 'anthropic-api' })).toThrow(/ANTHROPIC_API_KEY/);
   });
 });
 

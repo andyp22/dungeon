@@ -50,7 +50,7 @@ function table(items: FoundryItem[], squaresAway = 1, blocks?: (from: FoundryPoi
     }
   }
   stubGlobal('CONFIG', { ...CONFIG, Dice: { D20Roll: Rolled, DamageRoll: Rolled } });
-  return { goblin: own, hero, id: `${cave.id}.${token.id}` };
+  return { goblin: own, hero, cave: scene, id: `${cave.id}.${token.id}` };
 }
 const use = async (creatureId: string, changes: Partial<CommandArgs<'use_item'>> = {}) => {
   const result = await useItem({ creatureId, item: 'scimitar', targets: [], advantage: 'normal', roll: true, ...changes });
@@ -141,6 +141,13 @@ describe('an attack', () => {
     const { id, hero } = table([holding([hit])], 3);
     await expect(use(id, { targets: [hero.id] })).rejects.toThrow(/15 feet away.*5/);
     expect(hit.use).not.toHaveBeenCalled();
+  });
+
+  // One square is one step, however large. Whoever stands in the next one can be hit.
+  it.each([[1, 5], [2, 15]])('counts %i squares of 10 feet as %i', async (squares, feet) => {
+    const { id, hero, cave } = table([holding([activity()], {}, { range: { value: null, long: null, reach: 20, units: 'ft' } })], squares);
+    cave.grid.distance = 10;
+    expect((await use(id, { targets: [hero.id] })).targets[0]).toMatchObject({ feet });
   });
 
   it('throws a weapon that can be thrown, at a disadvantage from far away', async () => {

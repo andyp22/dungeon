@@ -10,6 +10,8 @@ export const MAPS_FOLDER = 'assets/claude-dungeon-master/maps';
 export const mapFileSchema = z.string().regex(/^[a-f0-9]{32}\.(png|jpg|webp)$/);
 
 const pixel = z.int().min(-100_000).max(100_000);
+/** Where a wall is: its two ends, in pixels of the scene. */
+export const wallPlaceSchema = z.tuple([pixel, pixel, pixel, pixel]);
 
 /**
  * What a scene of a map is made of. Every player's client is sent all of it, so it holds no name,
@@ -20,8 +22,10 @@ export const mapSceneSchema = z.strictObject({
   width: z.int().min(1).max(MAP_LIMITS.squares * MAP_LIMITS.maxGrid),
   height: z.int().min(1).max(MAP_LIMITS.squares * MAP_LIMITS.maxGrid),
   gridSize: z.int().min(MAP_LIMITS.minGrid).max(MAP_LIMITS.maxGrid),
+  /** The side of a square in the world of the game. 5 if it is not given. */
+  feet: z.number().min(1).max(1_000).optional(),
   walls: z.array(z.strictObject({
-    c: z.tuple([pixel, pixel, pixel, pixel]),
+    c: wallPlaceSchema,
     /** `object`: the outline of something that hides what is behind it, and can be walked past. */
     /** `secret`: a door that players see as wall. `locked`: one they see and cannot open. */
     kind: z.enum(['wall', 'door', 'window', 'object', 'secret', 'locked']),

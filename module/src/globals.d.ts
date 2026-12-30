@@ -270,6 +270,7 @@ interface FoundryWall {
   /** `CONST.WALL_DOOR_STATES`: 0 closed, 1 open, 2 locked. */
   ds: number;
   update(changes: { door: number } | { ds: number }): Promise<unknown>;
+  toObject(): Record<string, unknown>;
 }
 
 interface FoundryScene {
@@ -297,7 +298,8 @@ interface FoundryScene {
   activate(): Promise<unknown>;
   createEmbeddedDocuments(type: 'Token', data: object[], options: { keepId: true }): Promise<FoundryToken[]>;
   createEmbeddedDocuments(type: 'Drawing', data: object[], options: { keepId: true }): Promise<unknown[]>;
-  deleteEmbeddedDocuments(type: 'Token', ids: string[]): Promise<unknown[]>;
+  createEmbeddedDocuments(type: 'Wall', data: object[]): Promise<unknown[]>;
+  deleteEmbeddedDocuments(type: 'Token' | 'Wall', ids: string[]): Promise<unknown[]>;
 }
 
 interface FoundryCombatant {

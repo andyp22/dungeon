@@ -1,5 +1,6 @@
 import type { Command, CommandResult, Creature, Fight, MapScene, Place, RollData, RollLacks } from '@dungeon/shared';
 import { vi } from 'vitest';
+import type { BookSection } from '../adventure/reading';
 import { type Maps, MapProblem, type NameFor } from '../maps/library';
 import type { Agreement } from './campaign';
 import type { DoneAction, DrawnMap, Exchange, GameChanges, GameEvent, Npc, KnownPlace, OpenStep, SavedPlan, SettledStep, Step } from '../db/store';
@@ -24,6 +25,8 @@ export function mapLibrary() {
   return {
     search: vi.fn<Maps['search']>(() => Promise.resolve({ maps: [{ map: 'cellar.dd2vtt', squares: '4 x 2', walls: true }], total: 1, pages: 1 })),
     rooms: vi.fn<Maps['rooms']>(() => Promise.resolve(undefined)),
+    known: vi.fn<Maps['known']>(() => Promise.resolve(undefined)),
+    scale: vi.fn<Maps['scale']>(() => Promise.resolve(undefined)),
     has: vi.fn((id: string) => Promise.resolve(id === 'cellar.dd2vtt')),
     scene: vi.fn(async (id: string, nameFor: NameFor) => {
       if (id !== 'cellar.dd2vtt') throw new MapProblem('There is no map with that id. Find one with search_maps');
@@ -56,6 +59,11 @@ export function memory() {
     saved: null as SavedPlan | null,
     plan: vi.fn(() => Promise.resolve(store.saved)),
     places: (limit: number) => Promise.resolve(places.slice(-limit)),
+    /** Of the imported adventure that the campaign runs, if it runs one. */
+    book: [] as BookSection[],
+    bookSections: () => Promise.resolve(store.book),
+    /** The names of the imported adventures. */
+    imported: [] as string[],
     mapFile: vi.fn((_hash: string, kind: string) => Promise.resolve(`${'0'.repeat(32)}.${kind}`)),
     found: [] as string[],
     drawn: [] as DrawnMap[],
@@ -89,6 +97,7 @@ export function memory() {
           return Promise.resolve(name);
         },
         startCampaign: (agreement) => {
+          if (agreement.book !== undefined && !store.imported.includes(agreement.book)) return Promise.resolve('unknown book');
           const first = !store.agreed;
           store.agreed ??= agreement;
           return Promise.resolve(first);
@@ -144,7 +153,7 @@ export function memory() {
 export function module() {
   const applied = new Map<string, unknown>();
   const creatures: Creature[] = [TORDEK, MIALEE, MIRA, ...GOBLINS];
-  const state = { fight: null as Fight | null, scene: { id: SCENE, name: 'Cave', columns: 20, rows: 15, perSquare: 5, units: 'ft', map: null as string | null, secretDoors: [] as { id: string; at: Place }[], lockedDoors: [] as { id: string; at: Place }[], labels: undefined as { id: string; text: string; at: Place; shown: boolean }[] | undefined, hexes: undefined as string | undefined } };
+  const state = { fight: null as Fight | null, scene: { id: SCENE, name: 'Cave', columns: 20, rows: 15, perSquare: 5, units: 'ft', map: null as string | null, secretDoors: [] as { id: string; at: Place }[], lockedDoors: [] as { id: string; at: Place }[], doors: undefined as [number, number, number, number][] | undefined, labels: undefined as { id: string; text: string; at: Place; shown: boolean }[] | undefined, hexes: undefined as string | undefined } };
   const answers: Record<string, (args: never) => unknown> = {
     read_characters: () => ({ characters: [], leftOut: 0 }),
     read_scene: () => ({ scene: state.scene, scenes: [{ id: SCENE, name: 'Cave' }], creatures, leftOut: 0, fight: state.fight }),

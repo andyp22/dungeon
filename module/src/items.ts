@@ -33,12 +33,17 @@ function findActivity(item: FoundryItem, activities: DnD5eActivity[], wanted: st
   return activity;
 }
 
-/** How far apart two tokens are, from edge to edge, with diagonals counted as 5 feet. */
+/**
+ * How far apart two tokens are, from edge to edge, with a diagonal counted as one square. Who stands in
+ * the next square is beside you however large the squares are, or no sword would reach on a map of 10 feet a square.
+ */
 function feetBetween(a: FoundryToken | null, b: FoundryToken | null): number | null {
   if (!a || !b || a.parent.id !== b.parent.id) return null;
   const [one, other] = [placeOf(a), placeOf(b)];
   const gap = (from: number, wide: number, to: number, otherWide: number) => Math.max(0, to - (from + wide) + 1, from - (to + otherWide) + 1);
-  return Math.max(gap(one.col, a.width, other.col, b.width), gap(one.row, a.height, other.row, b.height)) * a.parent.grid.distance;
+  const away = Math.max(gap(one.col, a.width, other.col, b.width), gap(one.row, a.height, other.row, b.height));
+  const { distance } = a.parent.grid;
+  return away && (away - 1) * distance + Math.min(5, distance);
 }
 
 interface Reach {

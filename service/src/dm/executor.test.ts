@@ -38,9 +38,39 @@ const json = ({ content }: { content: string }) => JSON.parse(content) as Record
 it('offers the tools of this phase', () => {
   expect(TOOLS.map(({ name }) => name).sort()).toEqual([
     'activate_scene', 'add_gm_note', 'apply_damage', 'complete_chapter', 'create_companion', 'create_map', 'end_combat', 'find_clue', 'grant_reward', 'heal', 'list_compendiums', 'move_token', 'next_turn',
-    'pause_fight', 'plan_campaign', 'rate_encounter', 'read_characters', 'read_compendium', 'read_creature', 'read_encounter', 'read_place', 'read_scene', 'remove_monsters', 'request_roll', 'rest_companion', 'reveal_label', 'reveal_secret_door', 'roll_npc', 'roll_table', 'save_place', 'search_compendium', 'search_maps', 'set_condition',
+    'pause_fight', 'plan_campaign', 'rate_encounter', 'read_adventure', 'read_characters', 'read_compendium', 'read_creature', 'read_encounter', 'read_place', 'read_scene', 'remove_monsters', 'request_roll', 'rest_companion', 'reveal_label', 'reveal_secret_door', 'roll_npc', 'roll_table', 'save_place', 'search_adventure', 'search_compendium', 'search_maps', 'set_condition',
     'spawn_tokens', 'start_campaign', 'start_combat', 'unlock_door', 'update_npc', 'use_item',
   ]);
+});
+
+describe('the imported adventure', () => {
+  const file = 'ab'.repeat(32);
+  const section = { file, role: 'book' as const, number: 4, title: 'The Gate', above: [], also: [], page: 2, lastPage: 2, text: 'A made-up gate.' };
+  const ref = `${file.slice(0, 12)}:4`;
+
+  it('is searched and read from the records, with nothing sent to Foundry and nothing kept', async () => {
+    store.book = [section];
+    const { call } = executor();
+    expect(json(await call('search_adventure', { query: 'gate' }))).toMatchObject({ hits: [{ section: ref, title: 'The Gate' }], total: 1 });
+    expect(json(await call('read_adventure', { section: ref }))).toMatchObject({ text: 'A made-up gate.', page: 1, pages: 1 });
+    expect(foundry.execute).not.toHaveBeenCalled();
+    expect(store.rows).toEqual([]);
+    expect(store.events).toEqual([]);
+  });
+
+  it('is none when the campaign runs none', async () => {
+    const answer = await executor().call('search_adventure', { query: 'gate' });
+    expect(answer.isError).toBe(true);
+    expect(answer.content).toMatch(/no imported adventure/);
+    expect(onFatal).not.toHaveBeenCalled();
+  });
+
+  it.each(['search_adventure', 'read_adventure'])('cannot be named by the model with %s', async (name) => {
+    store.book = [section];
+    const answer = await executor().call(name, { query: 'gate', section: ref, adventure: 'Another' });
+    expect(answer.isError).toBe(true);
+    expect(answer.content).toMatch(/Unrecognized key[^\n]*adventure/);
+  });
 });
 
 describe('a tool call', () => {
@@ -189,6 +219,32 @@ describe('starting a campaign', () => {
     expect(store.agreed).toBeNull();
   });
 
+  it('keeps the imported adventure that was chosen, by its name', async () => {
+    store.imported = ['Made Up'];
+    expect((await executor().call('start_campaign', { ...agreement, book: 'Made Up' })).isError).toBe(false);
+    expect(store.agreed).toEqual({ ...agreement, book: 'Made Up' });
+    expect(foundry.execute).not.toHaveBeenCalled();
+  });
+
+  it('does not start with a book that was not imported', async () => {
+    store.imported = ['Made Up'];
+    const { content, isError } = await executor().call('start_campaign', { ...agreement, book: 'Another' });
+    expect(isError).toBe(true);
+    expect(content).toMatch(/not started[^\n]*imported/i);
+    expect(store.agreed).toBeNull();
+    expect(store.rows).toEqual([]);
+    expect(onFatal).not.toHaveBeenCalled();
+  });
+
+  it('does not start with both a book and an installed adventure', async () => {
+    store.imported = ['Made Up'];
+    foundry.answers.read_compendium = entry('Adventure');
+    const { content, isError } = await executor().call('start_campaign', { ...agreement, book: 'Made Up', adventure: ADVENTURE });
+    expect(isError).toBe(true);
+    expect(content).toMatch(/adventure or book, not both/);
+    expect(store.agreed).toBeNull();
+  });
+
   it('needs all of the agreement', async () => {
     const { content, isError } = await executor().call('start_campaign', { ...agreement, leaveOut: undefined });
     expect(isError).toBe(true);
@@ -228,6 +284,76 @@ describe('a drawn map', () => {
     foundry.answers.activate_scene = () => ({ id: SCENE, name: 'Map 000000' });
     maps.rooms.mockResolvedValue(ROOMS);
     expect(json(await executor().call('activate_scene', { map: 'cellar.dd2vtt' }))).toMatchObject({ shown: 'Map 000000', ...ROOMS });
+  });
+
+  describe('of a book with secret doors that Foundry knows nothing of', () => {
+    const FILE_OF_BOOK = `${'e'.repeat(32)}.webp`;
+    type C = [number, number, number, number];
+    const way = (x: number) => ({ open: [[x, 0, x, 50], [x + 10, 0, x + 10, 50]] as C[], add: [[x, 0, x + 10, 0]] as C[], door: [x + 5, 0, x + 5, 50] as C });
+    const [one, two] = [way(100), way(200)];
+    const scene = (more: object = {}) => ({ ...foundry.state.scene, map: FILE_OF_BOOK, doors: [], ...more });
+    type Read = { scene: { secretDoors: { id: string; at: object }[]; rooms: object[] } };
+    const secrets = async () => (json(await executor().call('read_scene', {})) as Read).scene.secretDoors;
+    beforeEach(() => {
+      foundry.state.scene = scene();
+      foundry.answers.reveal_door = () => ({ at: { col: 2, row: 0 }, locked: false });
+      maps.known.mockImplementation((file) => Promise.resolve(file !== FILE_OF_BOOK ? undefined : {
+        secretDoors: [{ ...one, at: { col: 2, row: 0 } }, { ...two, at: { col: 4, row: 0 } }], rooms: [{ label: '12', middle: { col: 1, row: 1 } }],
+      }));
+    });
+
+    it('has the DM told of them with the scene, and of the numbered rooms', async () => {
+      const read = json(await executor().call('read_scene', {})) as Read;
+      expect(read.scene).toMatchObject({ secretDoors: [{ at: { col: 2, row: 0 } }, { at: { col: 4, row: 0 } }], rooms: [{ label: '12', middle: { col: 1, row: 1 } }] });
+      expect(new Set(read.scene.secretDoors.map(({ id }) => id)).size).toBe(2);
+      // Neither the file nor pixels say anything to the model.
+      expect(JSON.stringify(read)).not.toMatch(/eeee|"open"|"door"|\[\[/);
+      foundry.state.scene = scene({ map: `${'f'.repeat(32)}.webp` });
+      expect(await secrets()).toEqual([]);
+    });
+
+    it('has the DM told of the ways that the map does not show apart from them, and one opened like them', async () => {
+      const gate = way(300);
+      maps.known.mockResolvedValue({ secretDoors: [{ ...one, at: { col: 2, row: 0 } }], unmarkedWays: [{ ...gate, at: { col: 6, row: 0 }, between: ['12', '13'] }], rooms: [] });
+      type Ways = { scene: { secretDoors: object[]; unmarkedWays?: { id: string }[] } };
+      const read = async () => (json(await executor().call('read_scene', {})) as Ways).scene;
+      const { secretDoors, unmarkedWays } = await read();
+      expect(secretDoors).toHaveLength(1);
+      expect(unmarkedWays).toEqual([{ id: expect.any(String) as string, at: { col: 6, row: 0 }, between: ['12', '13'] }]);
+      expect(json(await executor().call('reveal_secret_door', { door: unmarkedWays?.[0]?.id }))).toMatchObject({ locked: false });
+      expect(foundry.sent('reveal_door')).toMatchObject([{ args: { sceneId: SCENE, ...gate } }]);
+      foundry.state.scene = scene({ doors: [gate.door] });
+      expect(await read()).not.toHaveProperty('unmarkedWays');
+    });
+
+    it('has one that is found given its way through the walls, once, and no longer lists it', async () => {
+      const [, door] = await secrets();
+      const find = ['reveal_secret_door', { door: door?.id }] as const;
+      expect(json(await executor().call(...find))).toMatchObject({ at: { col: 2, row: 0 }, locked: false });
+      expect(foundry.sent('reveal_door')).toEqual([{ id: 'turn-t-1', name: 'reveal_door', args: { sceneId: SCENE, ...two } }]);
+      // What a recap tells the players.
+      expect(store.events).toEqual([{ kind: 'door_found', data: {}, hidden: false }]);
+      foundry.state.scene = scene({ doors: [two.door] });
+      expect(await secrets()).toMatchObject([{ at: { col: 2, row: 0 } }]);
+      expect(json(await executor().call(...find))).toMatchObject({ alreadyDone: true });
+      store.rows.length = 0;
+      expect((await executor().call(...find)).content).toMatch(/no secret door/i);
+      expect(foundry.sent('reveal_door')).toHaveLength(1);
+    });
+
+    it('has the DM told of its rooms when it is put on the table, and not of the doors', async () => {
+      foundry.answers.activate_scene = () => ({ id: SCENE, name: 'Map 000000' });
+      maps.scene.mockImplementation(() => Promise.resolve({ file: FILE_OF_BOOK, ...MAP_SCENE }));
+      expect(json(await executor().call('activate_scene', { map: 'book:1' }))).toEqual({ shown: 'Map 000000', map: 'book:1', rooms: [{ label: '12', middle: { col: 1, row: 1 } }], note: expect.stringMatching(/say where/) as string });
+      expect(JSON.stringify(foundry.execute.mock.calls)).not.toMatch(/"12"|secret/);
+    });
+  });
+
+  it('of a book is said to have no place to begin only if it has none', async () => {
+    foundry.answers.activate_scene = () => ({ id: SCENE, name: 'Map 000000' });
+    maps.known.mockImplementation(() => Promise.resolve({ secretDoors: [], rooms: [] }));
+    maps.scene.mockImplementation(() => Promise.resolve({ file: `${'e'.repeat(32)}.webp`, ...MAP_SCENE, start: { col: 1, row: 1 } }));
+    expect(json(await executor().call('activate_scene', { map: 'book:1' }))).not.toHaveProperty('note');
   });
 
   it('tells which of its doors are still locked or secret when the scene is read', async () => {

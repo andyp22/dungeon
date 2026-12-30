@@ -1,7 +1,7 @@
 import type Anthropic from '@anthropic-ai/sdk';
 import { z } from 'zod';
 import { createNarration } from './narration';
-import { type DmProvider, type DmRequest, type DmTool, PLANNING, PLAY, type TokenCounts, contextBlocks } from './types';
+import { type DmProvider, type DmRequest, type DmTool, PLANNING, PLAY, type TokenCounts, contentOf } from './types';
 
 type Params = Parameters<Anthropic['beta']['messages']['stream']>[0];
 type Message = Anthropic.Beta.BetaMessage;
@@ -71,7 +71,7 @@ export function createAnthropicProvider(client: StreamingClient): DmProvider {
   async function run(request: DmRequest): Promise<string> {
     const narration = createNarration();
     const tools = request.tools.map(toolParam);
-    const messages: Params['messages'] = [{ role: 'user', content: request.breaks?.length ? contextBlocks(request) : request.context }];
+    const messages: Params['messages'] = [{ role: 'user', content: contentOf(request) }];
 
     const { maxTokens, maxRounds, effort } = request.planning ? PLANNING : PLAY;
     for (let round = 0; round < maxRounds; round++) {
@@ -102,12 +102,15 @@ export function createAnthropicProvider(client: StreamingClient): DmProvider {
       if (reason === 'pause_turn') continue;
       narration.clear();
 
+      let accepted = false;
       const results: Anthropic.Beta.BetaToolResultBlockParam[] = [];
       for (const block of content) {
         if (block.type !== 'tool_use') continue;
         const outcome = await request.callTool(block.name, block.input);
         results.push({ type: 'tool_result', tool_use_id: block.id, content: outcome.content, is_error: outcome.isError });
+        accepted ||= !outcome.isError;
       }
+      if (request.once && accepted) return narration.text();
       messages.push({ role: 'user', content: results });
     }
     throw new Error('The model took too long to finish');

@@ -5,6 +5,7 @@
 import { MAP_LIMITS, type MapScene } from '@dungeon/shared';
 import { readFile, stat } from 'node:fs/promises';
 import { z } from 'zod';
+import { type Place, clipped } from './clip';
 import { type Picture, pictureOf, withoutMetadata } from './picture';
 
 /** A map cannot be used or shown. The message says why. */
@@ -112,29 +113,13 @@ const bright = (written: string) => {
 function sceneOf(file: z.infer<typeof uvttSchema>): { columns: number; rows: number; scene: MapData['scene'] } {
   const { map_origin: origin, map_size: size, pixels_per_grid: pixels } = file.resolution;
   const gridSize = gridFor(pixels);
-  const pixel = ({ x, y }: Point) => [Math.round((x - origin.x) * gridSize), Math.round((y - origin.y) * gridSize)] as const;
+  const pixel = ({ x, y }: Place) => [Math.round((x - origin.x) * gridSize), Math.round((y - origin.y) * gridSize)] as const;
   const on = ({ x, y }: Point) => x >= origin.x && y >= origin.y && x <= origin.x + size.x && y <= origin.y + size.y;
-
-  /** The part of a line that lies on the map, if any does. A wall can cross all of it from outside. */
-  const clipped = (from: Point, to: Point): [Point, Point] | undefined => {
-    const [dx, dy] = [to.x - from.x, to.y - from.y];
-    let [enters, leaves] = [0, 1];
-    // For each side: how fast the line goes out over it, and how far inside it starts.
-    for (const [out, inside] of [[-dx, from.x - origin.x], [dx, origin.x + size.x - from.x], [-dy, from.y - origin.y], [dy, origin.y + size.y - from.y]] as const) {
-      if (out === 0) {
-        if (inside < 0) return undefined;
-      } else if (out < 0) enters = Math.max(enters, inside / out);
-      else leaves = Math.min(leaves, inside / out);
-    }
-    if (enters > leaves) return undefined;
-    const at = (t: number): Point => ({ x: from.x + t * dx, y: from.y + t * dy });
-    return [enters === 0 ? from : at(enters), leaves === 1 ? to : at(leaves)];
-  };
 
   const walls: MapScene['walls'] = [];
   const wall = (from: Point, to: Point, kind: MapScene['walls'][number]['kind']) => {
     // What is off the map was cut away with it.
-    const part = clipped(from, to);
+    const part = clipped(from, to, { x: origin.x, y: origin.y, width: size.x, height: size.y });
     if (!part) return;
     const [[x1, y1], [x2, y2]] = [pixel(part[0]), pixel(part[1])];
     if (x1 === x2 && y1 === y2) return;
@@ -188,9 +173,9 @@ async function pictureAt(path: string): Promise<{ image: Buffer; picture: Pictur
 }
 
 /** The scene of a picture that is so many squares large. */
-function flat({ image, picture }: { image: Buffer; picture: Picture }, columns: number, rows: number): Omit<MapData, keyof Described> {
+function flat({ image, picture }: { image: Buffer; picture: Picture }, columns: number, rows: number, feet?: number): Omit<MapData, keyof Described> {
   const gridSize = gridFor(picture.width / columns);
-  const scene = { width: Math.round(columns * gridSize), height: Math.round(rows * gridSize), gridSize, walls: [], lights: [], lit: true };
+  const scene = { width: Math.round(columns * gridSize), height: Math.round(rows * gridSize), gridSize, ...(feet !== undefined && { feet }), walls: [], lights: [], lit: true };
   return { columns, rows, picture, image: cleaned(image), scene };
 }
 
@@ -205,7 +190,7 @@ export async function readPicture(path: string, sidecar: string): Promise<MapDat
   return { ...described(about), ...flat({ image, picture }, columns, rows) };
 }
 
-/** A painted map, whose size was settled when it was saved. */
-export async function readPainted(path: string, columns: number, rows: number): Promise<MapData> {
-  return flat(await pictureAt(path), columns, rows);
+/** A picture whose size in squares is known: a painted map, or one of a book, whose edge can cut a square. */
+export async function readSized(path: string, { columns, rows, feet }: { columns: number; rows: number; feet?: number | undefined }): Promise<MapData> {
+  return flat(await pictureAt(path), columns, rows, feet);
 }
