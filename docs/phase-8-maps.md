@@ -8,7 +8,7 @@ Maps are named here by their number in the database, so that nothing is given aw
 
 ## What is wrong
 
-Looked at on 2026-12-30: 44 of the 83 maps that can be shown, with their squares drawn over them. That covers all without walls, and a cut-out of every PDF map whose squares were measured. No model was asked.
+Looked at on 2026-12-30: 64 of the 83 maps that can be shown, with their squares drawn over them: 40 whole, the others only as a cut-out of seven squares. Of the maps without walls, five were left out that are versions of others. No model was asked.
 
 | Fault | Maps | Cause |
 |---|---|---|
@@ -19,7 +19,7 @@ Looked at on 2026-12-30: 44 of the 83 maps that can be shown, with their squares
 | Never asked about walls, but needs them | About 12 pictures: a hall and three ships, and the versions of four grounds with a castle or building at the edge | Their descriptions have no word for an inside |
 | Cannot be shown at all, though made for play | 4: numbers 300, 308, 357, 378 | Marks for the DM were still found after three checks. Number 300 is probably the printed, three times sharper picture of number 34 |
 
-**What is right:** where squares were measured or given by hand, they lie on the drawn lines in every cut-out. The maps that are left without walls and are not in the table are open ground.
+**What is right:** where squares were measured or given by hand, they lie on the drawn lines in every cut-out where lines can be seen. A few cut-outs showed none. The maps that are left without walls and are not in the table are open ground.
 
 ## What is built
 
