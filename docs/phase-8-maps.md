@@ -1,6 +1,6 @@
 # Phase 8, step 6b: making a book's maps right to play on
 
-*Draft of 2026-12-30, waiting for approval. Nothing of it is built.*
+*Approved by the user on 2026-12-30, with the decisions below. Steps 1 to 4 are being built.*
 
 Goal: every map that the DM puts on the table has the right scale, has walls where something blocks the way or the view, or is plainly shown as a picture only. A new book gets there with as little work by hand as possible.
 
@@ -31,9 +31,9 @@ Each step test first, on made-up maps. Steps 1 to 4 ask the model nothing.
 4. **Buildings as solid blocks.** A building seen from its roof gets walls all round and no inside. The stored answers are used again, so the 4 maps cost nothing. Versions of the same place share an answer even if one was said to have no inside, when code can tell that they are the same.
 5. **Ask about what blocks the way outdoors.** The question to the model gets a second part: solid things such as buildings seen from above, castle walls and hedges, with their gates. It is asked for maps for play whose description names one, and for those I pick by number.
 6. **The four maps that cannot be shown.** What is left on them is looked at and painted over by hand in the corrections file. Then each has to pass its check again.
-7. **A record of what was looked at.** `adventure:maps --review` says for each map, by number only: for play or a picture, its scale and how it is known, walls or why not, and whether it was looked at since it last changed. The corrections file can also say `"use": "play"`, `"picture"` or `"never"`.
+7. **A record of what was looked at.** `adventure:maps --review` says for each map, by number only: for play or a picture, its scale and how it is known, walls or why not, and whether the build session and the user have looked at it since it last changed. The corrections file can also say `"use": "play"`, `"picture"` or `"never"`.
 
-Then the maps are gone through in rounds of about ten, those of the early chapters first. Each is opened in the test world with a character and looked at by the build session: size, squares, walls, doors. What is wrong is put right in code if it is likely in another book as well, and else in the corrections file.
+Then the maps are gone through in rounds of about ten, those of the early chapters first. Each is opened in the test world with a character and looked at by the build session: size, squares, walls, doors. What is wrong is put right in code if it is likely in another book as well, and else in the corrections file. After each round the user gets the same maps in a test world, under their numbers, with a short list of what to check. A map that either finds broken is held back until it is right.
 
 Order: 1 to 4 in one go, as they put right most of the maps at no cost. Then a hand check, then 5 to 7 and the rounds.
 
@@ -47,12 +47,12 @@ Order: 1 to 4 in one go, as they put right most of the maps at no cost. Then a h
 
 Shown again with the exact number, and asked for, before each run. No OpenArt credits. Looking at the maps uses the tokens of the build session, not those of the DM's model.
 
-## To decide
+## Decided by the user (2026-12-30)
 
-1. **Who looks at the maps?** Proposed: the build session, in the test world, so that nothing is spoiled. The user checks only maps that they have come to in play, and reports what is wrong with "the map we are on".
-2. **May the DM show a map whose scale is a guess?** Proposed: no. It is held back, or shown as a picture. The DM draws one if it needs a map for a fight.
-3. **May a model give the size of the squares?** Proposed: no. It was not tried, and a small mistake adds up over a hundred squares. A person gives it in the corrections file.
-4. **Should buildings seen from the roof be solid?** Proposed: yes. Nobody walks into them on that map: the DM shows another map for the inside.
+1. **Who looks at the maps:** the build session first, in a test world. Then the user looks at every map as well, before it is needed in play: no broken map is to turn up in the middle of a session. The user accepts seeing the maps for that. What they are called and what happens there is still not told.
+2. **The DM never shows a map whose scale is a guess.** It is held back until the scale is known.
+3. **A model does not give the size of the squares.** Where code cannot measure it, the build session works it out from the picture, and asks the user to take a look when in doubt. It then goes into the corrections file.
+4. **Buildings seen from the roof are solid.** The DM shows another map for the inside.
 
 ## Not in this step
 
@@ -65,5 +65,5 @@ Shown again with the exact number, and asked for, before each run. No OpenArt cr
 
 - No map for play has a guessed scale, and a character is 5 feet wide on all of them.
 - Every map for play has walls, or is noted as open ground or as failed with its reason.
-- All maps were looked at in the test world, and the user has played on at least one with squares of 10 feet and one with solid buildings.
+- All maps were looked at in the test world by the build session and by the user, among them at least one with squares of 10 feet and one with solid buildings.
 - `README.md` and `verifications/verification-phase-8.md` are up to date.
