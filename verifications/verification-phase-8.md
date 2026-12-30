@@ -1,6 +1,8 @@
 # Phase 8: checking adventures from PDFs by hand
 
-Phase 8 is not finished. So far this list covers only the walls and doors on the maps of an imported book (step 6a). The rest is added as it is built.
+Phase 8 is done for now, with parts left for later. This list covers only the walls and doors on the maps of an imported book (step 6a). The rest is added when it is built.
+
+**First check, 2026-12-30:** section 1 passed on a map with walls. Another map of the book had the wrong scale and no walls. The cause is known and maps are to be gone through later ([phase-8.md](../docs/phase-8.md), step 6b).
 
 Nothing here names a place or a person of the adventure. Do not open the files in `data/adventures`, `data/phase8` or `reference`, and do not expand Claude's image outputs: they are spoilers.
 
@@ -10,22 +12,22 @@ Never sign in to Foundry as the DM user, and do not look at the maps with your G
 
 ## Setup
 
-- [ ] With Foundry closed, run `npm run db:up` (Docker Desktop must be running), then `npm run db:migrate`. It should end without an error.
-- [ ] Run `npm run module:install -- E:/Foundry/UserData`. This is needed: the module and the service speak a newer protocol.
-- [ ] Start Foundry and launch a **new** `dnd5e` world: a world holds one campaign. Make the DM user and your Player user, and enable the module as usual.
-- [ ] Make your character, owned by your Player user. Run `npm start` and join as your Player user.
-- [ ] Type "What shall we play?" and choose the book adventure you imported. Say yes when the DM has summed up, and wait for the planning.
+- [x] With Foundry closed, run `npm run db:up` (Docker Desktop must be running), then `npm run db:migrate`. It should end without an error.
+- [x] Run `npm run module:install -- E:/Foundry/UserData`. This is needed: the module and the service speak a newer protocol.
+- [x] Start Foundry and launch a **new** `dnd5e` world: a world holds one campaign. Make the DM user and your Player user, and enable the module as usual.
+- [x] Make your character, owned by your Player user. Run `npm start` and join as your Player user.
+- [x] Type "What shall we play?" and choose the book adventure you imported. Say yes when the DM has summed up, and wait for the planning.
 
 ## 1. A map with walls
 
 Do these as your Player user.
 
-- [ ] Play until the DM shows a map of an inside: a building, a cave or a dungeon. If you do not want to wait for one, ask as a private note: `/w [Dungeon Master] For a test, show me a map of an inside that we would reach early. Tell me nothing about it.`
-- [ ] You should see only what your character could see from where they stand. The rest is dark.
-- [ ] Walk along a wall and into it. Your token should stop, and the wall should be where it is drawn, give or take a quarter of a square.
-- [ ] Open a door that you can see by clicking on it. You should then see into the next room and be able to walk in.
-- [ ] Close the door again. The room behind it should be out of sight.
-- [ ] The party should not have been put inside rock, or in a room by itself with no way out.
+- [x] Play until the DM shows a map of an inside: a building, a cave or a dungeon. If you do not want to wait for one, ask as a private note: `/w [Dungeon Master] For a test, show me a map of an inside that we would reach early. Tell me nothing about it.`
+- [x] You should see only what your character could see from where they stand. The rest is dark.
+- [x] Walk along a wall and into it. Your token should stop, and the wall should be where it is drawn, give or take a quarter of a square.
+- [x] Open a door that you can see by clicking on it. You should then see into the next room and be able to walk in.
+- [x] Close the door again. The room behind it should be out of sight.
+- [x] The party should not have been put inside rock, or in a room by itself with no way out.
 
 ## 2. Ways that look shut
 

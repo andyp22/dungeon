@@ -74,12 +74,24 @@ Each step test first. Branch `feat/pdf-import`, one pull request.
 4. `search_adventure` and `read_adventure`. *Done.* Sections of the other documents are attached to the book's by their titles and headings.
 5. Session zero, preparation and play instructions. *Done.*
 6. Image input for the providers; maps as scenes, including the trial of painting out. *Built; not yet run on the real files.*
-6a. Trial of walls and doors on the maps, asked for on 2026-12-29: code traces the walls, a model says where the doors, locked doors and secret doors are, and code puts them on the walls. Tried on one dungeon map first, checked by drawing the walls over the map and by reaching every room. Building it for all maps is decided after the trial, with its token cost. A map that fails the checks is shown without walls. *Trial done on 2026-12-30: it works, with the outlines of the rooms from the model too ([spikes/phase-8.md](spikes/phase-8.md)). Built on 2026-12-30 for the maps with an inside. Run on all 45 of them: 40 have walls and doors, the figures are in the same file. Not tried in Foundry yet.*
+6a. Trial of walls and doors on the maps, asked for on 2026-12-29: code traces the walls, a model says where the doors, locked doors and secret doors are, and code puts them on the walls. Tried on one dungeon map first, checked by drawing the walls over the map and by reaching every room. Building it for all maps is decided after the trial, with its token cost. A map that fails the checks is shown without walls. *Trial done on 2026-12-30: it works, with the outlines of the rooms from the model too ([spikes/phase-8.md](spikes/phase-8.md)). Built on 2026-12-30 for the maps with an inside. Run on all 45 of them: 40 have walls and doors, the figures are in the same file. First tried in Foundry on 2026-12-30: see 6b.*
+6b. **Later, needs a plan first:** go through the maps of a book one by one until each is right to play on. Asked for on 2026-12-30 after the first hand check. See "Maps: what the plan has to solve" below.
 7. Monsters from the book.
 8. Guides, text documents and picture documents.
 9. `docs/plan.md`, `verifications/verification-phase-8.md`, end-to-end test.
 
 Steps 2 to 7 give a playable adventure.
+
+**Where it stands (2026-12-30):** the user counts the phase as done for now. Steps 6b, 7, 8 and 9 are not done and are taken up later.
+
+## Maps: what the plan has to solve
+
+The first hand check showed two maps of the book. The one with walls was right. The other had the wrong scale and no walls round its buildings.
+
+- **Cause:** both faults were one. The squares drawn on that map could not be measured, so a square was guessed at 72 pixels. Without a sure scale a map is not asked about for walls either.
+- **How many:** 8 of the 83 maps that can be shown have an unknown scale, 5 of them with buildings or a settlement by their description. 20 more have a scale fit for a fight but no walls, as their description names no inside or nothing was asked. Whether those need walls has to be looked at. Of the rest, a scale that was measured can still be wrong: only some were checked by eye.
+- **The DM is told that the scale is a guess, and shows the map all the same.** To decide: hold such maps back, or show them as a picture only.
+- **To decide:** who looks at each map without spoiling the game for the player; whether a model may give the size of the squares where code cannot; how a corrected map is checked in Foundry; what each round may cost. A new book has to go through the same steps, so corrections by hand cannot be the main way.
 
 ## Not in this phase
 
