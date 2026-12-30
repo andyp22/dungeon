@@ -71,7 +71,7 @@ Each step test first. Branch `feat/pdf-import`, one pull request.
 4. `search_adventure` and `read_adventure`. *Done.* Sections of the other documents are attached to the book's by their titles and headings.
 5. Session zero, preparation and play instructions. *Done.*
 6. Image input for the providers; maps as scenes, including the trial of painting out. *Built; not yet run on the real files.*
-6a. Trial of walls and doors on the maps, asked for on 2026-12-29: code traces the walls, a model says where the doors, locked doors and secret doors are, and code puts them on the walls. Tried on one dungeon map first, checked by drawing the walls over the map and by reaching every room. Building it for all maps is decided after the trial, with its token cost. A map that fails the checks is shown without walls.
+6a. Trial of walls and doors on the maps, asked for on 2026-12-29: code traces the walls, a model says where the doors, locked doors and secret doors are, and code puts them on the walls. Tried on one dungeon map first, checked by drawing the walls over the map and by reaching every room. Building it for all maps is decided after the trial, with its token cost. A map that fails the checks is shown without walls. *Trial done on 2026-12-30: it works, with the outlines of the rooms from the model too ([spikes/phase-8.md](spikes/phase-8.md)). Building it for all maps is not decided.*
 7. Monsters from the book.
 8. Guides, text documents and picture documents.
 9. `docs/plan.md`, `verifications/verification-phase-8.md`, end-to-end test.

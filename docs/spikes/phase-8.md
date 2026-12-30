@@ -86,3 +86,54 @@ Run on 2026-12-29 on two maps printed in the book, one a dungeon and one outdoor
 - **Time:** 10 to 30 seconds a map and pass.
 - The squares are 10 and 20 feet on these two, read from the legend before it is painted out.
 - Two of 37 were tried. A map with marks crowded together may still fail, and is then not shown.
+
+## Trial of walls and doors (step 6a)
+
+Run on 2026-12-30 on one dungeon map printed in the book (one plan, squares of 10 feet), with `walls-original.ts`, `walls-trace.mjs`, `walls-ask.ts` and `walls-build.mjs`. A second map, with secret doors, was asked about as well, because the first has none. Only the build session looked at the results.
+
+**Verdict: it works, if the model gives the outlines of the rooms too. Code alone cannot trace the walls.**
+
+- **Code alone** (light floor, dark rock) follows bare rooms well, but takes large objects and dark floors for walls, and patches of bare rock for rooms. It gave 1,410 walls and cut rooms in pieces.
+- **What was done instead:** in one ask, the model gives the outline of each room and the ends of each door. Code moves each long side to the drawn edge near it, opens the rooms to each other where their outlines touch, and puts the doors in the gaps.
+- **The model sees the map as it is printed**, whole and in four quarters, with the marks for the DM.
+
+| | First map | Second map |
+|---|---|---|
+| Rooms and corridors given | 25 | 61 |
+| Doors | 10, all that are drawn | 9: 5 plain, 2 locked, 2 secret |
+| Walls made | 245 | 627 |
+| Sides that code moved to the drawn edge | 147 of 171, half of them by less than 0.10 squares | 281 of 283, half by less than 0.07 |
+| Rooms that can be reached with all doors open | **25 of 25** | 50 of 61 |
+| Reached outside the rooms | 0.06% (the thickness of the lines) | 0.11% |
+
+- **First map:** drawn over the map, the walls lie on the edges of the rooms. A wall by the one slanting door is a little off. With all doors shut there are 10 separate parts. One door parts nothing, which is right: there is another way round.
+- **Second map:** both secret doors that were known from before were found and put in the right walls. At least two of its plans are drawn apart from the rest, so not every room can be reached; whether that explains all 11 was not checked. The last version of its walls was tested by code only, not looked at.
+- **Not tried:** caves, maps with buildings in the open, and Foundry itself.
+
+### What building it would need
+
+- **The reaching test has to know plans that are drawn apart**, or it would refuse good maps. The model could name the plan that each room is on.
+- **Locked doors:** a map seldom shows them. Which doors are locked is mostly in the text, so the DM has to lock them in play.
+- **Secret doors must not be sent as such.** Foundry sends every wall, with its kind, to each player's browser. So the scene gets a plain wall there, the service keeps the place, and the DM has it made a door once it is found.
+- **Things in a room** (pillars, large objects) get no walls. They do not block sight.
+- **One answer serves all versions of a map**, moved by how much each copy was cut.
+
+### Cost
+
+Measured, with `claude-opus-5-6`, one ask of five images for each map:
+
+| | Input tokens | Output tokens | Time |
+|---|---|---|---|
+| First map | 12,765 | 6,081 | 63 s |
+| Second map | 13,045 | 13,361 | 114 s |
+
+The estimate before was 14,300 input for each, and 4,000 and 2,000 output. The output was well over it, most of all on the second map, which was estimated for its doors only but gave all its rooms. The output grows with the number of rooms. No answer was refused and no ask was repeated.
+
+Of the 83 maps that can be shown, 67 have squares of at most 20 feet. They are 43 different maps, and 32 of these have a word for an inside in their description (counted by code, so rough).
+
+| Worked out for | Input tokens | Output tokens |
+|---|---|---|
+| 32 maps with an inside | about 410,000 | about 310,000 (190,000 to 430,000) |
+| All 43 | about 560,000 | about 420,000 (260,000 to 570,000) |
+
+Answers that are refused or have to be repeated come on top. The two answers of the trial are kept in `data/phase8/walls/` and need not be paid for again.

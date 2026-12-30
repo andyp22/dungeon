@@ -466,6 +466,13 @@ You do not normally run these yourself.
 `spikes/phase7/probe.ts` tries the commands on installed adventure modules in the disposable test world, and prints counts and settings only. Run `npm run build`, close Foundry, set `FOUNDRY_APP_PATH` and `FOUNDRY_DATA_PATH` as for `test:e2e`, then run `node scripts/run-from-real-path.mjs node_modules/tsx/dist/cli.mjs spikes/phase7/probe.ts <module id>...`.
 `spikes/phase8/` measures the files of an adventure to be imported. Run each with `node` from the repository root, after `npm install`. `inventory.mjs <folder>` comes first: it numbers the files, and the others take those numbers. `structure.mjs`, `headings.mjs`, `anchors.mjs` and `match.mjs <number>` count how a PDF is laid out; `grids.mjs` finds the grid spacing of the maps. `page.mjs <number> <page>...` and `sheet.mjs images` or `sheet.mjs pdf <number>...` write pages and thumbnails to `data/phase8/`. Those files are spoilers if you are the player; `page.mjs` and `sheet.mjs` print only their paths and counts. `crop.mjs <number> <page> <scale>` and `layers.mjs <number> <page>` write a page, or the pictures it is made of, to `data/phase8/trial/`, and `paint-out.mjs <picture> <marks.json> <out.png>` paints marks out of one; those files are spoilers too. `count-maps.mjs <number> <first page> <last page>` prints the sizes of the large pictures in those pages. `guidance.ts` reads the imported adventures from the database at `DATABASE_URL` in `.env` and prints counts only: run it with `node scripts/run-from-real-path.mjs node_modules/tsx/dist/cli.mjs spikes/phase8/guidance.ts`.
 
+Four more in `spikes/phase8/` try walls and doors on one map. All of them print counts only, but the files they write are spoilers: write them to `data/`.
+
+- `npx tsx spikes/phase8/walls-original.ts <pdf> <start of hash> <out.png> <first page> <last page> [area as JSON]` takes one picture as it is printed out of those pages. The hash and the area are in the table `adventure_maps`.
+- `node spikes/phase8/walls-trace.mjs <picture> <pixels a square> <walls.json> <overlay.jpg>` traces walls by brightness alone.
+- `npx tsx --env-file=.env spikes/phase8/walls-ask.ts <picture> <answer.json>` asks the model in `GM_MODEL` for the rooms and doors. **It uses tokens:** about 13,000 in and 6,000 to 13,000 out for each map.
+- `node spikes/phase8/walls-build.mjs <picture> <answer.json> <pixels a square> <walls.json> <overlay.jpg>` makes walls and doors of that answer, draws them over the picture and counts the rooms that can be reached.
+
 ## Layout
 
 - `shared/`: the messages between service and module, as Zod schemas. To add a command, add an entry to `shared/src/commands.ts`.
