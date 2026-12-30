@@ -30,6 +30,8 @@ export interface Acting {
   mapScene: (map: string) => Promise<MapScene>;
   /** Where the rooms of a drawn map are. Nothing for other maps. */
   mapRooms: Maps['rooms'];
+  /** How many feet a square of a map is, or that nobody knows, where the map says so. */
+  mapScale: Maps['scale'];
 }
 
 export type Asked = {

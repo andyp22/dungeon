@@ -15,11 +15,13 @@ export interface ServiceOptions {
   mapsDir?: string | undefined;
   /** Where the painted maps are. */
   paintedDir?: string | undefined;
+  /** Where the pictures of the imported adventures are. */
+  adventuresDir?: string | undefined;
   log: (message: string) => void;
 }
 
 /** Opens the database, starts the bridge, answers chat and keeps the DM signed in to Foundry. */
-export async function startService({ databaseUrl, gm, foundry, maps, bridge: settings }: Config, { profileDir, mapsDir, paintedDir, log }: ServiceOptions) {
+export async function startService({ databaseUrl, gm, foundry, maps, bridge: settings }: Config, { profileDir, mapsDir, paintedDir, adventuresDir, log }: ServiceOptions) {
   const { db, close } = await openDatabase(databaseUrl);
   const provider = createProvider(gm);
   const dm = createDungeonMaster({
@@ -28,7 +30,7 @@ export async function startService({ databaseUrl, gm, foundry, maps, bridge: set
     model: gm.model,
     planModel: gm.planModel,
     execute: (command, game) => bridge.execute(command, game),
-    maps: mapsDir === undefined ? undefined : createMaps({ folder: mapsDir, paintedFolder: paintedDir, foundryData: maps.foundryData, log }),
+    maps: mapsDir === undefined ? undefined : createMaps({ folder: mapsDir, paintedFolder: paintedDir, bookFolder: adventuresDir, foundryData: maps.foundryData, log }),
     log,
   });
   let bridge: Bridge;

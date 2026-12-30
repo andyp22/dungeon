@@ -5,7 +5,7 @@ import { Readable } from 'node:stream';
 import { type Options, type SDKMessage, type SDKUserMessage, createSdkMcpServer, query as sdkQuery, tool } from '@anthropic-ai/claude-agent-sdk';
 import { clip } from '@dungeon/shared';
 import { untilAborted } from '../../abort';
-import { type DmProvider, type DmRequest, PLANNING, PLAY, type TokenCounts, contextBlocks } from './types';
+import { type DmProvider, type DmRequest, PLANNING, PLAY, type TokenCounts, contentOf } from './types';
 
 /** The SDK's `query`, checked against 0.3.358. */
 export type QueryFn = (params: { prompt: string | AsyncIterable<SDKUserMessage>; options: Options }) => AsyncIterable<SDKMessage>;
@@ -57,10 +57,11 @@ const gameServer = ({ tools, callTool }: DmRequest) =>
     ),
   });
 
-/** A string cannot say where the cache is to be marked: that takes a message of several blocks. */
+/** A string cannot hold a picture or say where the cache is to be marked: that takes a message of several blocks. */
 function promptOf(request: DmRequest): Parameters<QueryFn>[0]['prompt'] {
-  if (!request.breaks?.length) return request.context;
-  return Readable.from([{ type: 'user', message: { role: 'user', content: contextBlocks(request, CACHE_TTL) }, parent_tool_use_id: null } satisfies SDKUserMessage]);
+  const content = contentOf(request, CACHE_TTL);
+  if (typeof content === 'string') return content;
+  return Readable.from([{ type: 'user', message: { role: 'user', content }, parent_tool_use_id: null } satisfies SDKUserMessage]);
 }
 
 function checkTools(tools: string[], needed: boolean) {

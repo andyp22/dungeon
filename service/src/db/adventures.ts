@@ -2,11 +2,12 @@
  * The imported adventures. They belong to no game (see the schema), so every query here names its
  * adventure.
  */
-import { and, eq, inArray, notInArray } from 'drizzle-orm';
+import { and, asc, eq, inArray, notInArray } from 'drizzle-orm';
 import type { AdventureFile } from '../adventure/folder';
+import type { MapRow } from '../adventure/versions';
 import { nameKey } from '../dm/plan';
 import type { Database } from './client';
-import { adventureFiles, adventureSections, adventures } from './schema';
+import { adventureFiles, adventureMaps, adventureSections, adventures } from './schema';
 
 export interface Saved {
   /** An adventure of this name was there before. */
@@ -62,6 +63,29 @@ export function adventureStore(db: Database) {
         }
         return { replaced: earlier !== undefined, unchanged: kept.length };
       });
+    },
+
+    /** The adventure of that name, if one was imported. The other methods take what this gives. */
+    async find(name: string): Promise<number | undefined> {
+      const [found] = await db.select({ seq: adventures.seq }).from(adventures).where(eq(adventures.key, nameKey(storable(name))));
+      return found?.seq;
+    },
+
+    /** Its pictures that a model has looked at. */
+    async maps(adventure: number): Promise<MapRow[]> {
+      const rows = await db.select().from(adventureMaps).where(eq(adventureMaps.adventure, adventure)).orderBy(asc(adventureMaps.seq));
+      return rows.map(({ grid, gridX, gridY, ...rest }) => {
+        const row: Omit<typeof rest, 'seq' | 'adventure'> & { seq?: number; adventure?: number } = rest;
+        delete row.seq;
+        delete row.adventure;
+        return { ...row, grid: grid === null ? null : { size: grid, x: gridX ?? 0, y: gridY ?? 0 } };
+      });
+    },
+
+    /** In place of what was known of that picture. */
+    async saveMap(adventure: number, { hash, grid, ...map }: MapRow): Promise<void> {
+      const about = { ...map, place: storable(map.place), description: storable(map.description), grid: grid?.size ?? null, gridX: grid?.x ?? null, gridY: grid?.y ?? null };
+      await db.insert(adventureMaps).values({ adventure, hash, ...about }).onConflictDoUpdate({ target: [adventureMaps.adventure, adventureMaps.hash], set: about });
     },
   };
 }

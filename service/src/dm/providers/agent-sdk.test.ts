@@ -125,6 +125,18 @@ describe('the Agent SDK provider', () => {
     expect(existsSync(options?.cwd ?? '')).toBe(false);
   });
 
+  it('sends pictures before the words', async () => {
+    const { query, calls } = fakeQuery([init(), result()]);
+    await provider({ query }).run(request({ images: [{ mediaType: 'image/jpeg', data: Buffer.from('dots') }] }));
+    const sent: object[] = [];
+    for await (const message of calls[0]?.prompt as AsyncIterable<object>) sent.push(message);
+    expect(sent).toEqual([{
+      type: 'user',
+      parent_tool_use_id: null,
+      message: { role: 'user', content: [{ type: 'image', source: { type: 'base64', media_type: 'image/jpeg', data: Buffer.from('dots').toString('base64') } }, { type: 'text', text: 'the state' }] },
+    }]);
+  });
+
   // A plan is long, and takes many searches.
   it('gives a planning turn more effort, room and turns', async () => {
     const { query, calls } = fakeQuery([init(), result()]);

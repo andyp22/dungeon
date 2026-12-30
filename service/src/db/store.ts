@@ -4,6 +4,7 @@ import { randomBytes } from 'node:crypto';
 import { type SQL, and, asc, desc, eq, gt, gte, inArray, isNotNull, isNull, ne, or, sql } from 'drizzle-orm';
 import type { PgColumn } from 'drizzle-orm/pg-core';
 import type { BookSection } from '../adventure/reading';
+import type { MapRow, Shown } from '../adventure/versions';
 import type { ModuleClient } from '../bridge/server';
 import { current, fightKey, roundBefore, roundOf, waitsForPlayer } from '../dm/fight';
 import { type ChapterDetail, type ChapterPlan, type Clue, type Draft, type Encounter, type Goal, type Outline, type PaintShape, type Plan, emptyDraft, nameKey } from '../dm/plan';
@@ -11,7 +12,7 @@ import type { Agreement } from '../dm/campaign';
 import type { TokenCounts } from '../dm/providers/types';
 import type { AskedRoll, Verdict } from '../dm/rolls';
 import type { Database } from './client';
-import { type TurnKind, adventureFiles, adventureSections, adventures, campaigns, chapters, clues, drawnMaps, encounters, events, gmNotes, mapFiles, mapWishes, npcs, places, playerActions, playerMessages, rollRequests, summaries, tokenUsage, toolCalls, turns } from './schema';
+import { type TurnKind, adventureFiles, adventureMaps, adventureSections, adventures, campaigns, chapters, clues, drawnMaps, encounters, events, gmNotes, mapFiles, mapWishes, npcs, places, playerActions, playerMessages, rollRequests, summaries, tokenUsage, toolCalls, turns } from './schema';
 
 /** What waits beyond this is left to the next turn. */
 export const MESSAGES_PER_TURN = 20;
@@ -190,6 +191,12 @@ export const drawnId = (name: string) => `drawn:${name}`;
 
 /** The id of a painted map among the maps of the library. */
 export const paintedId = (name: string) => `painted:${name}`;
+
+/** A map of the book that players may be shown. The words are for the DM. */
+export type BookMap = Pick<MapRow, 'hash' | 'place' | 'description' | 'gridDrawn'> & { shown: Shown };
+
+/** The id of a map of the book among the maps of the library. */
+export const bookId = (hash: string) => `book:${hash.slice(0, 16)}`;
 
 /** Whether a wish may be painted: `go`, or why it may not. */
 export type PaintStart = 'go' | 'painted' | 'recorded' | 'started' | 'unknown';
@@ -950,6 +957,18 @@ export function gameStore(db: Database, { worldId, userId }: ModuleClient) {
         .innerJoin(adventureSections, eq(adventureSections.file, adventureFiles.seq))
         .where(mine(campaigns))
         .orderBy(sql`${adventureFiles.role} <> 'book'`, asc(adventureFiles.path), asc(adventureSections.number)),
+
+    /** The maps of the adventure that the campaign runs, if players may be shown them. None if it runs none. */
+    async bookMaps(): Promise<BookMap[]> {
+      const rows = await db
+        .select({ hash: adventureMaps.hash, place: adventureMaps.place, description: adventureMaps.description, gridDrawn: adventureMaps.gridDrawn, shown: adventureMaps.shown })
+        .from(campaigns)
+        .innerJoin(adventures, eq(adventures.key, campaigns.book))
+        .innerJoin(adventureMaps, eq(adventureMaps.adventure, adventures.seq))
+        .where(mine(campaigns, eq(adventureMaps.used, true), eq(adventureMaps.isMap, true), isNotNull(adventureMaps.shown), eq(adventureMaps.clean, true)))
+        .orderBy(asc(adventureMaps.seq));
+      return rows.flatMap(({ shown, ...map }) => (shown ? [{ ...map, shown }] : []));
+    },
 
     /** What has been saved of a plan that is not finished. */
     async planDraft(): Promise<Draft> {

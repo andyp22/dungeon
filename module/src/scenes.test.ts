@@ -383,6 +383,13 @@ describe('a map from the library', () => {
     expect(inn).toMatchObject({ name: 'Inn', flags: {} });
   });
 
+  it('has squares of as many feet as the map says, and its lights reach as many squares', async () => {
+    const { create } = stubWorld({ scenes: [makeScene()] });
+    served();
+    await activateScene({ map: { ...map, feet: 10 } }, from(GOBLIN));
+    expect(create.scene.mock.calls[0]?.[0]).toMatchObject({ grid: { distance: 10, units: 'ft' }, lights: [{ config: { dim: 40, bright: 20 } }] });
+  });
+
   it('is made once, however often it is shown, and though the record of that was lost', async () => {
     const { create } = stubWorld({ scenes: [makeScene()] });
     served();

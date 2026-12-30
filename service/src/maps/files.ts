@@ -188,9 +188,9 @@ async function pictureAt(path: string): Promise<{ image: Buffer; picture: Pictur
 }
 
 /** The scene of a picture that is so many squares large. */
-function flat({ image, picture }: { image: Buffer; picture: Picture }, columns: number, rows: number): Omit<MapData, keyof Described> {
+function flat({ image, picture }: { image: Buffer; picture: Picture }, columns: number, rows: number, feet?: number): Omit<MapData, keyof Described> {
   const gridSize = gridFor(picture.width / columns);
-  const scene = { width: Math.round(columns * gridSize), height: Math.round(rows * gridSize), gridSize, walls: [], lights: [], lit: true };
+  const scene = { width: Math.round(columns * gridSize), height: Math.round(rows * gridSize), gridSize, ...(feet !== undefined && { feet }), walls: [], lights: [], lit: true };
   return { columns, rows, picture, image: cleaned(image), scene };
 }
 
@@ -205,7 +205,7 @@ export async function readPicture(path: string, sidecar: string): Promise<MapDat
   return { ...described(about), ...flat({ image, picture }, columns, rows) };
 }
 
-/** A painted map, whose size was settled when it was saved. */
-export async function readPainted(path: string, columns: number, rows: number): Promise<MapData> {
-  return flat(await pictureAt(path), columns, rows);
+/** A picture whose size in squares is known: a painted map, or one of a book, whose edge can cut a square. */
+export async function readSized(path: string, { columns, rows, feet }: { columns: number; rows: number; feet?: number | undefined }): Promise<MapData> {
+  return flat(await pictureAt(path), columns, rows, feet);
 }

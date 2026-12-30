@@ -25,6 +25,7 @@ export function mapLibrary() {
   return {
     search: vi.fn<Maps['search']>(() => Promise.resolve({ maps: [{ map: 'cellar.dd2vtt', squares: '4 x 2', walls: true }], total: 1, pages: 1 })),
     rooms: vi.fn<Maps['rooms']>(() => Promise.resolve(undefined)),
+    scale: vi.fn<Maps['scale']>(() => Promise.resolve(undefined)),
     has: vi.fn((id: string) => Promise.resolve(id === 'cellar.dd2vtt')),
     scene: vi.fn(async (id: string, nameFor: NameFor) => {
       if (id !== 'cellar.dd2vtt') throw new MapProblem('There is no map with that id. Find one with search_maps');

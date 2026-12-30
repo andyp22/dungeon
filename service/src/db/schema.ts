@@ -8,6 +8,8 @@ import type { Dungeon, Layout } from '@dungeon/mapgen';
 import type { PlayerAction, RollData, RollLacks } from '@dungeon/shared';
 import { sql } from 'drizzle-orm';
 import type { AdventureFile } from '../adventure/folder';
+import type { Marks, Part } from '../adventure/paint-out';
+import type { Shown } from '../adventure/versions';
 import type { Agreement } from '../dm/campaign';
 import type { ChapterDetail, Draft, Goal, Monster, Outline, PaintShape } from '../dm/plan';
 import type { AskedRoll } from '../dm/rolls';
@@ -405,3 +407,42 @@ export const adventureSections = pgTable('adventure_sections', {
   lastPage: integer('last_page').notNull(),
   text: text('text').notNull(),
 }, (t) => [unique('adventure_sections_once').on(t.file, t.number)]);
+
+/**
+ * The pictures that came with an adventure, as files or in its PDFs, with what a model said of each and what
+ * code measured, from `npm run adventure:maps`. Also those that are no maps or are in the folder no
+ * more: each answer was paid for, and is never asked for again.
+ */
+export const adventureMaps = pgTable('adventure_maps', {
+  seq: seq(),
+  adventure: bigint('adventure', { mode: 'number' }).notNull().references(() => adventures.seq, { onDelete: 'cascade' }),
+  /** SHA-256 of the file, or of the pixels of a picture in a PDF. */
+  hash: text('hash').notNull(),
+  inPdf: boolean('in_pdf').notNull().default(false),
+  /** It is in the folder. */
+  used: boolean('used').notNull().default(true),
+  width: integer('width').notNull(),
+  height: integer('height').notNull(),
+  /** Pixels a square, and where the first lines are. Null if no grid could be measured. */
+  grid: doublePrecision('grid'),
+  gridX: doublePrecision('grid_x'),
+  gridY: doublePrecision('grid_y'),
+  /** The picture in grey and very small, in base64, to know versions of one map by. */
+  print: text('print').notNull(),
+  isMap: boolean('is_map').notNull(),
+  /** The first look found nothing on it that players must not see. It is shown only once it is `clean` too. */
+  forPlayers: boolean('for_players').notNull(),
+  gridDrawn: boolean('grid_drawn').notNull(),
+  /** The side of a square in the world of the game. Null if there is no telling. */
+  feet: doublePrecision('feet'),
+  place: text('place').notNull(),
+  description: text('description').notNull(),
+  /** The part of the picture that is the map, if that is not all of it. */
+  area: jsonb('area').$type<Part>(),
+  /** What each look found that players must not see. */
+  marks: jsonb('marks').$type<Marks[]>().notNull().default([]),
+  /** All of that was painted out, and a check of the whole and its quarters found nothing more: players may see it. */
+  clean: boolean('clean').notNull().default(false),
+  /** The copy that players may be shown. Nothing else of this table ever leaves the service. */
+  shown: jsonb('shown').$type<Shown>(),
+}, (t) => [unique('adventure_maps_once').on(t.adventure, t.hash)]);

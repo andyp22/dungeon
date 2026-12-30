@@ -16,6 +16,7 @@ import { FROM_ADVENTURE, FROM_BOOK, FROM_PLAN, NO_PLAN, SESSION_ZERO, SYSTEM_PRO
 import type { DmProvider } from '../src/dm/providers/types';
 import { openEmptyTestDatabase } from './database';
 import { mapLibrary } from '../src/dm/fakes';
+import { testRow } from '../src/adventure/test-map';
 import { folder, png } from '../src/maps/fixtures';
 import { createMaps } from '../src/maps/library';
 
@@ -497,6 +498,35 @@ describe('a world with no campaign', () => {
       expect(logged()).not.toContain('SECRET');
     });
 
+    it('has the maps that players may see put on the table, and no other, by the campaign that runs it', async () => {
+      const [open, secret] = ['1'.repeat(64), '2'.repeat(64)];
+      const adventures = adventureStore(connection.db);
+      await adventures.replace('Tale', [{ path: 'book.pdf', hash: file, role: 'book', pages: 1, sections: [section] }]);
+      const picture = (hash: string, clean: boolean) => testRow(hash, { clean, place: 'SECRET mill', description: 'SECRET river', shown: { file: `${hash}.png`, columns: 20, rows: 10, feet: 10, crop: [0, 0] } });
+      const adventure = (await adventures.find('Tale')) ?? 0;
+      await adventures.saveMap(adventure, picture(open, true));
+      await adventures.saveMap(adventure, picture(secret, false));
+      await connection.db.insert(campaigns).values({ ...GAME, agreement, book: 'tale' });
+      const maps = createMaps({
+        folder: folder(),
+        bookFolder: folder({ [`${open}.png`]: png(1_440, 720), [`${secret}.png`]: png(1_440, 720) }),
+        foundryData: folder({ 'Data/keep': '' }),
+      });
+      const show = (hash: string) => ({ tool: 'activate_scene', input: { map: `book:${hash.slice(0, 16)}` } });
+      const { provider, answers } = listening([[{ tool: 'search_maps', input: { query: 'mill' } }, show(secret), show(open), { text: 'The mill.' }]]);
+      const { dm } = start(provider, { maps });
+      await dm.receive(chat('On to the mill'), GAME);
+      await posted(1);
+      expect(answers).toMatchObject([
+        { isError: false, content: { total: 1, maps: [{ map: `book:${'1'.repeat(16)}`, tags: ['book'], squares: '20 x 10', scale: '10 feet a square' }] } },
+        { isError: true },
+        { isError: false, content: { map: `book:${'1'.repeat(16)}`, scale: '10 feet a square' } },
+      ]);
+      expect(table.applied.filter(({ name }) => name === 'activate_scene').map(({ args }) => args)).toMatchObject([{ map: { width: 1_440, height: 720, gridSize: 72, feet: 10 } }]);
+      expect(JSON.stringify(table.execute.mock.calls)).not.toMatch(/SECRET|1{16}/);
+      expect(logged()).not.toContain('SECRET');
+    });
+
     it('is not offered to a campaign that runs none', async () => {
       const { request, answers } = await underWay(false);
       for (const name of BOOK_TOOLS) expect(offered(request, name)).toBe(false);
@@ -929,7 +959,8 @@ describe('what a turn does in Foundry', () => {
     await dm.receive(chat('Hello'), GAME);
     await posted(1);
     expect(table.hp()).toBe(7);
-    expect((await gameStore(connection.db, GAME).history(5))[0]?.events).toHaveLength(1);
+    // The reply is posted before the turn is recorded as finished, and only then is it history.
+    await vi.waitFor(async () => expect((await gameStore(connection.db, GAME).history(5))[0]?.events).toHaveLength(1), WAIT);
   });
 
   it('is in the record even if the turn is given up', async () => {

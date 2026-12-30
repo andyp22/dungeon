@@ -86,7 +86,7 @@ export interface DungeonMasterOptions {
   planModel?: string;
   execute: Bridge['execute'];
   /** The map library. Without one there are no maps to show. */
-  maps?: (Pick<Maps, 'search' | 'has' | 'rooms' | 'scene'> & Partial<Pick<MapLibrary, 'forGame'>>) | undefined;
+  maps?: (Pick<Maps, 'search' | 'has' | 'rooms' | 'scale' | 'scene'> & Partial<Pick<MapLibrary, 'forGame'>>) | undefined;
   /** Gets no chat, notes or narration: the user is a player too. */
   log: (message: string) => void;
   timing?: typeof TIMING;
@@ -113,8 +113,8 @@ export function createDungeonMaster({ storeFor, provider, model, planModel = mod
   const timers = new Map<string, NodeJS.Timeout>();
   let receiving: Promise<unknown> = Promise.resolve();
 
-  /** The library as the game of `store` has it: with the maps painted and drawn for it. */
-  const mapsOf = (store: GameStore) => maps?.forGame?.({ painted: () => store.mapWishes(), drawn: () => store.drawnMaps() }) ?? maps;
+  /** The library as the game of `store` has it: with the maps painted and drawn for it, and those of its book. */
+  const mapsOf = (store: GameStore) => maps?.forGame?.({ painted: () => store.mapWishes(), drawn: () => store.drawnMaps(), book: () => store.bookMaps() }) ?? maps;
 
   /** Does something in the database, however long that is away. What it must not lose is not lost. */
   async function insist<Result>(work: () => Promise<Result>): Promise<Result> {

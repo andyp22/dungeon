@@ -1,7 +1,7 @@
 import type Anthropic from '@anthropic-ai/sdk';
 import { z } from 'zod';
 import { createNarration } from './narration';
-import { type DmProvider, type DmRequest, type DmTool, PLANNING, PLAY, type TokenCounts, contextBlocks } from './types';
+import { type DmProvider, type DmRequest, type DmTool, PLANNING, PLAY, type TokenCounts, contentOf } from './types';
 
 type Params = Parameters<Anthropic['beta']['messages']['stream']>[0];
 type Message = Anthropic.Beta.BetaMessage;
@@ -71,7 +71,7 @@ export function createAnthropicProvider(client: StreamingClient): DmProvider {
   async function run(request: DmRequest): Promise<string> {
     const narration = createNarration();
     const tools = request.tools.map(toolParam);
-    const messages: Params['messages'] = [{ role: 'user', content: request.breaks?.length ? contextBlocks(request) : request.context }];
+    const messages: Params['messages'] = [{ role: 'user', content: contentOf(request) }];
 
     const { maxTokens, maxRounds, effort } = request.planning ? PLANNING : PLAY;
     for (let round = 0; round < maxRounds; round++) {

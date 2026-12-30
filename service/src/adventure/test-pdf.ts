@@ -1,4 +1,6 @@
 // Makes small PDFs for tests, so that no test needs a real book.
+import { deflateSync } from 'node:zlib';
+import { loadImage, createCanvas } from '@napi-rs/canvas';
 
 export interface TestLine {
   text: string;
@@ -20,8 +22,36 @@ export interface TestMark {
   named?: string;
 }
 
+/** A picture on a page. */
+export interface TestImage {
+  width: number;
+  height: number;
+  /** Three bytes a pixel. */
+  rgb: Buffer;
+  /** Where it goes, as the six numbers of a PDF. Over the whole page if it is not given. */
+  at?: [number, number, number, number, number, number];
+}
+
+export interface TestPage {
+  lines?: TestLine[];
+  images?: TestImage[];
+  /** In degrees, clockwise. */
+  turned?: number;
+}
+
+/** A picture file as a page can hold it. */
+export async function testImage(file: Buffer, at?: TestImage['at']): Promise<TestImage> {
+  const { width, height } = await loadImage(file);
+  const ctx = createCanvas(width, height).getContext('2d');
+  ctx.drawImage(await loadImage(file), 0, 0);
+  const { data } = ctx.getImageData(0, 0, width, height);
+  const rgb = Buffer.alloc(width * height * 3);
+  for (let i = 0; i < width * height; i++) for (let c = 0; c < 3; c++) rgb[i * 3 + c] = data[i * 4 + c]!;
+  return { width, height, rgb, ...(at && { at }) };
+}
+
 /** A PDF of 600 by 800 point pages. A soft hyphen (U+00AD) in a line is kept as one. */
-export function testPdf(pages: TestLine[][], marks: TestMark[] = []): Uint8Array {
+export function testPdf(pages: (TestLine[] | TestPage)[], marks: TestMark[] = []): Uint8Array {
   const objects: string[] = [];
   const add = (body = '') => objects.push(body);
   const set = (id: number, body: string) => (objects[id - 1] = body);
@@ -37,12 +67,18 @@ export function testPdf(pages: TestLine[][], marks: TestMark[] = []): Uint8Array
   );
   const font = add(`<< /Type /Font /Subtype /Type1 /BaseFont /Helvetica /Encoding /WinAnsiEncoding /ToUnicode ${toUnicode} 0 R >>`);
   const destinations: string[] = [];
-  const pageIds = pages.map((lines) => {
-    const content = lines
+  const pageIds = pages.map((page) => {
+    const { lines = [], images = [], turned = 0 } = Array.isArray(page) ? { lines: page } : page;
+    const pictures = images.map(({ width, height, rgb }) => {
+      const data = deflateSync(rgb).toString('latin1');
+      return add(`<< /Type /XObject /Subtype /Image /Width ${width} /Height ${height} /ColorSpace /DeviceRGB /BitsPerComponent 8 /Filter /FlateDecode /Length ${data.length} >>\nstream\n${data}\nendstream`);
+    });
+    const drawn = images.map(({ at = [600, 0, 0, 800, 0, 0] }, i) => `q ${at.join(' ')} cm /P${i} Do Q\n`).join('');
+    const content = drawn + lines
       .map(({ text, x = 50, y, size = 10, sideways, tilt = 0 }) => `BT /F ${size} Tf ${sideways ? `0 1 -1 0 ${x} ${y}` : `1 ${tilt} 0 1 ${x} ${y}`} Tm (${escape(text)}) Tj ET`)
       .join('\n');
     const contents = add(stream(content));
-    return add(`<< /Type /Page /Parent ${tree} 0 R /MediaBox [0 0 600 800] /Resources << /Font << /F ${font} 0 R >> >> /Contents ${contents} 0 R >>`);
+    return add(`<< /Type /Page /Parent ${tree} 0 R /MediaBox [0 0 600 800] /Rotate ${turned} /Resources << /Font << /F ${font} 0 R >> /XObject << ${pictures.map((id, i) => `/P${i} ${id} 0 R`).join(' ')} >> >> /Contents ${contents} 0 R >>`);
   });
 
   const outline = (list: TestMark[], parent: number): number[] => {

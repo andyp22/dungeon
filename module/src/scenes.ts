@@ -39,7 +39,7 @@ const WALLS: Record<MapScene['walls'][number]['kind'], object> = {
   secret: { door: SECRET_DOOR },
   locked: { door: DOOR, ds: LOCKED },
 };
-const FEET = 5;
+const USUAL_FEET = 5;
 
 /** A scene with no light of its own would show a character without darkvision nothing at all. */
 function lighting({ globalLight, ...environment }: { globalLight?: { enabled?: boolean } } = {}, lights: unknown[]) {
@@ -50,7 +50,7 @@ function lighting({ globalLight, ...environment }: { globalLight?: { enabled?: b
  * The scene of a map, made when it is first shown and found again by the random name of its picture.
  * Nothing that players are sent of it says what it is.
  */
-async function sceneOfMap({ file, width, height, gridSize, walls, lights, lit, start }: MapScene): Promise<FoundryScene> {
+async function sceneOfMap({ file, width, height, gridSize, feet = USUAL_FEET, walls, lights, lit, start }: MapScene): Promise<FoundryScene> {
   const made = [...game.scenes].find((scene) => flagOf(scene, 'map') === file);
   if (made) return made;
   const src = `${MAPS_FOLDER}/${file}`;
@@ -66,11 +66,11 @@ async function sceneOfMap({ file, width, height, gridSize, walls, lights, lit, s
     // So that the places of walls and lights are those in the picture.
     padding: 0,
     background: { src },
-    grid: { type: 1, size: gridSize, distance: FEET, units: 'ft' },
+    grid: { type: 1, size: gridSize, distance: feet, units: 'ft' },
     tokenVision: true,
     environment: { globalLight: { enabled: lit } },
     walls: walls.map(({ c, kind }) => ({ c, ...WALLS[kind] })),
-    lights: lights.map(({ x, y, range, color, alpha }) => ({ x, y, config: { dim: range * FEET, bright: (range * FEET) / 2, color, alpha } })),
+    lights: lights.map(({ x, y, range, color, alpha }) => ({ x, y, config: { dim: range * feet, bright: (range * feet) / 2, color, alpha } })),
     flags: { [MODULE_ID]: { map: file, ...(start && { start }) } },
   });
   if (!scene) throw new Error('Foundry did not make the scene');

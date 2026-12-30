@@ -1,14 +1,13 @@
 /**
  * The import command as `cli.ts` runs it. The user is also the player, so it prints counts and failures
- * only: never a name, title, path or text of the adventure. Of an error only the kind is said, as the
- * messages of pdfjs, Node and Postgres can quote any of them.
+ * only: never a name, title, path or text of the adventure, nor the message of an error, which can quote them.
  */
 import { basename, resolve } from 'node:path';
-import { DrizzleQueryError } from 'drizzle-orm/errors';
 import { loadDatabaseUrl } from '../config';
 import { adventureStore } from '../db/adventures';
 import type { Database } from '../db/client';
 import { openDatabase } from '../db/open';
+import { Refused, kindOf, nothing } from './failure';
 import { type Folder, readFolder } from './folder';
 
 const USAGE = 'Usage: npm run adventure:import -- <folder> [name]';
@@ -21,18 +20,6 @@ export interface Run {
   log: (line: string) => void;
   fail: (line: string) => void;
 }
-
-/** A failure said in words that are safe to print. */
-class Refused extends Error {}
-
-const kindOf = (error: unknown): string => {
-  const cause = error instanceof DrizzleQueryError ? (error.cause ?? error) : error;
-  if (!(cause instanceof Error)) return 'unknown error';
-  const { code } = cause as { code?: unknown };
-  return typeof code === 'string' ? code : cause.constructor.name;
-};
-
-const nothing = (why: string) => new Refused(`${why} Nothing was changed.`);
 
 async function read(folder: string): Promise<Folder> {
   const found = await readFolder(folder).catch((error: unknown) => {

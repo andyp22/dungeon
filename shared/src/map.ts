@@ -20,6 +20,8 @@ export const mapSceneSchema = z.strictObject({
   width: z.int().min(1).max(MAP_LIMITS.squares * MAP_LIMITS.maxGrid),
   height: z.int().min(1).max(MAP_LIMITS.squares * MAP_LIMITS.maxGrid),
   gridSize: z.int().min(MAP_LIMITS.minGrid).max(MAP_LIMITS.maxGrid),
+  /** The side of a square in the world of the game. 5 if it is not given. */
+  feet: z.number().min(1).max(1_000).optional(),
   walls: z.array(z.strictObject({
     c: z.tuple([pixel, pixel, pixel, pixel]),
     /** `object`: the outline of something that hides what is behind it, and can be walked past. */

@@ -71,3 +71,18 @@ This is worked out from page and image sizes, not measured. Instructions sent wi
 - **Turn random tables into `roll_table` tables?** No. They read cleanly, and the DM has `roll_dice`.
 - **Read pages as images?** Yes for the four picture documents and the monster appendix. No for the character sheets.
 - **Character templates?** Drop step 9. Later, session zero could offer them as ideas for a character; some of their choices may not be in the SRD compendiums.
+
+## Trial of painting out (step 6)
+
+Run on 2026-12-29 on two maps printed in the book, one a dungeon and one outdoors, with `crop.mjs`, `layers.mjs` and `paint-out.mjs`. The results were looked at by the build session only.
+
+**Verdict: it works. Neither of the two needs OpenArt or a redrawn map.**
+
+- **The maps are in the PDF as pictures of their own**, about three times as fine as the page: 3660 x 2584 and 2037 x 2807 pixels on these two pages. They are taken from there, not from a drawing of the page.
+- **How it is done:** a model says where the marks are, as circles, rectangles and lines. Code fills each with the patch within about 420 pixels whose surroundings are most alike, and spreads the difference at the edge over it. Nothing is copied from another mark.
+- **All numbers, labels, titles and legends went.** Grid lines carry on through most of the filled places. A few small smudges are left where a mark covered a detail: they tell a player nothing.
+- **A mark must be given about a fifth larger than it looks**, or its dark outline is taken for its surroundings and leaves a ring.
+- **One look is not enough.** Dashed lines, which show hidden ways, were partly missed at first and went in a second pass. So the import looks again at what it painted, and shows the map only once nothing is found.
+- **Time:** 10 to 30 seconds a map and pass.
+- The squares are 10 and 20 feet on these two, read from the legend before it is painted out.
+- Two of 37 were tried. A map with marks crowded together may still fail, and is then not shown.

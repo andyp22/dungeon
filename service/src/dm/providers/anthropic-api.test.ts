@@ -73,6 +73,18 @@ describe('the Messages API provider', () => {
     });
   });
 
+  it('sends pictures before the words, and marks the cache as it does without them', async () => {
+    const images = [{ mediaType: 'image/png' as const, data: Buffer.from('dots') }];
+    const image = { type: 'image', source: { type: 'base64', media_type: 'image/png', data: Buffer.from('dots').toString('base64') } };
+    const { client, sent } = stub(reply('end_turn', []), reply('end_turn', []));
+    await createAnthropicProvider(client).run(request({ images }));
+    await createAnthropicProvider(client).run(request({ images, breaks: [4] }));
+    expect(sent.map(({ messages }) => messages[0]?.content)).toEqual([
+      [image, said('the state')],
+      [image, { ...said('the '), cache_control: { type: 'ephemeral', ttl: '5m' } }, said('state')],
+    ]);
+  });
+
   it('can ask without any tools', async () => {
     const { client, sent } = stub(reply('end_turn', [said('Hello.')]));
     expect(await createAnthropicProvider(client).run(request({ tools: [] }))).toBe('Hello.');

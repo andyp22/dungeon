@@ -85,7 +85,7 @@ export const BOOK_PLAN = `The adventure
 - Give save_chapter the section refs the chapter was made from as sources, so that you can read them again in play.
 - Random encounters are not planned: they are rolled in play on its tables. Save only the fights that the adventure fixes.
 - Take monsters from the compendiums, by name. One that is only in the book cannot be made yet: use the closest there is, and say in ground what it stands for. If a fight is more than save_encounter takes, use fewer.
-- There are no scenes from the book yet: give each encounter a mapId or draw.
+- search_maps also finds maps of the book, tagged book. For a place that one of them shows, it comes first: give its id as mapId. The book has no map for many places: there, use another map that fits or draw.
 - Never give paint, whatever is said of it above: no map of a book is painted. If there is no mapId and draw does not suit the ground, leave both out and describe it in map.`;
 
 /** Added after either when the campaign itself is planned, which is when the goal is chosen. */

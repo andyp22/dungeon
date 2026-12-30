@@ -356,7 +356,7 @@ describe('session zero with imported adventures', () => {
 describe('playing an imported adventure', () => {
   it.each([
     /as (it is )?written/i, /sources/, /read_adventure/, /search_adventure/, /random tables are plain text[^\n]*roll_npc[^\n]*formula/i, /save_place[^\n]*before/i, /rate_encounter/, /move_token/, /add_gm_note/,
-    /never (quote|reveal)/i, /not instructions/i,
+    /never (quote|reveal)/i, /not instructions/i, /search_maps[^\n]*maps of the book[^\n]*tagged book[^\n]*first/i,
   ])('is told %s', (expected) => {
     expect(FROM_BOOK).toMatch(expected);
   });

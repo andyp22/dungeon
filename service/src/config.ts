@@ -12,11 +12,18 @@ const databaseSchema = z.object({ DATABASE_URL: postgresUrl });
 
 const testDatabaseSchema = databaseSchema.extend({ TEST_DATABASE_URL: postgresUrl });
 
+/** Who the model is. */
+const gmFields = {
+  GM_PROVIDER: z.enum(['agent-sdk', 'anthropic-api', 'fake']).default('agent-sdk'),
+  ANTHROPIC_API_KEY: z.string().optional(),
+  GM_MODEL: z.string().default('claude-opus-5-6'),
+};
+const hasKey = (env: { GM_PROVIDER: string; ANTHROPIC_API_KEY?: string | undefined }) => env.GM_PROVIDER !== 'anthropic-api' || !!env.ANTHROPIC_API_KEY;
+const KEY_MISSING = { path: ['ANTHROPIC_API_KEY'], error: 'must be set when GM_PROVIDER is anthropic-api' };
+
 const configSchema = databaseSchema
   .extend({
-    GM_PROVIDER: z.enum(['agent-sdk', 'anthropic-api', 'fake']).default('agent-sdk'),
-    ANTHROPIC_API_KEY: z.string().optional(),
-    GM_MODEL: z.string().default('claude-opus-5-6'),
+    ...gmFields,
     PLAN_MODEL: z.string().default('claude-opus-5-6'),
     FOUNDRY_URL: z.url({ protocol: /^https?$/, error: 'must be an http:// or https:// URL' }).default('http://127.0.0.1:30000'),
     FOUNDRY_DM_USER: z.string().default('Dungeon Master'),
@@ -27,10 +34,9 @@ const configSchema = databaseSchema
     FOUNDRY_DATA_PATH: z.string().optional(),
     BRIDGE_PORT: z.coerce.number().int().min(1).max(65535).default(3100),
   })
-  .refine((env) => env.GM_PROVIDER !== 'anthropic-api' || env.ANTHROPIC_API_KEY, {
-    path: ['ANTHROPIC_API_KEY'],
-    error: 'must be set when GM_PROVIDER is anthropic-api',
-  });
+  .refine(hasKey, KEY_MISSING);
+
+const lookSchema = databaseSchema.extend(gmFields).refine(hasKey, KEY_MISSING);
 
 /** An empty value, as in .env.example, means not set. The error names the variables, not their values. */
 function parse<Output>(schema: z.ZodType<Output>, source: Source): Output {
@@ -56,6 +62,12 @@ export type Config = ReturnType<typeof loadConfig>;
 
 /** Only the database, for tools that need nothing else. */
 export const loadDatabaseUrl = (source: Source) => parse(databaseSchema, source).DATABASE_URL;
+
+/** For the command that has a model look at the maps of an adventure: the database and the model that plays. */
+export function loadLookConfig(source: Source) {
+  const env = parse(lookSchema, source);
+  return { databaseUrl: env.DATABASE_URL, gm: { provider: env.GM_PROVIDER, model: env.GM_MODEL, apiKey: env.ANTHROPIC_API_KEY } };
+}
 
 /** Host names, separated by commas. */
 const hostList = z

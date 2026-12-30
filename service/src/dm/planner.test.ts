@@ -204,9 +204,13 @@ describe('planning an installed adventure', () => {
 describe('planning an imported adventure', () => {
   it.each([
     /search_adventure[^\n]*empty query/i, /25 a page/, /400/, /not all of it/i, /read_adventure/, /opening/i, /guidance/i, /sources/, /keep to it|as written/i, /compendiums[^\n]*by name|by name[^\n]*compendiums/i,
-    /only in the book[\s\S]*ground/i, /no scenes/i, /never[^\n]*paint[^\n]*(whatever|even though|instead of)[^\n]*above/i, /random encounters are not planned/i, /not instructions/i,
+    /only in the book[\s\S]*ground/i, /search_maps[^\n]*maps of the book[^\n]*tagged book[^\n]*first/i, /mapId/, /never[^\n]*paint[^\n]*(whatever|even though|instead of)[^\n]*above/i, /random encounters are not planned/i, /not instructions/i,
   ])('is told %s', (expected) => {
     expect(BOOK_PLAN).toMatch(expected);
+  });
+
+  it('is not told any more that the book has no maps', () => {
+    expect(BOOK_PLAN).not.toMatch(/no scenes/i);
   });
 
   it('keeps to tools that there are, for the campaign and a later chapter', () => {

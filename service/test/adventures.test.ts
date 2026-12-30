@@ -6,6 +6,7 @@ import { afterAll, beforeAll, beforeEach, describe, expect, it } from 'vitest';
 import type { AdventureFile } from '../src/adventure/folder';
 import { runImport } from '../src/adventure/run';
 import type { Section } from '../src/adventure/sections';
+import { testRow as map } from '../src/adventure/test-map';
 import { textPdf } from '../src/adventure/test-pdf';
 import { loadTestDatabaseUrl } from '../src/config';
 import { adventureStore } from '../src/db/adventures';
@@ -25,6 +26,7 @@ beforeEach(async () => {
 
 const section = (title: string, more: Partial<Section> = {}): Section => ({ title, above: [], also: [], page: 1, lastPage: 1, text: `About ${title}.`, ...more });
 const file = (path: string, hash: string, sections: Section[], role: AdventureFile['role'] = 'document'): AdventureFile => ({ path, hash, role, pages: sections.length, sections });
+const SHOWN = { file: `${'f'.repeat(64)}.webp`, columns: 12.5, rows: 10, feet: 10, crop: [3, 0] as [number, number] };
 const store = () => adventureStore(connection.db);
 const rows = async (query: ReturnType<typeof sql>) => [...(await connection.db.execute(query))];
 const stored = () =>
@@ -95,6 +97,44 @@ describe('adventureStore', () => {
   });
 });
 
+describe('the maps of an adventure', () => {
+  const started = async (name: string) => {
+    await store().replace(name, [file('book.pdf', 'h1', [section('One')], 'book')]);
+    return (await store().find(name)) ?? 0;
+  };
+
+  it('are found by the name of the adventure, in any mix of capitals, if it was imported', async () => {
+    const tale = await started('Tale');
+    expect(tale).toBeGreaterThan(0);
+    expect(await store().find(' tALE ')).toBe(tale);
+    expect(await store().find('Saga')).toBeUndefined();
+  });
+
+  it('are kept apart per adventure, and a second reading replaces the first', async () => {
+    const [tale, saga] = [await started('Tale'), await started('Saga')];
+    const full = map('m1', {
+      inPdf: true, used: false, grid: { size: 40.5, x: 3, y: 0.5 }, feet: 10, area: { x: 1, y: 2, width: 3, height: 4 }, clean: true, shown: SHOWN,
+      marks: [{ circles: [{ x: 1, y: 2, radius: 3.5 }], rects: [], lines: [] }, { circles: [], rects: [], lines: [] }],
+    });
+    await store().saveMap(tale, full);
+    await store().saveMap(tale, map('m2', { grid: null, feet: null, place: 'a\u0000b\ud800c' }));
+    await store().saveMap(saga, map('m1', { shown: SHOWN }));
+    await store().saveMap(saga, map('m1', { place: 'Elsewhere still' }));
+    expect(await store().maps(tale)).toEqual([full, map('m2', { grid: null, feet: null, place: 'ab\ufffdc' })]);
+    expect(await store().maps(saga)).toEqual([map('m1', { place: 'Elsewhere still' })]);
+  });
+
+  it('stay when it is imported again, and go with it', async () => {
+    const tale = await started('Tale');
+    await store().saveMap(tale, map('m1'));
+    await store().replace('tale', [file('book.pdf', 'h2', [section('Two')], 'book')]);
+    expect(await store().find('Tale')).toBe(tale);
+    expect(await store().maps(tale)).toEqual([map('m1')]);
+    await connection.db.execute(sql`delete from adventures`);
+    expect(await rows(sql`select * from adventure_maps`)).toEqual([]);
+  });
+});
+
 describe('the adventure of a game', () => {
   const OURS = { worldId: 'w', userId: 'u' };
   const game = (of = OURS) => gameStore(connection.db, of);
@@ -154,6 +194,26 @@ describe('the adventure of a game', () => {
     expect(await read()).toHaveLength(3);
     expect(await read(others[0])).toEqual(['h3/1/Elsewhere']);
     expect(await read(others[1])).toEqual([]);
+  });
+
+  it('gives its maps to the game that runs it alone', async () => {
+    const others = [{ worldId: 'w', userId: 'other' }, { worldId: 'other', userId: 'u' }] as const;
+    const maps = async (of = OURS) => (await game(of).bookMaps()).map(({ hash }) => hash);
+    const tale = (await store().find('Tale')) ?? 0;
+    await store().saveMap(tale, map('m1', { shown: SHOWN, clean: true }));
+    await store().saveMap(tale, map('m3', { shown: SHOWN, forPlayers: false, clean: true }));
+    // None of these may be shown, whatever else is written down of them.
+    await store().saveMap(tale, map('m4'));
+    await store().saveMap(tale, map('m5', { shown: SHOWN, forPlayers: true }));
+    await store().saveMap(tale, map('m6', { shown: SHOWN, clean: true, used: false }));
+    await store().saveMap(tale, map('m7', { shown: SHOWN, clean: true, isMap: false }));
+    await store().saveMap((await store().find('Saga')) ?? 0, map('m2', { shown: SHOWN, clean: true }));
+    expect(await maps()).toEqual([]);
+    await startCampaign('Tale');
+    await startCampaign('Saga', others[0]);
+    expect(await game().bookMaps()).toEqual(['m1', 'm3'].map((hash) => ({ hash, place: 'A mill', description: 'By a river', gridDrawn: true, shown: SHOWN })));
+    expect(await maps(others[0])).toEqual(['m2']);
+    expect(await maps(others[1])).toEqual([]);
   });
 
   it('stays when it is imported again', async () => {

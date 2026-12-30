@@ -9,6 +9,7 @@
     "@dungeon/mapgen": "^0.1.0",
     "@dungeon/shared": "^0.1.0",
     "@modelcontextprotocol/sdk": "^1.32.3",
+    "@napi-rs/canvas": "^1.2.1",
     "drizzle-orm": "^0.45.4",
     "pdfjs-dist": "^6.5.438",
     "playwright": "^1.66.1",

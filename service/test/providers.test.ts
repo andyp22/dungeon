@@ -5,11 +5,12 @@ import { homedir, tmpdir, userInfo } from 'node:os';
 import { join } from 'node:path';
 import Anthropic from '@anthropic-ai/sdk';
 import { query } from '@anthropic-ai/claude-agent-sdk';
+import { createCanvas } from '@napi-rs/canvas';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import { SYSTEM_PROMPT } from '../src/dm/prompt';
 import { type QueryFn, createAgentSdkProvider } from '../src/dm/providers/agent-sdk';
 import { createAnthropicProvider } from '../src/dm/providers/anthropic-api';
-import type { DmProvider, DmTool } from '../src/dm/providers/types';
+import type { DmProvider, DmRequest, DmTool } from '../src/dm/providers/types';
 import { TOOLS } from '../src/dm/tools';
 
 // The real SDKs, with Claude Code's own program, against a server here that plays the API. No model
@@ -137,7 +138,7 @@ const agentSdk = (env: Record<string, string> = { CLAUDE_CODE_DISABLE_NONESSENTI
 const messagesApi = () => createAnthropicProvider(new Anthropic({ apiKey: 'made-up', baseURL: url }));
 
 const callTool = vi.fn(() => Promise.resolve({ content: '"saved"', isError: false }));
-const run = (provider: DmProvider, tools: readonly DmTool[] = TOOLS, over: { context?: string; breaks?: number[] } = {}) =>
+const run = (provider: DmProvider, tools: readonly DmTool[] = TOOLS, over: Partial<DmRequest> = {}) =>
   provider.run({
     model: 'claude-opus-5-6', system: SYSTEM_PROMPT, context: 'hello', tools, callTool, recordUsage: () => {}, signal: AbortSignal.timeout(50_000), ...over,
   });
@@ -227,6 +228,19 @@ describe('the Messages API', () => {
     await expect(run(messagesApi())).rejects.toThrow();
     expect(bodies).toHaveLength(1);
   });
+});
+
+it.each([
+  ['the Agent SDK', agentSdk],
+  ['the Messages API', messagesApi],
+])('sends a picture as it is, before the words, through %s', { timeout: 60_000 }, async (_name, provider) => {
+  const picture = createCanvas(300, 200).toBuffer('image/jpeg');
+  answers = [says([FULL])];
+  expect(await run(provider(), TOOLS, { images: [{ mediaType: 'image/jpeg', data: picture }] })).toBe(FULL);
+  const blocks = asked() as { type: string; text?: string; source?: unknown }[];
+  const at = blocks.findIndex(({ type }) => type === 'image');
+  expect(blocks[at]?.source).toEqual({ type: 'base64', media_type: 'image/jpeg', data: picture.toString('base64') });
+  expect(blocks.findIndex(({ text }) => text === 'hello')).toBeGreaterThan(at);
 });
 
 it.each([

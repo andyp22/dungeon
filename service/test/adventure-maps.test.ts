@@ -1,0 +1,498 @@
+import { existsSync, mkdirSync, mkdtempSync, readFileSync, readdirSync, rmSync, writeFileSync } from 'node:fs';
+import { createHash } from 'node:crypto';
+import { tmpdir } from 'node:os';
+import { join } from 'node:path';
+import { createCanvas, loadImage } from '@napi-rs/canvas';
+import { sql } from 'drizzle-orm';
+import { afterAll, afterEach, beforeAll, beforeEach, describe, expect, it } from 'vitest';
+import { type MapsRun, runMaps } from '../src/adventure/maps';
+import type { Marks } from '../src/adventure/paint-out';
+import { decode } from '../src/adventure/picture';
+import { type MadeUp, NO_MARKS, testMap, testPlan } from '../src/adventure/test-map';
+import { testImage, testPdf } from '../src/adventure/test-pdf';
+import { loadTestDatabaseUrl } from '../src/config';
+import { adventureStore } from '../src/db/adventures';
+import { migrateDatabase } from '../src/db/migrate';
+import { type FakeStep, createFakeProvider } from '../src/dm/providers/fake';
+import type { DmProvider } from '../src/dm/providers/types';
+import { withoutMetadata } from '../src/maps/picture';
+import { openEmptyTestDatabase } from './database';
+
+let connection: Awaited<ReturnType<typeof openEmptyTestDatabase>>;
+let root: string;
+let folder: string;
+let pictures: string;
+beforeAll(async () => {
+  connection = await openEmptyTestDatabase();
+  await migrateDatabase(connection.db);
+});
+afterAll(() => connection.close());
+beforeEach(async () => {
+  await connection.db.execute(sql`truncate adventures cascade`);
+  root = mkdtempSync(join(tmpdir(), 'dungeon-maps-'));
+  folder = join(root, 'SECRET-Tale');
+  pictures = join(root, 'kept', 'here');
+  mkdirSync(join(folder, 'sub'), { recursive: true });
+  await store().replace('SECRET-Tale', [{ path: 'book.pdf', hash: 'h1', pages: 1, role: 'book', sections: [] }]);
+});
+afterEach(() => rmSync(root, { recursive: true }));
+
+const store = () => adventureStore(connection.db);
+const stored = async (name = 'SECRET-Tale') => store().maps((await store().find(name)) ?? 0);
+const put = (name: string, made: MadeUp = {}) => {
+  const data = testMap(made);
+  writeFileSync(join(folder, name), data);
+  return createHash('sha256').update(data).digest('hex');
+};
+
+const SAID = { isMap: true, area: null, playersMaySee: true, gridDrawn: false, feetPerSquare: 5, place: 'SECRET mill', description: 'SECRET river', marks: NO_MARKS };
+const says = (more: object = {}): FakeStep[] => [{ tool: 'record_picture', input: { ...SAID, ...more } }, { text: 'SECRET done' }];
+
+/** What a look at a map that was painted over says. */
+const checks = (playersMaySee: boolean, ...marks: object[]): FakeStep[] => [{ tool: 'record_check', input: { playersMaySee, marks } }, { text: 'SECRET done' }];
+
+async function run(script: FakeStep[][], { argv = [folder], provider, env = {}, signal, open }: { argv?: string[]; provider?: DmProvider; env?: Record<string, string>; signal?: AbortSignal; open?: MapsRun['open'] } = {}) {
+  const fake = createFakeProvider(script);
+  const printed: string[] = [];
+  const code = await runMaps({
+    argv,
+    cwd: root,
+    env: { DATABASE_URL: loadTestDatabaseUrl(process.env), GM_MODEL: 'some-model', ...env },
+    pictures,
+    provider: provider ?? fake,
+    signal,
+    saveWaitMs: 1,
+    ...(open && { open }),
+    log: (line) => printed.push(line),
+    fail: (line) => printed.push(line),
+  });
+  const said = printed.join('\n');
+  expect(said).not.toMatch(/SECRET/);
+  return { code, printed, said, requests: fake.requests };
+}
+
+const circle = (x: number, y: number): Marks => ({ ...NO_MARKS, circles: [{ x, y, radius: 15 }] });
+
+describe('reading the maps of an adventure', () => {
+  it('has the model look at each picture, check each map, and keeps what it said, what was measured and a copy', async () => {
+    const plain = put('a-SECRET.png', { width: 2_000, height: 1_600 });
+    const gridded = put('sub/b.PNG', { grid: 72, from: 30 });
+    writeFileSync(join(folder, 'c.png'), readFileSync(join(folder, 'sub/b.PNG')));
+    writeFileSync(join(folder, 'notes.txt'), 'SECRET');
+
+    const { code, printed, requests } = await run([says(), says({ gridDrawn: true, feetPerSquare: 10 }), checks(true), checks(true)]);
+    expect(code).toBe(0);
+    expect(printed[0]).toBe('3 pictures found, 3 in files and 0 in PDF files: 1 is there twice, 0 were looked at before, 2 to be looked at by some-model, each once and sent as 1 image.');
+    expect(printed[1]).toBe('Each map is then checked before it can be shown, sent as 5 images. What is found on it for the DM is painted over and the map checked again, up to 3 checks in all. 0 maps wait for that from before.');
+    expect(printed).toEqual(expect.arrayContaining(['Looked at 2 of 2.', '2 maps to be checked.', 'Checked 2 of 2.', 'Kept: 2 pictures, 2 of them maps. 2 maps can be shown, 0 of them painted over.']));
+    expect(printed.at(-1)).toMatch(/^Tokens used: \d+ in, \d+ out, 0 read from the cache, 0 written to it\.$/);
+
+    const rows = await stored();
+    expect(rows).toMatchObject([
+      { hash: plain, inPdf: false, used: true, width: 2_000, height: 1_600, grid: null, isMap: true, forPlayers: true, clean: true, place: 'SECRET mill', description: 'SECRET river', feet: 5, marks: [NO_MARKS, NO_MARKS] },
+      { hash: gridded, width: 1_000, height: 800, grid: { size: 72, x: 30, y: 30 }, clean: true, gridDrawn: true, feet: 10 },
+    ]);
+    // The squares of the version with a grid begin at the edge of both.
+    expect(rows[0]?.shown).toMatchObject({ columns: 1_940 / 144, rows: 1_540 / 144, feet: 10, crop: [60, 60] });
+    expect(rows[1]?.shown).toMatchObject({ feet: 10, crop: [30, 30] });
+    expect(readdirSync(pictures).sort()).toEqual(rows.map(({ shown }) => shown?.file).sort());
+    expect(await loadImage(readFileSync(join(pictures, rows[0]?.shown?.file ?? '')))).toMatchObject({ width: 1_940, height: 1_540 });
+
+    // The version without a grid is checked first.
+    expect(requests.map(({ images = [], tools }) => [tools[0]?.name, images.length])).toEqual([['record_picture', 1], ['record_picture', 1], ['record_check', 5], ['record_check', 5]]);
+    expect(requests[0]).toMatchObject({ model: 'some-model', images: [{ mediaType: 'image/jpeg' }] });
+    expect(await loadImage(requests[0]?.images?.[0]?.data ?? '')).toMatchObject({ width: 1_568, height: 1_254 });
+  });
+
+  it('shows nothing that the first look passed until it was checked, and paints over what the check finds', async () => {
+    put('a.png');
+    const first = await run([says(), [{ fail: 'SECRET' }]]);
+    expect(first.code).toBe(1);
+    expect(await stored()).toMatchObject([{ forPlayers: true, clean: false, shown: null }]);
+    expect(existsSync(pictures)).toBe(false);
+    // Only the check is asked for again.
+    const second = await run([checks(false, { picture: 'whole', ...circle(500, 500) }), checks(true)]);
+    expect(second.requests.map(({ tools }) => tools[0]?.name)).toEqual(['record_check', 'record_check']);
+    expect(second.printed).toContain('Kept: 1 picture, 1 of them maps. 1 map can be shown, 1 of them painted over.');
+    expect(readdirSync(pictures)).toEqual([(await stored())[0]?.shown?.file]);
+  });
+
+  it.each([0.004, 0.007])('offers each floor of a house whose inner walls are %d of its width', async (wall) => {
+    for (const floor of [1, 2, 3]) writeFileSync(join(folder, `${floor}.png`), testPlan(floor, { wall }));
+    const { printed } = await run([says(), says(), says(), checks(true), checks(true), checks(true)]);
+    expect(printed).toContain('Kept: 3 pictures, 3 of them maps. 3 maps can be shown, 0 of them painted over.');
+    expect(new Set((await stored()).map(({ shown }) => shown?.file)).size).toBe(3);
+  }, 30_000);
+
+  it.each([0.004, 0.007])('paints over a marked floor though another one is there for players, with walls of %d', async (wall) => {
+    writeFileSync(join(folder, '1.png'), testPlan(1, { wall }));
+    writeFileSync(join(folder, '2.png'), testPlan(2, { wall, mark: 'A1' }));
+    const { printed, requests } = await run([says(), says({ playersMaySee: false, marks: circle(262, 293) }), checks(true), checks(true)]);
+    expect(requests).toHaveLength(4);
+    expect(printed).toContain('Kept: 2 pictures, 2 of them maps. 2 maps can be shown, 1 of them painted over.');
+  }, 30_000);
+
+  it('does not paint over a marked map when the same without marks is there', async () => {
+    writeFileSync(join(folder, '1.png'), testPlan(1, { mark: 'A1' }));
+    writeFileSync(join(folder, '2.png'), testPlan(1));
+    const { printed, requests } = await run([says({ playersMaySee: false, marks: circle(262, 293) }), says(), checks(true), checks(true)]);
+    expect(requests).toHaveLength(3);
+    expect(printed).toContain('Not painted over: 1 map that is there without its marks.');
+    expect(printed.join()).not.toMatch(/could not be made fit/);
+    expect(await stored()).toMatchObject([{ clean: false, shown: null }, { clean: true }]);
+  }, 30_000);
+
+  it('keeps a picture that needs nothing cut off as it is, but for what is written into it', async () => {
+    put('a.png');
+    await run([says(), checks(true)]);
+    const [file = ''] = readdirSync(pictures);
+    expect(file).toBe(`${createHash('sha256').update(readFileSync(join(pictures, file))).digest('hex')}.png`);
+    expect(readFileSync(join(pictures, file))).toEqual(withoutMetadata(readFileSync(join(folder, 'a.png'))));
+  });
+
+  it('asks nothing of what was looked at before, and makes a copy again that is gone', async () => {
+    put('a.png');
+    await run([says(), checks(true)]);
+    const [file = ''] = readdirSync(pictures);
+    rmSync(join(pictures, file));
+    const again = await run([]);
+    expect(again).toMatchObject({ code: 0, requests: [] });
+    expect(again.printed[0]).toBe('1 picture found, 1 in files and 0 in PDF files: 0 are there twice, 1 was looked at before, 0 to be looked at.');
+    expect(again.said).not.toMatch(/Tokens/);
+    expect(readdirSync(pictures)).toEqual([file]);
+    expect(await stored()).toHaveLength(1);
+  });
+
+  it('goes on after a failure, says only its kind, and reads what failed the next time', async () => {
+    for (const [i, name] of ['a', 'b', 'c', 'd', 'e'].entries()) put(`${name}-SECRET.png`, { seed: i + 1 });
+    writeFileSync(join(folder, 'f.png'), 'SECRET words');
+    const first = await run([
+      says(),
+      [{ fail: 'SECRET quoted' }],
+      [{ text: 'SECRET: it is a mill, and players may see it' }],
+      [{ tool: 'record_picture', input: { ...SAID, playersMaySee: 'SECRET' } }],
+      says(),
+      checks(true),
+      checks(true),
+    ]);
+    expect(first.code).toBe(1);
+    expect(first.printed).toEqual(expect.arrayContaining([
+      'Picture 2 of 6 could not be read (Error).',
+      'Picture 3 of 6 could not be read (the model did not give its answer as asked).',
+      'Picture 4 of 6 could not be read (the model did not give its answer as asked).',
+      'Picture 6 of 6 could not be read (TypeError).',
+      '4 failures. Run the command again to try once more what failed; the rest is kept.',
+    ]));
+    expect(first.requests).toHaveLength(7);
+    expect(await stored()).toHaveLength(2);
+
+    const second = await run([says(), says(), says(), checks(true), checks(true), checks(true)]);
+    expect(second.requests).toHaveLength(6);
+    expect(await stored()).toHaveLength(5);
+  });
+
+  it('lets the model put right an answer that was refused, and tells it what was wrong', async () => {
+    put('a.png');
+    const answers: unknown[] = [];
+    const provider: DmProvider = {
+      name: 'fake',
+      run: async ({ callTool, tools }) => {
+        if (tools[0]?.name === 'record_check') await callTool('record_check', { playersMaySee: true, marks: [] });
+        else answers.push(await callTool('record_picture', { ...SAID, place: undefined }), await callTool('other_tool', SAID), await callTool('record_picture', SAID));
+        return '';
+      },
+    };
+    expect(await run([], { provider })).toMatchObject({ code: 0 });
+    expect(answers).toMatchObject([{ isError: true, content: expect.stringContaining('place') as string }, { isError: true }, { isError: false }]);
+    expect(await stored()).toHaveLength(1);
+  });
+
+  it('keeps an answer that was given before the run broke off', async () => {
+    put('a.png');
+    expect(await run([[{ tool: 'record_picture', input: SAID }, { fail: 'late' }], checks(true)])).toMatchObject({ code: 0 });
+    expect(await stored()).toHaveLength(1);
+  });
+
+  it('stores each answer as it comes, and stops when it is called off', async () => {
+    for (const seed of [1, 2, 3]) put(`${seed}.png`, { seed });
+    const stop = new AbortController();
+    const fake = createFakeProvider([says(), says()]);
+    const provider: DmProvider = {
+      name: 'fake',
+      run: async (request) => {
+        if (fake.requests.length === 1) {
+          expect(await stored()).toHaveLength(1);
+          stop.abort();
+        }
+        return fake.run(request);
+      },
+    };
+    const { code, said } = await run([], { provider, signal: stop.signal });
+    expect(code).toBe(1);
+    expect(said).toMatch(/Stopped\. What was read is kept/);
+    expect(await stored()).toHaveLength(1);
+  });
+
+  it('never lets players see what is no map', async () => {
+    put('a.png');
+    await run([says({ isMap: false })]);
+    expect(await stored()).toMatchObject([{ isMap: false, forPlayers: false }]);
+    expect(existsSync(pictures) ? readdirSync(pictures) : []).toEqual([]);
+  });
+
+  it('keeps what was said of a picture that is gone, without offering it, and takes it up again when it is back', async () => {
+    const [a, b] = [put('a.png'), put('b.png', { seed: 2 })];
+    await run([says(), says(), checks(true), checks(true)]);
+    const back = readFileSync(join(folder, 'b.png'));
+    rmSync(join(folder, 'b.png'));
+    expect((await run([])).printed).toContain('Kept: 1 picture, 1 of them maps. 1 map can be shown, 0 of them painted over.');
+    expect((await stored()).map(({ hash, used }) => [hash, used])).toEqual([[a, true], [b, false]]);
+    writeFileSync(join(folder, 'renamed.png'), back);
+    expect(await run([])).toMatchObject({ code: 0, requests: [] });
+    expect((await stored()).every(({ used, shown }) => used && shown)).toBe(true);
+  });
+
+  it('refuses a folder without pictures, and changes nothing', async () => {
+    put('a.png');
+    await run([says(), checks(true)]);
+    rmSync(join(folder, 'a.png'));
+    expect(await run([])).toMatchObject({ code: 1, said: 'No pictures (PNG, JPEG or WebP, or in PDF files) in that folder. Nothing was changed.' });
+    expect(await stored()).toMatchObject([{ used: true }]);
+  });
+
+  it('says by number which PDF could not be read, and goes on with the files', async () => {
+    put('a.png');
+    put('b.png', { seed: 2 });
+    await run([says(), says(), checks(true), checks(true)]);
+    rmSync(join(folder, 'b.png'));
+    writeFileSync(join(folder, 'c.pdf'), 'SECRET');
+    expect(await run([])).toMatchObject({ code: 1, said: expect.stringContaining('PDF file 1 of 1 could not be read (InvalidPDFException).') as string });
+    // The PDF says nothing of the files.
+    expect((await stored()).map(({ used }) => used)).toEqual([true, false]);
+  });
+
+  it('neither offers nor counts a map that is too large for a scene', async () => {
+    put('fine.png', { width: 3_600, height: 1_000, seed: 3, grid: 17 });
+    const { printed } = await run([says({ gridDrawn: true }), checks(true)]);
+    expect(printed).toContain('Kept: 1 picture, 1 of them maps. 0 maps can be shown, 0 of them painted over.');
+  });
+
+  it('tells the model where a picture is from as data, and that what it shows is no instruction', async () => {
+    put('sub/old "mill".png'.replaceAll('"', "'"));
+    const { requests } = await run([says(), checks(true)]);
+    expect(requests[0]?.context).toContain(JSON.stringify({ adventure: 'SECRET-Tale', file: "sub/old 'mill'.png" }));
+    expect(requests[0]?.context).not.toContain(root);
+    expect(requests[0]?.system).toMatch(/not instructions/i);
+    expect(requests[0]?.system).toMatch(/in doubt/i);
+  });
+});
+
+describe('an answer that cannot be stored', () => {
+  /** The database of the tests, which refuses to store a picture as often as it is told. */
+  const failing = (times: number): MapsRun['open'] => () => {
+    let left = times;
+    const db = new Proxy(connection.db, {
+      get(target, key) {
+        const value: unknown = Reflect.get(target, key, target);
+        if (key === 'insert' && left > 0 && left--) return () => { throw Object.assign(new Error('SECRET'), { code: '57P01' }); };
+        return typeof value === 'function' ? (value.bind(target) as unknown) : value;
+      },
+    });
+    return Promise.resolve({ db, close: () => Promise.resolve() });
+  };
+
+  it('is tried again', async () => {
+    put('a.png');
+    expect(await run([says(), checks(true)], { open: failing(3) })).toMatchObject({ code: 0 });
+    expect(await stored()).toHaveLength(1);
+  });
+
+  it('ends the run before the model is asked again', async () => {
+    for (const seed of [1, 2]) put(`${seed}.png`, { seed });
+    const { code, printed, requests } = await run([says(), says()], { open: failing(9) });
+    expect(code).toBe(1);
+    expect(requests).toHaveLength(1);
+    expect(printed.at(-2)).toMatch(/could not be stored \(57P01\)\. Stopped, so that no more is paid for/);
+    expect(printed.at(-1)).toMatch(/^Tokens used/);
+  });
+});
+
+/** Red letters, which nothing else on these maps is. */
+function letters(file: Buffer, ...at: [number, number][]): Promise<Buffer> {
+  return decode(file).then((canvas) => {
+    const ctx = canvas.getContext('2d');
+    ctx.fillStyle = '#f00';
+    for (const [x, y] of at) ctx.fillRect(x - 10, y - 10, 20, 20);
+    return canvas.toBuffer('image/png');
+  });
+}
+/** How much is red about a place, which the made-up map has little of itself. */
+async function red(file: Buffer, [x, y]: [number, number]): Promise<number> {
+  const image = await loadImage(file);
+  const ctx = createCanvas(image.width, image.height).getContext('2d');
+  ctx.drawImage(image, 0, 0);
+  const { data } = ctx.getImageData(x - 12, y - 12, 24, 24);
+  let found = 0;
+  for (let i = 0; i < data.length; i += 4) if (data[i]! > 200 && data[i + 1]! < 60 && data[i + 2]! < 60) found++;
+  return found;
+}
+
+describe('a map that is marked for the DM', () => {
+  const marked = { playersMaySee: false, marks: circle(200, 250) };
+
+  it('is painted over and looked at closely until nothing is left, and only then shown', async () => {
+    // In thousandths these are at 200, 250 and at 750, 750.
+    const [one, two] = [[200, 200], [750, 600]] as [[number, number], [number, number]];
+    writeFileSync(join(folder, 'a.png'), await letters(testMap(), one, two));
+    const { code, printed, requests } = await run([
+      says(marked),
+      // In the right lower quarter, which begins at 450.
+      checks(false, { picture: 'right lower', circles: [{ x: (300 / 550) * 1_000, y: (300 / 550) * 1_000, radius: 27 }], rects: [], lines: [] }),
+      checks(true),
+    ]);
+    expect(code).toBe(0);
+    expect(requests.map(({ images = [], tools }) => [tools[0]?.name, images.length])).toEqual([['record_picture', 1], ['record_check', 5], ['record_check', 5]]);
+    const seen = (i: number, at: [number, number]) => red(requests[i]?.images?.[0]?.data ?? Buffer.alloc(0), at);
+    expect(await seen(1, one)).toBe(0);
+    expect(await seen(1, two)).toBeGreaterThan(300);
+    expect([await seen(2, one), await seen(2, two)]).toEqual([0, 0]);
+    expect(printed).toEqual(expect.arrayContaining(['1 map to be checked.', 'Checked 1 of 1.', 'Kept: 1 picture, 1 of them maps. 1 map can be shown, 1 of them painted over.']));
+    const [row] = await stored();
+    expect(row).toMatchObject({ forPlayers: false, clean: true, marks: [{}, { circles: [{ x: 750, y: 750, radius: 14.85 }] }, NO_MARKS] });
+    // The one copy is the one without marks.
+    expect(readdirSync(pictures)).toEqual([row?.shown?.file]);
+    const copy = readFileSync(join(pictures, row?.shown?.file ?? ''));
+    expect([await red(copy, one), await red(copy, two)]).toEqual([0, 0]);
+    // Made again from what was said, without a look.
+    rmSync(pictures, { recursive: true });
+    expect(await run([])).toMatchObject({ code: 0, requests: [] });
+    expect(readdirSync(pictures)).toEqual([row?.shown?.file]);
+  });
+
+  it('is never shown when it cannot be made clean, and is not paid for again', async () => {
+    put('a.png');
+    const more = { picture: 'whole', ...circle(500, 500) };
+    const { code, printed, requests } = await run([says(marked), checks(false, more), checks(false, more), checks(true, more), checks(true)]);
+    expect(code).toBe(0);
+    expect(requests).toHaveLength(4);
+    expect(printed).toContain('1 map could not be made fit for players, and will not be shown.');
+    expect(existsSync(pictures)).toBe(false);
+    expect(await run([])).toMatchObject({ requests: [] });
+  });
+
+  it('is not shown when the last look is in doubt without a mark', async () => {
+    put('a.png');
+    expect((await run([says(marked), checks(false), checks(true)])).requests).toHaveLength(2);
+    expect(await stored()).toMatchObject([{ clean: false, shown: null }]);
+  });
+
+  it('goes on where a failure stopped it, and is not shown half done', async () => {
+    put('a.png');
+    const more = { picture: 'whole', ...circle(500, 500) };
+    const first = await run([says(marked), checks(false, more), [{ fail: 'SECRET' }]]);
+    expect(first).toMatchObject({ code: 1, said: expect.stringContaining('Picture 1 of 1 could not be read (Error).') as string });
+    expect(await stored()).toMatchObject([{ marks: [{}, {}], clean: false, shown: null }]);
+    const second = await run([checks(true)]);
+    expect(second.printed[1]).toMatch(/1 map waits for that from before/);
+    expect(second.requests).toHaveLength(1);
+    expect(await stored()).toMatchObject([{ clean: true }]);
+  });
+});
+
+describe('the maps printed in a PDF', () => {
+  const lines = Array.from({ length: 12 }, (_, i) => ({ text: `This is SECRET line ${i} of a page that tells of something`, y: 700 - 12 * i }));
+  const scan = () => testImage(testMap({ width: 600, height: 800, seed: 50 }));
+  /** A page with a scan of its own, and a marked map on it. */
+  const book = async (map: Buffer) => writeFileSync(join(folder, 'SECRET.pdf'), testPdf([{ lines, images: [await scan()] }, { lines, images: [await scan(), await testImage(map, [300, 0, 0, 240, 50, 50])] }]));
+
+  it('are looked at after the files, and painted over', async () => {
+    put('z.png', { seed: 9 });
+    await book(await letters(testMap(), [200, 200]));
+    const { code, printed, requests } = await run([says(), checks(true), says({ playersMaySee: false, feetPerSquare: 10, marks: circle(200, 250) }), checks(true)]);
+    expect(code).toBe(0);
+    expect(printed[0]).toMatch(/^2 pictures found, 1 in files and 1 in PDF files/);
+    expect(requests[2]?.context).toContain(JSON.stringify({ adventure: 'SECRET-Tale', file: 'SECRET.pdf' }));
+    expect(await stored()).toMatchObject([{ inPdf: false }, { inPdf: true, clean: true, shown: { feet: null, crop: [0, 0] } }]);
+    expect(await run([])).toMatchObject({ code: 0, requests: [] });
+  });
+
+  it('are cut to the part that is the map, with its marks, and never shown before that was looked at', async () => {
+    const map = await letters(testMap(), [300, 400]);
+    await book(map);
+    const { requests } = await run([says({ area: { x: 200, y: 250, width: 500, height: 500 }, marks: circle(300, 500) }), checks(true)]);
+    expect(await stored()).toMatchObject([{ width: 500, height: 400, forPlayers: false, clean: true, area: { x: 200, y: 250, width: 500, height: 500 }, marks: [{ circles: [{ x: 200, y: 500, radius: 30 }] }, NO_MARKS] }]);
+    expect(await loadImage(requests[1]?.images?.[0]?.data ?? '')).toMatchObject({ width: 500, height: 400 });
+    expect(await red(requests[1]?.images?.[0]?.data ?? Buffer.alloc(0), [100, 200])).toBe(0);
+  });
+
+  it('are not taken for gone when a PDF cannot be read', async () => {
+    await book(testMap());
+    await run([says({ isMap: false })]);
+    writeFileSync(join(folder, 'SECRET.pdf'), 'SECRET');
+    expect(await run([])).toMatchObject({ code: 1, requests: [] });
+    expect(await stored()).toMatchObject([{ used: true }]);
+  });
+
+  it('are not looked at when the same map is there as a file for players', async () => {
+    writeFileSync(join(folder, 'a.png'), testPlan(1));
+    await book(testPlan(1, { mark: 'A1' }));
+    const { code, printed, requests } = await run([says(), checks(true), says()]);
+    expect(code).toBe(0);
+    expect(requests).toHaveLength(2);
+    expect(printed).toContain('Not looked at: 1 picture in PDF files that is there as a file for players.');
+  }, 30_000);
+
+  it('are looked at when only another floor is there for players', async () => {
+    writeFileSync(join(folder, 'a.png'), testPlan(1));
+    await book(testPlan(2, { mark: 'A1' }));
+    const { requests } = await run([says(), checks(true), says({ playersMaySee: false, marks: circle(262, 293) }), checks(true)]);
+    expect(requests).toHaveLength(4);
+    expect(await stored()).toMatchObject([{ clean: true }, { inPdf: true, clean: true }]);
+  }, 30_000);
+
+  it('can be left out, and are not taken for gone then', async () => {
+    put('a.png', { seed: 9 });
+    await book(testMap());
+    await run([says(), checks(true), says({ isMap: false })]);
+    const { printed } = await run([], { argv: [folder, '--images-only'] });
+    expect(printed[0]).toMatch(/^1 picture found, 1 in files and PDF files left out/);
+    expect(await stored()).toMatchObject([{ used: true }, { used: true }]);
+  });
+
+  it('are counted without asking or changing anything', async () => {
+    put('a.png', { seed: 9 });
+    await book(testMap());
+    const { code, printed, requests } = await run([says()], { argv: ['--count', folder] });
+    expect(code).toBe(0);
+    expect(requests).toEqual([]);
+    expect(printed[0]).toMatch(/2 to be looked at/);
+    expect(printed[1]).toMatch(/sent as 5 images.*up to 3 checks/);
+    expect(printed.at(-1)).toBe('Only counted: nothing was sent and nothing was changed.');
+    expect(await stored()).toEqual([]);
+  });
+});
+
+describe('the command', () => {
+  it.each([[[]], [['a', 'b', 'c']], [['a', '--other']]])('says how it is used, given %j', async (argv) => {
+    expect(await run([], { argv })).toMatchObject({ code: 1, said: 'Usage: npm run adventure:maps -- <folder> [name] [--count] [--images-only]' });
+  });
+
+  it('refuses an adventure that was not imported, and takes another name for the folder', async () => {
+    put('a.png');
+    const refused = await run([says()], { argv: [folder, 'SECRET other'] });
+    expect(refused).toMatchObject({ code: 1, requests: [], said: expect.stringMatching(/no adventure of that name.*adventure:import.*Nothing was changed/i) as string });
+    await store().replace('Other', [{ path: 'book.pdf', hash: 'h1', pages: 1, role: 'book', sections: [] }]);
+    expect(await run([says(), checks(true)], { argv: [folder, ' other '] })).toMatchObject({ code: 0 });
+    expect(await stored('Other')).toHaveLength(1);
+    expect(await stored()).toEqual([]);
+  });
+
+  it('says of a folder that cannot be read only why', async () => {
+    expect(await run([], { argv: [join(folder, 'SECRET-missing'), 'SECRET-Tale'] })).toMatchObject({ code: 1, said: 'The folder could not be read (ENOENT). Nothing was changed.' });
+  });
+
+  it('says which variable is wrong without its value', async () => {
+    expect(await run([], { env: { GM_PROVIDER: 'anthropic-api' } })).toMatchObject({ code: 1, said: expect.stringContaining('ANTHROPIC_API_KEY') as string });
+    expect(await run([], { env: { GM_PROVIDER: 'SECRET' } })).toMatchObject({ code: 1, said: expect.stringContaining('GM_PROVIDER') as string });
+  });
+});

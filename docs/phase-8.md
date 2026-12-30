@@ -42,11 +42,11 @@ Two look tools, `search_adventure` and `read_adventure`, in the manner of the co
 As phase 7: offered in session zero, then a planning turn per chapter. The plan, places and fight ratings work as they do now.
 
 ### 4. Maps
-The service copies a map to `Data/assets/claude-dungeon-master/maps/` when it is first shown, and Foundry makes a scene from it. No walls at first, so no fog that follows walls.
+The service copies a map to `Data/assets/claude-dungeon-master/maps/` when it is first shown, and Foundry makes a scene from it. No walls at first, so no fog that follows walls; step 6a tries adding them.
 
-- **Only a version the player may see is ever shown.** At import the model looks at each image once and records whether it is for players, which place it is and its scale.
-- **Image files:** the gridless, unmarked version is shown where there is one, with Foundry's grid at 72 pixels a square.
-- **Places whose only map is printed in the book:** the marks for the DM are painted out. A model finds them, code paints over them. It is first tried on two or three maps, and the build session checks the results itself, so the user does not see them.
+- **Only a map the player may see is ever shown.** `npm run adventure:maps`, run after the import, has the model look at each image once and record whether it is for players, which place it is and how many feet a square is, if the map tells. Every map is then checked once more, as a whole and in its four quarters, before it can be shown.
+- **Image files:** every version that players may see is offered to the DM, the gridless ones first, with Foundry's grid at the size that code measures on the map and its other versions, and cut so that the grid lies on the drawn lines.
+- **Places whose only map is printed in the book:** the marks for the DM are painted out. A model finds them, code paints over them, and the check finds what is left, which is painted out too, up to three checks. The map is only used if the last one found nothing. A marked map is left alone if the same map is surely there without marks; floors of one house are told apart by comparing the pictures themselves. It is first tried on two or three maps, and the build session checks the results itself, so the user does not see them.
 - **Where painting out does not give a clean map:** a new one is drawn, with OpenArt tried first and the map generator (`create_map`) otherwise. Each OpenArt run needs its cost shown and a yes. Uploading a book map to OpenArt as a reference needs its own yes, since it sends the publisher's art to another service.
 - A map that is none of these is not shown.
 
@@ -69,7 +69,8 @@ Each step test first. Branch `feat/pdf-import`, one pull request.
 3. Storage, the import command, README. *Done.*
 4. `search_adventure` and `read_adventure`. *Done.* Sections of the other documents are attached to the book's by their titles and headings.
 5. Session zero, preparation and play instructions. *Done.*
-6. Image input for the providers; maps as scenes, including the trial of painting out.
+6. Image input for the providers; maps as scenes, including the trial of painting out. *Built; not yet run on the real files.*
+6a. Trial of walls and doors on the maps, asked for on 2026-12-29: code traces the walls, a model says where the doors, locked doors and secret doors are, and code puts them on the walls. Tried on one dungeon map first, checked by drawing the walls over the map and by reaching every room. Building it for all maps is decided after the trial, with its token cost. A map that fails the checks is shown without walls.
 7. Monsters from the book.
 8. Guides, text documents and picture documents.
 9. `docs/plan.md`, `verifications/verification-phase-8.md`, end-to-end test.
@@ -80,5 +81,5 @@ Steps 2 to 7 give a playable adventure.
 
 - Adventures that are not in PDF form.
 - Pre-generated characters: the sheets found are blank. Session zero could later offer them as ideas for a character.
-- Walls traced on map images.
+- Walls traced on map images, unless the trial (step 6a) leads to it.
 - Art and audio (phase 8a), except the OpenArt maps above.

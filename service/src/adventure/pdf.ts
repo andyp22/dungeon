@@ -26,7 +26,10 @@ export interface Pdf {
   marks: Mark[];
 }
 
-const fonts = `${dirname(createRequire(import.meta.url).resolve('pdfjs-dist/package.json'))}/standard_fonts/`;
+const root = dirname(createRequire(import.meta.url).resolve('pdfjs-dist/package.json'));
+export const fonts = `${root}/standard_fonts/`;
+/** What some kinds of pictures are decoded with. */
+export const wasm = `${root}/wasm/`;
 const SOFT_HYPHEN = '\u00ad';
 /** Text turned further than this, in radians, is not a line of a crooked scan. */
 const CROOKED = (10 * Math.PI) / 180;

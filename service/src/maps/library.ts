@@ -1,12 +1,12 @@
-/** The maps the user supplies, in one folder, those painted for a game, and how one gets into Foundry. */
+/** The maps the user supplies, in one folder, those painted for a game or of its book, and how one gets into Foundry. */
 import { draw, summarise, toScene, type RoomsSummary } from '@dungeon/mapgen';
 import { MAPS_FOLDER, type MapScene, mapFileSchema } from '@dungeon/shared';
 import { createHash, randomUUID } from 'node:crypto';
 import { mkdir, readdir, rename, rm, stat, writeFile } from 'node:fs/promises';
 import { extname, join } from 'node:path';
-import type { DrawnMap, MapWish } from '../db/store';
-import { drawnId, paintedId } from '../db/store';
-import { type Described, MapProblem, type MapData, readExport, readPainted, readPicture } from './files';
+import type { BookMap, DrawnMap, MapWish } from '../db/store';
+import { bookId, drawnId, paintedId } from '../db/store';
+import { type Described, MapProblem, type MapData, readExport, readPicture, readSized } from './files';
 
 export { MapProblem } from './files';
 
@@ -18,12 +18,18 @@ const MAX_ID = 200;
 const EXPORTS = ['.dd2vtt', '.uvtt'];
 const PICTURES = ['.png', '.jpg', '.jpeg', '.webp'];
 
+const UNKNOWN_SCALE = 'unknown: the squares are a guess, so go by where things are on it and not by distances';
+
 /** A map as the DM is told of it. */
 export interface MapHit extends Described {
   /** By which it is named: the path of its file in the folder. */
   map: string;
   squares: string;
   walls: boolean;
+  /** How many feet a square is, where it is not the usual 5 or not known. */
+  scale?: string;
+  /** Its squares are on the picture already. */
+  gridDrawn?: true;
 }
 
 export interface MapCheck {
@@ -40,10 +46,25 @@ export type PaintedSource = () => Promise<Pick<MapWish, 'name' | 'picture' | 'pa
 /** The drawn maps of one game. */
 export type DrawnSource = () => Promise<DrawnMap[]>;
 
+/** The maps for players of the adventure that one game runs. */
+export type BookSource = () => Promise<BookMap[]>;
+
 /** Where the maps of one game come from. */
 export interface GameMaps {
   painted?: PaintedSource | undefined;
   drawn?: DrawnSource | undefined;
+  book?: BookSource | undefined;
+}
+
+/** A picture that is opened by its size in squares. */
+interface Sized {
+  hit: MapHit;
+  path: string;
+  columns: number;
+  rows: number;
+  feet?: number | undefined;
+  /** What makes the picture anew if it cannot be used. */
+  remedy: string;
 }
 
 export interface Maps {
@@ -51,13 +72,15 @@ export interface Maps {
   has(id: string): Promise<boolean>;
   /** Where the rooms of a drawn map are, by its id or the file of its picture. Nothing for other maps. */
   rooms(map: string): Promise<RoomsSummary | undefined>;
+  /** How many feet a square is, or that nobody knows, where a map says so. */
+  scale(id: string): Promise<string | undefined>;
   /** Copies the picture into Foundry's data folder and gives what its scene is made of. Throws `MapProblem`. */
   scene(id: string, nameFor: NameFor): Promise<MapScene>;
   check(): Promise<MapCheck>;
 }
 
 export interface MapLibrary extends Maps {
-  /** The library as one game has it: with the maps painted and drawn for it. */
+  /** The library as one game has it: with the maps painted and drawn for it, and those of its book. */
   forGame(sources: GameMaps): Maps;
 }
 
@@ -88,10 +111,12 @@ async function filesIn(root: string, under = '', depth = 0): Promise<string[]> {
   return found;
 }
 
-export function createMaps({ folder, paintedFolder, foundryData, log = () => {} }: {
+export function createMaps({ folder, paintedFolder, bookFolder, foundryData, log = () => {} }: {
   folder: string;
   /** Where the painted maps are. */
   paintedFolder?: string | undefined;
+  /** Where the copies of the pictures of the imported adventures are. */
+  bookFolder?: string | undefined;
   /** The Foundry user data folder, the one that holds `Data` and `Config`. */
   foundryData?: string | undefined;
   log?: (message: string) => void;
@@ -200,7 +225,7 @@ export function createMaps({ folder, paintedFolder, foundryData, log = () => {} 
   }
 
   /** The painted maps of a game that have their file here. */
-  async function paintedMaps(source: PaintedSource | undefined): Promise<{ hit: MapHit; path: string; columns: number; rows: number }[]> {
+  async function paintedMaps(source: PaintedSource | undefined): Promise<Sized[]> {
     if (!source || !paintedFolder) return [];
     const found = [];
     for (const { name, picture, painted } of await source()) {
@@ -209,7 +234,26 @@ export function createMaps({ folder, paintedFolder, foundryData, log = () => {} 
       const path = join(paintedFolder, painted.file);
       if (!(await stat(path).catch(() => null))?.isFile()) continue;
       const { columns, rows } = painted;
-      found.push({ path, columns, rows, hit: { map: paintedId(name), description: picture, tags: ['painted'], squares: `${columns} x ${rows}`, walls: false } });
+      found.push({ path, columns, rows, remedy: 'npm run maps:check says why', hit: { map: paintedId(name), description: picture, tags: ['painted'], squares: `${columns} x ${rows}`, walls: false } });
+    }
+    return found;
+  }
+
+  /** The maps of the book that have their picture here. */
+  async function bookMaps(source: BookSource | undefined): Promise<Sized[]> {
+    if (!source || !bookFolder) return [];
+    const found = [];
+    // Foundry draws a grid of its own, so those without one come first.
+    const maps = [...(await source())].sort((a, b) => Number(a.gridDrawn) - Number(b.gridDrawn));
+    for (const { hash, place, description, gridDrawn, shown: { file, columns, rows, feet } } of maps) {
+      // Only a name that the command gave is made into a path.
+      const path = join(bookFolder, file);
+      if (!/^[a-f0-9]{64}\.(png|jpg|webp)$/.test(file) || !(await stat(path).catch(() => null))?.isFile()) continue;
+      const hit = {
+        map: bookId(hash), description: [place, description].filter(Boolean).join('. '), tags: ['book'], squares: `${Math.round(columns)} x ${Math.round(rows)}`, walls: false,
+        scale: feet === null ? UNKNOWN_SCALE : `${feet} feet a square`, ...(gridDrawn && { gridDrawn }),
+      };
+      found.push({ path, columns, rows, ...(feet !== null && { feet }), hit, remedy: 'npm run adventure:maps makes it anew' });
     }
     return found;
   }
@@ -223,7 +267,7 @@ export function createMaps({ folder, paintedFolder, foundryData, log = () => {} 
   });
 
   /** The library, with the maps of one game if it is given them. */
-  function view({ painted: source, drawn: drawings }: GameMaps = {}): Maps {
+  function view({ painted: source, drawn: drawings, book }: GameMaps = {}): Maps {
     const drawn = async () => (await drawings?.()) ?? [];
     const drawnById = async (id: string) => (await drawn()).find(({ name }) => drawnId(name) === id);
 
@@ -239,14 +283,14 @@ export function createMaps({ folder, paintedFolder, foundryData, log = () => {} 
     }
 
     /** A map is only ever opened by an id that is in a listing: what the model gives is never made into a path. */
-    async function find(id: string): Promise<{ open: () => Promise<MapData>; usable: () => Promise<boolean> } | undefined> {
-      const painted = (await paintedMaps(source)).find(({ hit }) => hit.map === id);
-      if (painted) {
-        const open = () => readPainted(painted.path, painted.columns, painted.rows);
-        return { open, usable: () => open().then(() => true, () => false) };
+    async function find(id: string): Promise<{ open: () => Promise<MapData>; usable: () => Promise<boolean>; remedy: string } | undefined> {
+      const sized = [...(await bookMaps(book)), ...(await paintedMaps(source))].find(({ hit }) => hit.map === id);
+      if (sized) {
+        const open = () => readSized(sized.path, sized);
+        return { open, remedy: sized.remedy, usable: () => open().then(() => true, () => false) };
       }
       const own = (await listed()).maps.find((found) => found.id === id);
-      return own && { open: () => read(own), usable: async () => typeof (await about(own)) !== 'string' };
+      return own && { remedy: 'npm run maps:check says why', open: () => read(own), usable: async () => typeof (await about(own)) !== 'string' };
     }
 
     return {
@@ -256,7 +300,8 @@ export function createMaps({ folder, paintedFolder, foundryData, log = () => {} 
           const text = [map, description, ...tags].join('\n').toLowerCase();
           return wanted.filter((word) => text.includes(word)).length;
         };
-        const all = [...(await survey(await listed())).hits, ...(await paintedMaps(source)).map(({ hit }) => hit), ...(await drawn()).map(drawnHit)];
+        // Those of the book first, as the sort keeps this order among equals.
+        const all = [...(await bookMaps(book)).map(({ hit }) => hit), ...(await survey(await listed())).hits, ...(await paintedMaps(source)).map(({ hit }) => hit), ...(await drawn()).map(drawnHit)];
         const found = wanted.length ? all.map((hit) => ({ hit, score: score(hit) })).filter((each) => each.score).sort((a, b) => b.score - a.score).map(({ hit }) => hit) : all;
         return { maps: found.slice((page - 1) * PAGE, page * PAGE), total: found.length, pages: Math.max(1, Math.ceil(found.length / PAGE)) };
       },
@@ -272,6 +317,10 @@ export function createMaps({ folder, paintedFolder, foundryData, log = () => {} 
         return !!map && (await map.usable());
       },
 
+      async scale(id) {
+        return (await bookMaps(book)).find(({ hit }) => hit.map === id)?.hit.scale;
+      },
+
       async scene(id, nameFor) {
         const drawing = await drawnById(id);
         if (drawing) return showDrawn(drawing);
@@ -281,7 +330,7 @@ export function createMaps({ folder, paintedFolder, foundryData, log = () => {} 
         try {
           map = await found.open();
         } catch (error) {
-          log('A map could not be shown: its file cannot be used. npm run maps:check says why');
+          log(`A map could not be shown: its file cannot be used. ${found.remedy}`);
           throw new MapProblem(`That map cannot be used: ${why(error)}`);
         }
         const { image, picture, scene } = map;
@@ -311,6 +360,7 @@ export const NO_MAPS: Maps = {
   search: () => Promise.resolve({ maps: [], total: 0, pages: 1 }),
   has: () => Promise.resolve(false),
   rooms: () => Promise.resolve(undefined),
+  scale: () => Promise.resolve(undefined),
   scene: () => Promise.reject(new MapProblem('There is no map library')),
   check: () => Promise.resolve({ usable: 0, problems: [] }),
 };
