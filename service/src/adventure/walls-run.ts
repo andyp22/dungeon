@@ -14,7 +14,7 @@ import { type MapRow, type ShownWalls, isMarked } from './versions';
 import { type Problem, buildWalls, carried } from './walls';
 
 /** To be raised when walls are made in another way, so that all are made again. */
-const MAKING = 5;
+const MAKING = 6;
 /** Squares of more feet show no single rooms. */
 const MOST_FEET = 20;
 /** What the description of a map has if there is an inside to it. */
@@ -50,6 +50,8 @@ export interface WallsWork {
   squares: (row: MapRow) => { columns: number; rows: number; feet: number | null; crop: [number, number] } | undefined;
   /** The other versions that it may have. */
   versions: (row: MapRow) => MapRow[];
+  /** Whether a person wants it without walls. */
+  isRefused: (hash: string) => boolean;
   /** Says from which pixels it is made. */
   pixels: (row: MapRow) => string | undefined;
   asking: () => Asking;
@@ -77,10 +79,15 @@ interface Place {
 
 const count = (n: number, one: string) => `${n} ${one}${n === 1 ? '' : 's'}`;
 
-export function createWalls({ rows, found, plain, comparer, isShown, squares, versions, pixels, asking, save, link, keepWalls, failed, signal, log }: WallsWork) {
+/** In small they can be told apart by what is stored of them. But the edges of one in a PDF can be of another colour. */
+const mayBe = (a: MapRow, b: MapRow) => isLike(a, b) && (a.inPdf !== b.inPdf || alike(a, b));
+
+export function createWalls({ rows, found, plain, comparer, isShown, squares, versions, isRefused, pixels, asking, save, link, keepWalls, failed, signal, log }: WallsWork) {
   const row = (hash: string) => rows.get(hash)!;
   /** Those that may be the same map as one that was asked about, which this run could not tell. */
   const doubtful = new Set<string>();
+  /** Those with an answer that a picture is the same map as which has no row and is to have no walls. */
+  const refusedAnswers = new Set<string>();
 
   const canHave = (map: MapRow) => {
     const feet = isShown(map) ? squares(map)?.feet : undefined;
@@ -88,6 +95,11 @@ export function createWalls({ rows, found, plain, comparer, isShown, squares, ve
   };
   /** The version with the answer that serves this one, whether or not its picture is there. */
   const servedBy = ({ hash, floorPlan, planOf }: MapRow): MapRow | undefined => (floorPlan ? row(hash) : planOf !== null && rows.get(planOf)?.floorPlan ? row(planOf) : undefined);
+  /** A person wants it without walls, or another version that the same answer serves. */
+  const isWithout = (map: MapRow): boolean => {
+    const by = servedBy(map);
+    return isRefused(map.hash) || (by !== undefined && (refusedAnswers.has(by.hash) || [...rows.values()].some((other) => isRefused(other.hash) && servedBy(other)?.hash === by.hash)));
+  };
   const isInside = (map: MapRow) => versions(map).some(({ description, place }) => INSIDE.test(`${place}. ${description}`));
   const serve = async (hash: string, by: string) => {
     if (hash !== by && row(hash).planOf !== by) await link({ ...row(hash), planOf: by });
@@ -122,9 +134,7 @@ export function createWalls({ rows, found, plain, comparer, isShown, squares, ve
       if (!isLike(answered, version)) continue;
       // With the other versions that it serves: one of them may be there when it is not, or be more like this one.
       const family = [answered, ...[...rows.values()].filter((map) => map.hash !== answered.hash && servedBy(map)?.hash === answered.hash)];
-      // In small they can be told apart by what is stored of them. But the edges of one in a PDF can be of another colour.
-      const mayBe = (map: MapRow) => map.inPdf !== version.inPdf || alike(map, version);
-      let isMissed = !found.has(answered.hash) && mayBe(answered);
+      let isMissed = !found.has(answered.hash) && mayBe(answered, version);
       for (const map of family) {
         const picture = found.get(map.hash);
         if (!picture) continue;
@@ -132,30 +142,40 @@ export function createWalls({ rows, found, plain, comparer, isShown, squares, ve
         if (result === true) return serve(version.hash, answered.hash);
         // It cannot be read, so nothing can be told of it at all.
         if (result === 'other') return void doubtful.add(version.hash);
-        isMissed ||= result === 'picture' && mayBe(map);
+        isMissed ||= result === 'picture' && mayBe(map, version);
       }
       isDoubtful ||= isMissed;
     }
     if (isDoubtful) doubtful.add(version.hash);
   }
 
+  /** Finds the answers that serve a picture without a row. Nothing can keep that, so it is found out each time. */
+  async function refuseAnswersOf(picture: Found): Promise<void> {
+    for (const map of [...rows.values()]) {
+      const by = servedBy(map);
+      if (signal.aborted) return;
+      if (by && found.has(map.hash) && !refusedAnswers.has(by.hash) && (await compare(picture, null, map)) === true) refusedAnswers.add(by.hash);
+    }
+  }
+
   /** Finds which answer serves each map, and if `isAsking`, gives those that none does and that are to be asked about. */
   async function places(isAsking: boolean): Promise<Place[]> {
     const known = [...rows.values()].filter(({ hash, used, isMap }) => used && isMap && found.has(hash));
-    const unserved = known.filter((map) => canHave(map) && !servedBy(map)).map(({ hash }) => hash);
+    const unserved = known.filter((map) => (canHave(map) || isRefused(map.hash)) && !servedBy(map)).map(({ hash }) => hash);
     for (const hash of unserved) {
       if (signal.aborted) return [];
       await findAnswer(row(hash));
     }
+    for (const picture of found.values()) if (isRefused(picture.hash) && !rows.has(picture.hash)) await refuseAnswersOf(picture);
     if (!isAsking) return [];
-    const waiting = new Set(unserved.filter((hash) => !servedBy(row(hash)) && isInside(row(hash))));
+    const waiting = new Set(unserved.filter((hash) => canHave(row(hash)) && !servedBy(row(hash)) && isInside(row(hash))));
     const leftOut = [...waiting].filter((hash) => doubtful.has(hash));
     for (const hash of leftOut) waiting.delete(hash);
 
     const open: Place[] = [];
     /** Those of the places so far: none is asked about, or keeps an answer, a second time. */
     const taken = new Set<string>();
-    const add = async (picture: Found, map?: MapRow) => {
+    const add = async (picture: Found, map?: MapRow, isAsked = true) => {
       if (taken.has(picture.hash) || !waiting.size) return;
       const shown = waiting.delete(picture.hash) ? [picture.hash] : [];
       // What is like one of them is one of them.
@@ -174,16 +194,27 @@ export function createWalls({ rows, found, plain, comparer, isShown, squares, ve
         }
       }
       const kept = map ? map.hash : shown[0];
-      if (!shown.length || !kept) return;
+      if (!isAsked || !shown.length || !kept) return;
       for (const hash of [picture.hash, kept, ...shown]) taken.add(hash);
       open.push({ picture, area: map?.area ?? null, kept, shown });
     };
+    // These first, with all that are the same map, so that none of those is asked about.
+    for (const picture of found.values()) if (isRefused(picture.hash)) await add(picture, rows.get(picture.hash), false);
+    // What may be the same as one that is not there or cannot be read is left out as well.
+    for (const map of [...rows.values()].filter(({ hash }) => isRefused(hash))) {
+      if (servedBy(map) || (found.has(map.hash) && (await comparers.get(map.hash)) !== null)) continue;
+      for (const hash of [...waiting].filter((one) => mayBe(map, row(one)))) {
+        waiting.delete(hash);
+        doubtful.add(hash);
+        leftOut.push(hash);
+      }
+    }
     const best = known.filter((map) => !servedBy(map) && !doubtful.has(map.hash)).sort((a, b) => b.width * b.height - a.width * a.height);
     for (const map of best.filter(isMarked)) await add(found.get(map.hash)!, map);
     // One in a PDF that is there as a file for players was never looked at, and may have marks.
     for (const picture of found.values()) if (picture.at && !rows.has(picture.hash)) await add(picture);
     for (const map of best.filter((other) => !isMarked(other))) await add(found.get(map.hash)!, map);
-    if (leftOut.length) log(`Walls: ${count(leftOut.length, 'map')} ${leftOut.length === 1 ? 'was' : 'were'} left out, as ${leftOut.length === 1 ? 'it' : 'each'} may be a version of one that was asked about before and could not be compared with it now.`);
+    if (leftOut.length) log(`Walls: ${count(leftOut.length, 'map')} ${leftOut.length === 1 ? 'was' : 'were'} left out, as ${leftOut.length === 1 ? 'it' : 'each'} may be a version of one that was asked about before, or that is to have no walls, and could not be compared with it now.`);
     return open;
   }
 
@@ -271,14 +302,19 @@ export function createWalls({ rows, found, plain, comparer, isShown, squares, ve
       for (const map of [...rows.values()].filter(({ hash, floorPlan }) => floorPlan && found.has(hash))) {
         if (signal.aborted) return;
         try {
-          await build(map, [...rows.values()].filter((version) => servedBy(version)?.hash === map.hash && canHave(version)));
+          await build(map, [...rows.values()].filter((version) => servedBy(version)?.hash === map.hash && canHave(version) && !isWithout(version)));
         } catch (error) {
           if (!signal.aborted) failed(found.get(map.hash)!, error);
         }
       }
       for (const map of [...rows.values()]) {
         if (signal.aborted) return;
-        if (!map.shown?.walls || !found.has(map.hash)) continue;
+        if (!map.shown?.walls) continue;
+        if (isWithout(map)) {
+          await keepWalls(map, null);
+          continue;
+        }
+        if (!found.has(map.hash)) continue;
         if (servedBy(map) ? !canHave(map) : !doubtful.has(map.hash)) await keepWalls(map, null);
       }
     },
@@ -286,7 +322,8 @@ export function createWalls({ rows, found, plain, comparer, isShown, squares, ve
     /** Says how it went, if anything was ever asked. */
     report(): void {
       const made = [...rows.values()].flatMap(({ used, clean, shown }) => (used && clean && shown?.walls) || []);
-      if (!made.length) return;
+      const without = [...rows.values()].filter((map) => map.used && map.clean && map.shown && isWithout(map)).length;
+      if (!made.length && !without) return;
       const all = made.flatMap((walls) => ('problem' in walls ? [walls.problem] : []));
       const unmarked = made.filter((walls) => 'ways' in walls && walls.ways?.length).length;
       const problems = all.filter((problem) => problem !== 'no inside');
@@ -300,6 +337,7 @@ export function createWalls({ rows, found, plain, comparer, isShown, squares, ve
         ...(unmarked ? [`On ${unmarked} of them the DM is told of ways that the map does not show.`] : []),
         ...(problems.length ? [`${problems.length} failed the check and ${problems.length === 1 ? 'is' : 'are'} shown without (${why.join(', ')}).`] : []),
         ...(senseless ? [`${senseless} ${senseless === 1 ? 'has' : 'have'} no place for them.`] : []),
+        ...(without ? [`${without} ${without === 1 ? 'is' : 'are'} shown without by hand.`] : []),
       ].join(' '));
     },
   };

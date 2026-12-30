@@ -2,7 +2,7 @@ import { withoutGaps } from '@dungeon/shared';
 import { describe, expect, it } from 'vitest';
 import type { FloorPlan } from './floor-plan';
 import { ROOM_MAP, testFloorPlan, testRooms } from './test-map';
-import { type Built, type Line, buildWalls, carried } from './walls';
+import { type Built, type Line, type Point, buildWalls, carried, snapped } from './walls';
 
 type Box = [number, number, number, number];
 /** Two rooms side by side with a square of rock between them, and one under the first. */
@@ -109,6 +109,42 @@ describe('the walls of a map', () => {
   });
 });
 
+describe('a side that is moved to the drawn edge', () => {
+  // In cells, of which 12 are a square.
+  const LIGHT = 220;
+  const DARK = 40;
+
+  it('has no corner far from where it was, though it meets the next at a shallow angle', () => {
+    const top: Point[] = [[24, 60], [96, 36], [168, 60], [240, 36]];
+    const outline: Point[] = [...top, [240, 160], [24, 160]];
+    // The roof is drawn higher and lower than it was given, in turn.
+    const roof = (x: number) => {
+      const i = Math.min(2, Math.max(0, Math.floor((x - 24) / 72)));
+      const [from, to] = [top[i]!, top[i + 1]!];
+      return from[1] + ((to[1] - from[1]) * (x - from[0])) / 72 + (i % 2 ? 5 : -5);
+    };
+    const moved = snapped(outline, [], (x, y) => (y > roof(x) ? LIGHT : DARK));
+    const far = moved.map(([x, y], i) => Math.hypot(x - outline[i]![0], y - outline[i]![1]));
+    expect(Math.max(...far.slice(1, 3))).toBeGreaterThan(0);
+    expect(Math.max(...far)).toBeLessThanOrEqual(9);
+  });
+
+  it('meets the next at a right angle where both edges are, however far both were moved', () => {
+    const moved = snapped([[24, 24], [96, 24], [96, 96], [24, 96]], [], (x, y) => (x > 17 && x < 103 && y > 17 && y < 103 ? LIGHT : DARK));
+    [[17, 17], [103, 17], [103, 103], [17, 103]].forEach(([x, y], i) => {
+      expect(moved[i]![0]).toBeCloseTo(x!, 0);
+      expect(moved[i]![1]).toBeCloseTo(y!, 0);
+    });
+  });
+
+  it('stays, with all of its room, if the outline would cross itself', () => {
+    // Two halves with a thin wall between them, each of whose sides sees a clear edge only beyond the other.
+    const outline: Point[] = [[12, 12], [108, 12], [108, 96], [62, 96], [62, 48], [58, 48], [58, 96], [12, 96]];
+    const strip = (x: number) => (x > 36 && x <= 56 ? LIGHT - 9 * (x - 36) : x >= 64 && x < 84 ? LIGHT - 9 * (84 - x) : LIGHT);
+    expect(snapped(outline, [], strip)).toEqual(outline);
+  });
+});
+
 describe('a door', () => {
   const drawn = { rooms: [A, B, GAP], doors: [DOOR] };
   const plan = (c: Box, kind: 'door' | 'locked' | 'secret' = 'door') => testFloorPlan([{ box: A }, { box: B }], [{ c, kind }]);
@@ -148,14 +184,35 @@ describe('a door', () => {
   it('that leads nowhere is left out, and more than a quarter of them fail the map', () => {
     const rooms = [{ box: A }, { box: B }, { box: C }];
     const good = [{ c: DOOR }, { c: [4, 8.5, 5, 8.5] as Box }, { c: [6, 8.5, 7, 8.5] as Box }];
-    const lost = { c: [1.5, 4, 1.5, 5] as Box };
+    const lost = { c: [0.8, 4, 0.8, 5] as Box };
     const { doors, lines } = build(testFloorPlan(rooms, [...good, lost]), { rooms: [A, B, C, GAP] });
     expect(doors).toHaveLength(3);
     // No niche is left where it was.
     expect(isWalled(lines, A)).toBe(true);
-    expect(problem(testFloorPlan(rooms, [...good, lost, { c: [15.5, 4, 15.5, 5] }]), { rooms: [A, B, C, GAP] })).toBe('doors');
+    expect(problem(testFloorPlan(rooms, [...good, lost, { c: [17, 4, 17, 5] }]), { rooms: [A, B, C, GAP] })).toBe('doors');
     // One of no length is none.
     expect(problem(testFloorPlan(rooms, [...good, lost, { c: [8, 4, 8, 4] }]), { rooms: [A, B, C, GAP] })).toBe('doors');
+  });
+});
+
+describe('a door that leads out of the drawing', () => {
+  const [rooms, drawn] = [[{ box: A }, { box: B }], { rooms: [A, B, GAP] }];
+  const inner = { c: DOOR };
+  /** In the outer walls: on the line, a little outside and inside, at the top, and a little askew. */
+  const out: Box[] = [[2, 3, 2, 4], [1.7, 6, 1.7, 7], [14.8, 4, 14.8, 5], [4, 2, 5, 2], [11, 8, 12, 8.2]];
+
+  it.each(['door', 'locked', 'secret'] as const)('is solid wall and no fault of the map: %s', (kind) => {
+    const without = build(testFloorPlan(rooms, [inner]), drawn);
+    const built = build(testFloorPlan(rooms, [inner, ...out.map((c) => ({ c, kind }))]), drawn);
+    expect(built).toEqual({ ...without, hides: kind === 'secret' });
+  });
+
+  it.each<[string, Box, 'door' | 'secret']>([
+    ['is far from any room', [0.8, 4, 0.8, 5], 'door'],
+    ['goes across the wall', [1.5, 5, 2.5, 5], 'secret'],
+    ['stands in the middle of a room', [5, 4, 5, 5], 'secret'],
+  ])('is a fault still if it %s', (_case, c, kind) => {
+    expect(problem(testFloorPlan(rooms, [inner, { c, kind }]), drawn)).toBe('doors');
   });
 });
 
@@ -260,8 +317,8 @@ describe('a secret door', () => {
   it('is left out where no clean way can be made, and counts as a door that leads nowhere', () => {
     const plan = (c: Box) => testFloorPlan(rooms.slice(0, 2), [door, secret(c)]);
     // One into the rock, and one where an ordinary door is.
-    for (const c of [[1.5, 4, 1.5, 5], [8.5, 4.9, 8.5, 5.9]] as Box[]) expect(problem(plan(c), drawn)).toBe('doors');
-    const more = testFloorPlan(rooms, [door, { c: first }, { c: second }, secret([1.5, 4, 1.5, 5])]);
+    for (const c of [[0.8, 4, 0.8, 5], [8.5, 4.9, 8.5, 5.9]] as Box[]) expect(problem(plan(c), drawn)).toBe('doors');
+    const more = testFloorPlan(rooms, [door, { c: first }, { c: second }, secret([0.8, 4, 0.8, 5])]);
     const built = build(more, drawn);
     expect(built.secrets).toEqual([]);
     expect(isWalled(built.lines, A)).toBe(true);

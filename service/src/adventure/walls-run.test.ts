@@ -14,7 +14,7 @@ const map = (hash: string, more: Partial<MapRow> = {}) => testRow(hash, { descri
 const MARKED: Partial<MapRow> = { clean: false, shown: null, marks: [{ ...NO_MARKS, circles: [{ x: 1, y: 1, radius: 1 }] }] };
 
 /** Pictures whose names begin with the same letter are the same map. `broken` cannot be compared with any other. */
-function setUp(maps: MapRow[], { there = maps.map(({ hash }) => hash), pdf = [], broken = [], same = (a, b) => a[0] === b[0], stop = new AbortController() }: { stop?: AbortController;  there?: string[]; pdf?: string[]; broken?: string[]; same?: (a: string, b: string) => boolean } = {}) {
+function setUp(maps: MapRow[], { there = maps.map(({ hash }) => hash), pdf = [], broken = [], same = (a, b) => a[0] === b[0], stop = new AbortController(), refused = new Set() }: { stop?: AbortController; refused?: Set<string>;  there?: string[]; pdf?: string[]; broken?: string[]; same?: (a: string, b: string) => boolean } = {}) {
   const rows = new Map(maps.map((row) => [row.hash, row]));
   const found = new Map([...there.map((hash) => ({ hash })), ...pdf.map((hash) => ({ hash, at: {} }))].map((picture, i) => [picture.hash, { ...picture, number: i + 1, path: 'x' }]));
   const provider: DmProvider = createFakeProvider(Array.from({ length: 9 }, () => [{ tool: 'record_plan', input: PLAN }]));
@@ -37,6 +37,7 @@ function setUp(maps: MapRow[], { there = maps.map(({ hash }) => hash), pdf = [],
     isShown: (row) => row.used && row.isMap && row.clean && row.shown !== null,
     squares: () => SHOWN,
     versions: (row) => [row],
+    isRefused: (hash) => refused.has(hash),
     pixels: (row) => row.hash,
     asking: () => ({ provider, model: 'm', signal: new AbortController().signal, recordUsage: () => {} }),
     signal: stop.signal,
@@ -105,6 +106,63 @@ describe('which maps are asked about', () => {
     expect(await walls.ask(places)).toBeUndefined();
     expect([...rows.values()].map(({ floorPlan }) => floorPlan)).toEqual([PLAN, PLAN]);
     expect([planOf('a1'), planOf('b1')]).toEqual([null, null]);
+  });
+});
+
+describe('a map that a person wants without walls', () => {
+  it('is never asked about, nor is a version of it, under any picture', async () => {
+    const pictures = { pdf: ['a0', 'c0'] };
+    const maps = () => [map('a1'), map('a2', MARKED), map('b1'), map('c1')];
+    expect(await setUp(maps(), { ...pictures, refused: new Set(['a1']) }).open()).toEqual([['c0', 'c1'], ['b1', 'b1']]);
+    // Also if it is one that is not shown, or that nobody looked at.
+    expect(await setUp(maps(), { ...pictures, refused: new Set(['a2', 'c0']) }).open()).toEqual([['b1', 'b1']]);
+  });
+
+  it('has none, with all versions that share its answer, until it is wanted again', async () => {
+    const refused = new Set(['a2']);
+    const run = setUp([map('a1', { floorPlan: PLAN }), map('a2'), map('a3'), map('b1', { floorPlan: PLAN })], { refused });
+    const make = async () => {
+      await run.walls.places(false);
+      await run.walls.make();
+      return [...run.rows.values()].filter(({ shown }) => shown?.walls).map(({ hash }) => hash);
+    };
+    expect(await make()).toEqual(['b1']);
+    run.walls.report();
+    expect(run.log.mock.calls.at(-1)?.[0]).toMatch(/3 are shown without by hand\./);
+    refused.clear();
+    expect(await make()).toEqual(['a1', 'a2', 'a3', 'b1']);
+    refused.add('a1');
+    expect(await make()).toEqual(['b1']);
+    expect(run.rows.get('a1')?.floorPlan).toEqual(PLAN);
+  });
+});
+
+describe('a map that a person wants without walls, by a version that is not shown now', () => {
+  const walls = { of: 'a1', from: 'x', problem: 'leaks' as const };
+  const answered = () => map('a1', { floorPlan: PLAN, shown: { ...SHOWN, walls } });
+  const wallsAfter = async (run: ReturnType<typeof setUp>) => {
+    await run.walls.places(false);
+    await run.walls.make();
+    return run.rows.get('a1')?.shown?.walls;
+  };
+
+  it('has none though the answer is kept with the version that is shown', async () => {
+    const run = setUp([answered(), map('a2', MARKED)], { refused: new Set(['a2']) });
+    expect(await wallsAfter(run)).toBeUndefined();
+    expect(run.planOf('a2')).toBe('a1');
+    // Also if it is a picture in a PDF that nobody looked at.
+    expect(await wallsAfter(setUp([answered()], { pdf: ['a0'], refused: new Set(['a0']) }))).toBeUndefined();
+    expect(await wallsAfter(setUp([answered()], { pdf: ['b0'], refused: new Set(['b0']) }))).toBeDefined();
+  });
+
+  it.each<[string, object]>([['is not in this run', { there: ['a1', 'b1'] }], ['cannot be read', { broken: ['a2'] }]])('is not asked about when that %s, and is counted', async (_case, how) => {
+    const { open, log } = setUp([map('a1'), map('a2', MARKED), map('b1', { width: 500 })], { ...how, refused: new Set(['a2']) });
+    expect(await open()).toEqual([['b1', 'b1']]);
+    expect(log.mock.calls.join()).toMatch(/1 map was left out/);
+  });
+
+  it('keeps the walls it has when that cannot be told', async () => {
+    for (const how of [{ there: ['a1'] }, { broken: ['a2'] }]) expect(await wallsAfter(setUp([answered(), map('a2', MARKED)], { ...how, refused: new Set(['a2']) }))).toBeDefined();
   });
 });
 

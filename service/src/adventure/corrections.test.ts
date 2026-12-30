@@ -29,6 +29,11 @@ describe('the corrections made by hand', () => {
     expect(await readCorrections(path)).toEqual(new Map([[HASH, { marks: { circles: [circle], rects: [], lines: [] } }], [other, { grid }]]));
   });
 
+  it('can say no more than that a map is to have no walls', async () => {
+    writeFileSync(path, JSON.stringify({ [HASH]: { walls: false } }));
+    expect(await readCorrections(path)).toEqual(new Map([[HASH, { walls: false }]]));
+  });
+
   it('can say that nothing is to be painted over', async () => {
     writeFileSync(path, JSON.stringify({ [HASH]: { marks: {} } }));
     expect(await readCorrections(path)).toEqual(new Map([[HASH, { marks: { circles: [], rects: [], lines: [] } }]]));
@@ -40,6 +45,7 @@ describe('the corrections made by hand', () => {
     ['does not have the right form', { SECRET: { grid } }],
     ['does not have the right form', { [HASH.toUpperCase()]: { grid } }],
     ['does not have the right form', { [HASH]: {} }],
+    ['does not have the right form', { [HASH]: { walls: true } }],
     ['does not have the right form', { [HASH]: { grid, SECRET: 1 } }],
     ['does not have the right form', { [HASH]: { marks: { SECRET: [] } } }],
     ['does not have the right form', { [HASH]: { marks: { circles: [{ x: 'SECRET', y: 1, radius: 1 }] } } }],

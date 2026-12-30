@@ -387,6 +387,33 @@ describe('an answer that was paid for', () => {
   });
 });
 
+it('leaves a map without walls when the file with corrections says so, and gives them back without asking', async () => {
+  put('a.png', hall());
+  put('b.png', hall({ letter: S }));
+  await run([says(), says(marked), clean]);
+  const [a] = await stored();
+  const file = join(root, 'corrections.json');
+  writeFileSync(file, JSON.stringify({ [a!.hash]: { walls: false } }));
+  expect((await run([], { flags: ['--walls', '--count'] })).printed.join()).toMatch(/Walls: 0 maps to be asked about/);
+  expect((await walls(plans())).requests).toEqual([]);
+  rmSync(file);
+  await walls(plans());
+  const before = await stored();
+  expect(wallsOf(before[0])).toBeDefined();
+
+  // Also when it is said of the other version.
+  writeFileSync(file, JSON.stringify({ [before[1]!.hash]: { walls: false } }));
+  const { code, printed } = await run([]);
+  expect(code).toBe(0);
+  expect(printed).toContain('Walls and doors: 0 maps can be shown with them. 1 is shown without by hand.');
+  const now = await stored();
+  expect(now[0]?.shown).toEqual({ ...before[0]!.shown!, walls: undefined });
+  expect(now[1]?.floorPlan).toEqual(before[1]?.floorPlan);
+  rmSync(file);
+  expect(await run([])).toMatchObject({ code: 0, requests: [] });
+  expect(await stored()).toEqual(before);
+}, 40_000);
+
 describe('the count', () => {
   it('has the maps whose copy is only made when the run begins, as that asks about them', async () => {
     put('a.png', hall());

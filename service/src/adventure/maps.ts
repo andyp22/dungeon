@@ -237,6 +237,7 @@ export async function runMaps({ argv, env, cwd, pictures, corrections: file, ope
       isShown: (row) => row.used && row.isMap && row.clean && row.shown !== null,
       squares: (row) => squaresNow(row, alikes(row)),
       versions: alikes,
+      isRefused: (hash) => corrections.get(hash)?.walls === false,
       pixels: ({ hash }) => works.get(hash),
       asking: () => asking(WALLS_PATIENCE_MS),
       link: async (row) => {

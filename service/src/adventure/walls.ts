@@ -49,6 +49,8 @@ const SNAP = { away: 3, close: 1, nearly: 0.9, least: 25, reach: 0.6 * CELLS, st
  * `share` of the sides has to. On nine maps it was 85% or more, and 56% or less with the outlines moved or scaled.
  */
 const DRAWN = { away: 2, least: 20, reach: 4, share: 0.7 };
+/** How far a corner may get from where it was: about as far as a side is moved. */
+const ASTRAY = 0.75 * CELLS;
 /** A side is not moved where a door takes up more than this share of it: what is dark there is the door. */
 const DOOR_SHARE = 0.4;
 /** Two sides whose directions differ less than this (the sine) go on into each other. */
@@ -202,8 +204,17 @@ function isPlaced(rooms: { outdoors: boolean; given: Point[] }[], { width, heigh
   return met >= DRAWN.share * all;
 }
 
+/** How often an outline crosses or touches itself, other than where one side goes on into the next. */
+function crossings(points: Point[]): number {
+  const turn = ([x, y]: Point, [a, b]: Point, [p, q]: Point) => (a - x) * (q - y) - (b - y) * (p - x);
+  const isApart = (a: number, b: number, c: number, d: number) => Math.max(a, b) < Math.min(c, d) || Math.max(c, d) < Math.min(a, b);
+  const sides = sidesOf(points);
+  return sides.flatMap(([a, b], i) => sides.slice(i + 2, i === 0 ? -1 : undefined).filter(([c, d]) =>
+    !isApart(a[0], b[0], c[0], d[0]) && !isApart(a[1], b[1], c[1], d[1]) && turn(a, b, c) * turn(a, b, d) <= 0 && turn(c, d, a) * turn(c, d, b) <= 0)).length;
+}
+
 /** Moves each long side of an outline to where the light floor meets the dark rock, if that is clear and near. */
-function snapped(points: Point[], doors: Door[], grey: (x: number, y: number) => number): Point[] {
+export function snapped(points: Point[], doors: Door[], grey: (x: number, y: number) => number): Point[] {
   const moved = outwards(points).map((side) => {
     const { from, to, long, out: [outX, outY] } = side;
     const [[x, y], [a, b]] = [from, to];
@@ -225,16 +236,22 @@ function snapped(points: Point[], doors: Door[], grey: (x: number, y: number) =>
         if (top >= SNAP.least && clear.at(-1)!.off - clear[0]!.off <= 2 * SNAP.close) by = (clear[0]!.off + clear.at(-1)!.off) / 2;
       }
     }
-    return { x: x + outX * by, y: y + outY * by, dx: (a - x) / long, dy: (b - y) / long };
+    return { x: x + outX * by, y: y + outY * by, dx: (a - x) / long, dy: (b - y) / long, long, by };
   });
-  // The corners are where the moved sides meet.
-  return moved.map((side, i) => {
+  // The corners are where the moved sides meet, unless that is far away, as it can be at a shallow angle.
+  const corners = moved.map((side, i): Point => {
     const before = moved.at(i - 1)!;
     const cross = before.dx * side.dy - before.dy * side.dx;
     if (Math.abs(cross) < STRAIGHT) return [side.x, side.y];
     const t = ((side.x - before.x) * side.dy - (side.y - before.y) * side.dx) / cross;
-    return [before.x + before.dx * t, before.y + before.dy * t];
+    const meet: Point = [before.x + before.dx * t, before.y + before.dy * t];
+    // At a right angle it is as far as both were moved.
+    const most = Math.max(ASTRAY, 1.01 * Math.hypot(before.by, side.by));
+    if (between(meet, points[i]!) <= most) return meet;
+    const middle: Point = [(before.x + before.dx * before.long + side.x) / 2, (before.y + before.dy * before.long + side.y) / 2];
+    return between(middle, points[i]!) <= most ? middle : points[i]!;
   });
+  return crossings(corners) > crossings(points) ? points : corners;
 }
 
 /** What can be stood on, a byte a cell. */
@@ -394,6 +411,16 @@ function wallOf(isFloor: (off: number) => boolean): Span | null {
     }
   }
   return isEnd ? null : { back: 0, front: 0 };
+}
+
+/** Whether a door is in the wall of a room and there is none behind it: it leads out of the drawing, or to what is not drawn. */
+function leadsOut(floor: Floor, rooms: Room[], { ends, middle: [x, y], along, across: [nx, ny] }: Door): boolean {
+  if (wallOf((off) => floor.has(x + nx * off, y + ny * off))) return false;
+  return rooms.some(({ points }) => {
+    if (ends.some((end) => toOutline(end, points) > BESIDE.wall)) return false;
+    const [from, to] = sidesOf(points).sort((a, b) => toSide([x, y], ...a) - toSide([x, y], ...b))[0]!;
+    return Math.abs((to[0] - from[0]) * along[0] + (to[1] - from[1]) * along[1]) > ON_WALL * between(from, to);
+  });
 }
 
 /** Makes the way through a door and gives where the door stands across it, or null if it has no floor on both sides. */
@@ -742,6 +769,8 @@ export function buildWalls(canvas: Canvas, plan: FloorPlan, size: number): Built
   const floor = new Floor(width, height);
   floor.fill(all);
   join(floor, all, doors);
+  // The wall stays solid at these, so that nobody walks into the rock.
+  const outer = doors.filter((door) => leadsOut(floor, all, door)).length;
   const standing = seen.flatMap((door) => {
     const off = passage(floor, door);
     return off === null ? [] : [{ ...door, middle: [door.middle[0] + door.across[0] * off, door.middle[1] + door.across[1] * off] as Point }];
@@ -771,7 +800,7 @@ export function buildWalls(canvas: Canvas, plan: FloorPlan, size: number): Built
     return [...lines.flatMap((line) => withoutGaps(line, gaps, OFF_WALL) ?? [line]), ...hidden.flatMap(({ add }) => add)];
   };
   const secrets = doors.filter(({ kind }) => kind === 'secret').flatMap((door) => openAt(door));
-  lost += doors.length - standing.length - secrets.length;
+  lost += doors.length - standing.length - secrets.length - outer;
   if (lost > CHECK.lostDoors * (standing.length + secrets.length + lost)) return { problem: 'doors' };
 
   const { parts: known } = explore(opened, all, without(secrets));

@@ -137,3 +137,21 @@ Of the 83 maps that can be shown, 67 have squares of at most 20 feet. They are 4
 | All 43 | about 560,000 | about 420,000 (260,000 to 570,000) |
 
 Answers that are refused or have to be repeated come on top. The two answers of the trial are kept in `data/phase8/walls/` and need not be paid for again.
+
+### Run over all maps (2026-12-30)
+
+Built and run with `adventure:maps --walls`, with `claude-opus-5-6`. 43 maps were asked about, in two runs of 8 and 35, besides the two of the trial.
+
+| | Input tokens, all told | Output tokens |
+|---|---|---|
+| First 8 | 139,543 | 60,269 |
+| Other 35 | 327,774 | 122,217 |
+| **All 43** | **467,317** | **182,486** |
+| Estimate before | 559,000 | 430,000 |
+
+- **The first check was too strict.** It wanted 90% of the rooms to be reachable and refused 6 of 7 good maps: a drawing has gates, bridges, floors with one number and doors that the model misses. Now the DM is told of ways that the map does not show, and only a map with most of its rooms closed off fails.
+- **Whether the rooms lie where they are drawn can be measured.** Outlines that are right meet a drawn edge along 85 to 100% of their length on nine maps. The same outlines moved or scaled meet one along 10 to 56%. The limit is 70%. A drawn grid with thick lines can hide a wrong answer.
+- **A model's outlines are good on built rooms and most caves.** On one ragged cave, drawn at only 22 pixels a square, they cut across the floor, though they passed the check. So the results are worth a look by eye.
+- **Result:** 40 of the 83 maps that can be shown have walls and doors. 18 of them have ways that only the DM is told of. 4 are open places with houses seen from the roof and fail the check, 2 have no use for walls, and the ragged cave has its walls turned off by hand.
+- **Looked at by the build session** as overlays of the painted copies: every new map once, at about 650 pixels, and one larger. Small faults can have been missed. One outdoor map (four versions) has a wall over open ground near an edge, because its outline stops there.
+- **Not tried yet:** any of it in Foundry.
