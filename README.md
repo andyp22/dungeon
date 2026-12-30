@@ -176,7 +176,7 @@ Every map that players may see is offered to the DM, also when there is another 
 
 From a PDF come pictures of at least 1000 pixels on their long side, but no narrow strips and no scans of ordinary pages. The scan of a page is taken if it is much finer than the others of that file or has almost no text on it, and no other large picture. A large part at the edge of such a picture that is all black, as where the page shows something else, is made white.
 
-The size of the squares, and where the first one begins, is measured on the picture, and the copy is cut so that Foundry's grid lies on the drawn lines. A square can stand for more than 5 feet. Where neither the map nor its other versions show squares, the size is a guess, and the DM is told so, also when it puts the map on the table. Maps of more than 200 squares on a side and copies over 50 MB cannot be shown. These maps have no walls.
+The size of the squares, and where the first one begins, is measured on the picture, unless you give it yourself (see "Correcting a map by hand" below), and the copy is cut so that Foundry's grid lies on the drawn lines. A square can stand for more than 5 feet. Where neither the map nor its other versions show squares, the size is a guess, and the DM is told so, also when it puts the map on the table. Maps of more than 200 squares on a side and copies over 50 MB cannot be shown. These maps have no walls.
 
 The command first says how many pictures are to be looked at, and at the end how many tokens that used. Every answer is stored as soon as it is there, so you can stop with Ctrl+C and run it again to go on, and no look is paid for twice. If the database fails, it tries a few times to store an answer and then stops, before the model is asked for more. Only that one answer is lost.
 
@@ -185,6 +185,42 @@ It prints counts and kinds of failure only, never a file name or what a picture 
 Run it again after you add or remove pictures. What is no longer in the folder is no longer used, but its answer is kept, so it costs nothing when it comes back. Importing the adventure again keeps what was read of its pictures. After an update that measures or paints the pictures in another way, the next run makes the copies for players again and removes the old ones. That can take some time, but making the copies again asks the model nothing; new pictures and waiting checks are sent as usual. A map on which not every mark can be painted over is not shown, and the command says how many those are.
 
 After an update from a version without this, run `npm run module:install` and restart Foundry, as the module and the service must be of the same version.
+
+##### Correcting a map by hand
+
+The model can miss a mark, and a drawn grid may not be found or be measured wrong. You can put that right in `data/adventure-corrections.json`, which you make yourself. It names each picture by its hash and gives marks to paint over, a grid, or both. An invented example:
+
+```json
+{
+  "0123456789abcdef0123456789abcdef0123456789abcdef0123456789abcdef": {
+    "marks": {
+      "circles": [{ "x": 412, "y": 630, "radius": 9 }],
+      "rects": [{ "x": 100, "y": 40, "width": 180, "height": 35 }],
+      "lines": [{ "points": [{ "x": 300, "y": 500 }, { "x": 340, "y": 520 }], "thickness": 6 }]
+    },
+    "grid": { "size": 36.5, "x": 12, "y": 4.2 }
+  }
+}
+```
+
+Everything is in thousandths of the map: of the whole picture, or of the part that is the map if the command cut one out.
+
+- **Marks**: `x`, `width`, `radius` and `thickness` are thousandths of the width, `y` and `height` of the height, from 0 to 1000. A circle is given by its middle, a rectangle by its left upper corner, a line by at least two points. Kinds you do not need can be left out. The marks of an entry replace those you gave for that picture before.
+- **Grid**: `size` is the side of a square, `x` and `y` are where the first line is from the left and from the top. **All three are thousandths of the width**, `y` too, `size` is at least 4, and `x` and `y` are smaller than `size`. For a map 2000 pixels wide with squares of 73 pixels, `size` is 36.5. A picture can have only one grid: on a sheet with several plans that do not line up, choose one plan and give its grid. It tells the squares only: marks are painted over in the same way as without it.
+
+Then run the command again as before, with the same folder and name. A map that was already checked needs no new look: only its copy is made again. To be sure that nothing is sent, set `GM_PROVIDER=fake` for that run; pictures that still wait for a look or a check then fail, and stay as they were. The command says how many corrections there are and how many are for pictures that are not in this run, such as those in PDF files with `--images-only`. If you change the marks of a map, its old copy is withdrawn at once, and the map is offered again after a run that can read its picture. So do not leave out the PDF files when you correct a picture in one. A file that is not right ends the run before anything is changed.
+
+Marks count for one picture. Another version of the same map, or its copy in a PDF, has its own hash and needs its own entry. A grid always counts for its own picture, and like a measured one it can also tell the size of the squares to versions of the map without a grid of their own. A correction does not take the place of the check: a map that did not pass is still not shown. If you take a grid out, the next run goes back to the measured one.
+
+Marks are also stored in the database and **stay in force when you take their entry out or lose the file**, as a check may have passed only because they were painted over. To take them away on purpose, give the picture `"marks": {}`. That, or giving fewer marks, brings back what was painted over there, and players may then see it: the map is not checked again.
+
+The hash is in the database. This lists the pictures of every imported adventure without their names, in the order in which they were first looked at. `area` is the part that is the map (empty for all of it), and `copy` the file in `data/adventures`:
+
+    docker compose exec db psql -U dungeon -d dungeon -c "select seq, hash, in_pdf, width, height, area, shown->>'file' as copy from adventure_maps where is_map order by seq"
+
+For a picture file it is also the SHA-256 of the file, in small letters.
+
+Git does not keep this file, so keep a copy somewhere else. You still need it for the grids, which are only there, and for the marks if the database is ever made new.
 
 ## Play
 
@@ -325,6 +361,7 @@ Restart Foundry, then `npm start`, which also brings the database up to date. Do
 - **`art/`**: the painted maps (`art/maps/`), the approved style (`art/map-style.json`) and its test picture. They are committed. **`data/paint`** holds the list that the painting subagent reads, which is story: do not open it.
 - **`Data/assets/claude-dungeon-master/maps`** in the Foundry user data folder: copies of the pictures of the maps that were shown, and the pictures of drawn maps. Their scenes in Foundry need them.
 - **`data/adventures`**: copies of the maps of imported adventures that players may see, with the marks for the DM painted out. They are not committed. Do not open them if you are the player. If one is gone, `npm run adventure:maps` makes it again from your folder, without calling the model.
+- **`data/adventure-corrections.json`**: what you corrected on those maps by hand, if you did (see "Correcting a map by hand"). It is not committed and nothing can make it again, so keep a copy. The marks are in Postgres too, the grids are not.
 - **`data/keeper`**: the hidden browser's profile. It records which commands were applied and which messages were passed on, so do not delete it during a campaign. The record belongs to the address in `FOUNDRY_URL`: changing that starts a new one.
 - **`data/claude-config`**: the DM's own Claude Code settings folder, if you set `CLAUDE_CONFIG_DIR` to it.
 - **`%ProgramData%`** (`/tmp` on Linux): with `agent-sdk`, an empty working folder for each reply, removed afterwards. This keeps your user name out of requests.

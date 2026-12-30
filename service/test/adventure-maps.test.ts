@@ -59,6 +59,7 @@ async function run(script: FakeStep[][], { argv = [folder], provider, env = {}, 
     cwd: root,
     env: { DATABASE_URL: loadTestDatabaseUrl(process.env), GM_MODEL: 'some-model', ...env },
     pictures,
+    corrections: join(root, 'corrections.json'),
     provider: provider ?? fake,
     signal,
     saveWaitMs: 1,
@@ -593,6 +594,177 @@ describe('a copy for players', () => {
     writeFileSync(join(pictures, 'mine.webp'), 'mine');
     await run([]);
     expect(readdirSync(pictures).sort()).toEqual([OLD, row.shown?.file, 'mine.webp'].sort());
+  });
+});
+
+describe('a map that is corrected by hand', () => {
+  const correct = (corrections: object) => writeFileSync(join(root, 'corrections.json'), JSON.stringify(corrections));
+  const said = (corrected: number, missing: number) => `Corrected by hand: ${corrected} picture${corrected === 1 ? '' : 's'}, ${missing} of them not among the pictures of this run.`;
+  const copyOf = (row?: { shown: { file: string } | null }) => readFileSync(join(pictures, row?.shown?.file ?? ''));
+  const [one, two] = [[200, 200], [750, 600]] as [[number, number], [number, number]];
+
+  it('has the grid it is given, from the first look on, and the measured one again without it', async () => {
+    const hash = put('a.png');
+    correct({ [hash]: { grid: { size: 100, x: 20, y: 0 } } });
+    await run([says(), checks(true)]);
+    const [row] = await stored();
+    const near = (n: number) => expect.closeTo(n, 5) as number;
+    expect(row).toMatchObject({ width: 720, height: 576, grid: { size: near(72), x: near(14.4), y: 0 }, shown: { columns: near(706 / 72), rows: near(8), feet: 5, crop: [14, 0] } });
+    expect(await loadImage(copyOf(row))).toMatchObject({ width: 706, height: 576 });
+    // Made again, now without a check just before.
+    rmSync(pictures, { recursive: true });
+    expect(await run([])).toMatchObject({ code: 0, requests: [] });
+    expect(await stored()).toEqual([row]);
+    expect(await loadImage(copyOf(row))).toMatchObject({ width: 706, height: 576 });
+
+    correct({});
+    const without = await run([]);
+    expect(without).toMatchObject({ code: 0, requests: [] });
+    expect(without.said).not.toMatch(/by hand/);
+    expect(await stored()).toMatchObject([{ width: 1_000, height: 800, grid: null, shown: { crop: [0, 0] } }]);
+    correct({ [hash]: { grid: { size: 100, x: 20, y: 0 } } });
+    expect(await run([])).toMatchObject({ code: 0, requests: [] });
+    expect(await stored()).toEqual([row]);
+  });
+
+  it.each([undefined, 72])('is painted over in the same way whatever grid it is given, as the check saw it, when the measured one is %s', async (drawn) => {
+    const map = await letters(testMap(drawn ? { grid: drawn } : {}), one);
+    writeFileSync(join(folder, 'a.png'), map);
+    await run([says({ playersMaySee: false, gridDrawn: true, marks: { ...NO_MARKS, circles: [{ x: 200, y: 250, radius: 15 }] } }), checks(true)]);
+    const [before] = await stored();
+    correct({ [before?.hash ?? '']: { grid: { size: 50, x: 0, y: 0 } } });
+    expect(await run([])).toMatchObject({ code: 0, requests: [] });
+    expect(await stored()).toMatchObject([{ grid: { size: 50 }, shown: { columns: 20, file: before?.shown?.file } }]);
+  });
+
+  it('is painted over without a look when it was clean before, and no other copy is made again', async () => {
+    writeFileSync(join(folder, 'a.png'), await letters(testMap(), one));
+    put('b.png', { seed: 2 });
+    await run([says(), says(), checks(true), checks(true)]);
+    const [a, b] = await stored();
+    expect(await red(copyOf(a), one)).toBeGreaterThan(300);
+    // Its name says what is in it, but nobody looks.
+    writeFileSync(join(pictures, b?.shown?.file ?? ''), 'untouched');
+
+    correct({ [a?.hash ?? '']: { marks: { circles: [{ x: 200, y: 250, radius: 15 }] } }, ['0'.repeat(64)]: { grid: { size: 50, x: 0, y: 0 } } });
+    const { code, printed, requests } = await run([]);
+    expect({ code, requests }).toEqual({ code: 0, requests: [] });
+    expect(printed).toEqual(expect.arrayContaining([said(2, 1), 'Kept: 2 pictures, 2 of them maps. 2 maps can be shown, 1 of them painted over.']));
+    const [painted, other] = await stored();
+    expect(await red(copyOf(painted), one)).toBe(0);
+    expect(painted).toEqual({ ...a, byHand: circle(200, 250), shown: { ...a?.shown, file: painted?.shown?.file, from: painted?.shown?.from } });
+    expect(other).toEqual(b);
+    expect(copyOf(other).toString()).toBe('untouched');
+    expect(readdirSync(pictures).sort()).toEqual([painted?.shown?.file, b?.shown?.file].sort());
+
+    // Kept as long as nothing changes, also without the file, and as it was before once they are taken away.
+    writeFileSync(join(pictures, painted?.shown?.file ?? ''), 'untouched');
+    await run([]);
+    expect(copyOf(painted).toString()).toBe('untouched');
+    rmSync(join(root, 'corrections.json'));
+    expect((await run([])).printed).toContain('Kept: 2 pictures, 2 of them maps. 2 maps can be shown, 1 of them painted over.');
+    expect(copyOf(painted).toString()).toBe('untouched');
+    correct({ [a?.hash ?? '']: { marks: {} } });
+    expect(await run([])).toMatchObject({ code: 0, requests: [] });
+    expect(await stored()).toEqual([a, b]);
+  });
+
+  it.each([['the file is gone', undefined], ['its entry is gone', {}], ['its entry has only a grid', { grid: { size: 100, x: 0, y: 0 } }]])('stays painted over when a check passed thanks to that and %s', async (_case, later) => {
+    const map = await letters(testMap(), one);
+    const hash = createHash('sha256').update(map).digest('hex');
+    writeFileSync(join(folder, 'a.png'), map);
+    correct({ [hash]: { marks: circle(200, 250) } });
+    await run([says(), checks(true)]);
+    rmSync(pictures, { recursive: true });
+    if (!later) rmSync(join(root, 'corrections.json'));
+    else correct('grid' in later ? { [hash]: later } : later);
+    expect(await run([])).toMatchObject({ code: 0, requests: [] });
+    const [row] = await stored();
+    expect(row).toMatchObject({ clean: true, byHand: circle(200, 250) });
+    expect(await red(copyOf(row), later && 'grid' in later ? [144, 144] : one)).toBe(0);
+  });
+
+  it('has the squares it is given, though another version has a drawn grid', async () => {
+    const hash = put('a.png', { width: 2_000, height: 1_600 });
+    put('b.png', { grid: 72, from: 30 });
+    await run([says(), says({ gridDrawn: true }), checks(true), checks(true)]);
+    const [, b] = await stored();
+    correct({ [hash]: { grid: { size: 50, x: 0, y: 0 } } });
+    expect(await run([])).toMatchObject({ code: 0, requests: [] });
+    const near = (n: number) => expect.closeTo(n, 5) as number;
+    expect(await stored()).toMatchObject([{ gridDrawn: false, shown: { columns: near(20), rows: near(16), crop: [0, 0] } }, { shown: b?.shown }]);
+  });
+
+  it('is offered no more once marks were added, also when the run is stopped', async () => {
+    const hash = put('a.png');
+    await run([says(), checks(true)]);
+    correct({ [hash]: { marks: circle(200, 250) } });
+    expect(await run([], { signal: AbortSignal.abort() })).toMatchObject({ code: 1 });
+    expect(await stored()).toMatchObject([{ byHand: circle(200, 250), shown: null }]);
+    expect(readdirSync(pictures)).toEqual([]);
+    expect(await run([])).toMatchObject({ code: 0, requests: [] });
+    expect((await stored())[0]?.shown).not.toBeNull();
+  });
+
+  it.each([['its PDF cannot be read', 'SECRET', []], ['PDF files are left out', undefined, ['--images-only']]])('is offered no more once marks were added, also when %s', async (_case, broken, flags) => {
+    put('z.png', { seed: 9 });
+    const pdf = testPdf([{ images: [await testImage(testMap(), [300, 0, 0, 240, 50, 50])] }]);
+    writeFileSync(join(folder, 'SECRET.pdf'), pdf);
+    await run([says(), checks(true), says(), checks(true)]);
+    const [, row] = await stored();
+    expect(row?.shown).not.toBeNull();
+    correct({ [row?.hash ?? '']: { marks: circle(200, 250) } });
+    if (broken) writeFileSync(join(folder, 'SECRET.pdf'), broken);
+    await run([], { argv: [folder, ...flags] });
+    expect(await stored()).toMatchObject([{ shown: {} }, { used: true, shown: null }]);
+    writeFileSync(join(folder, 'SECRET.pdf'), pdf);
+    expect(await run([])).toMatchObject({ code: 0, requests: [] });
+    expect((await stored())[1]?.shown).not.toBeNull();
+  });
+
+  it('is painted over before the check sees it, and in the same way each time', async () => {
+    const map = await letters(testMap(), one, two);
+    writeFileSync(join(folder, 'a.png'), map);
+    correct({ [createHash('sha256').update(map).digest('hex')]: { marks: { rects: [{ x: 735, y: 730, width: 30, height: 40 }] } } });
+    // The model's marks lie partly on that one.
+    const marks = { ...NO_MARKS, circles: [{ x: 200, y: 250, radius: 15 }, { x: 770, y: 750, radius: 15 }] };
+    const { requests } = await run([says({ playersMaySee: false, marks }), checks(true)]);
+    const checked = requests[1]?.images?.[0]?.data ?? Buffer.alloc(0);
+    expect([await red(checked, one), await red(checked, two)]).toEqual([0, 0]);
+    const [row] = await stored();
+    expect(row).toMatchObject({ clean: true, marks: [marks, NO_MARKS] });
+    rmSync(pictures, { recursive: true });
+    await run([]);
+    expect(readdirSync(pictures)).toEqual([row?.shown?.file]);
+  });
+
+  it('is not shown when not all of that can be painted over', async () => {
+    const hash = put('a.png');
+    await run([says(), checks(true)]);
+    correct({ [hash]: { marks: { rects: [{ x: 0, y: 0, width: 1_000, height: 1_000 }] } } });
+    const { requests, printed } = await run([]);
+    expect(requests).toEqual([]);
+    expect(printed).toContain('Not shown: 1 map with marks that could not all be painted over.');
+    expect(await stored()).toMatchObject([{ clean: true, shown: null }]);
+    expect(readdirSync(pictures)).toEqual([]);
+  }, 30_000);
+
+  it('is only counted with --count', async () => {
+    const hash = put('a.png');
+    await run([says(), checks(true)]);
+    const before = await stored();
+    correct({ [hash]: { marks: circle(200, 250) } });
+    const { printed, requests } = await run([], { argv: [folder, '--count'] });
+    expect(requests).toEqual([]);
+    expect(printed).toContain(said(1, 0));
+    expect(await stored()).toEqual(before);
+  });
+
+  it('ends the run before anything is sent or stored when the file is wrong', async () => {
+    put('a.png');
+    correct({ SECRET: 1 });
+    expect(await run([says(), checks(true)])).toMatchObject({ code: 1, requests: [], printed: ['The file with corrections of maps does not have the right form. Nothing was changed.'] });
+    expect(await stored()).toEqual([]);
   });
 });
 

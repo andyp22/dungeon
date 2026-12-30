@@ -7,7 +7,7 @@ import { type Marks, type Part, joined } from './paint-out';
 const place = z.number().min(0).max(1_000);
 const size = z.number().min(0).max(1_000);
 const point = z.strictObject({ x: place, y: place });
-const marksSchema = z.strictObject({
+export const marksSchema = z.strictObject({
   circles: z.array(z.strictObject({ x: place, y: place, radius: size.describe('In thousandths of the width') })).max(400).describe('Round marks and single letters or numbers: the middle and the radius'),
   rects: z.array(z.strictObject({ x: place, y: place, width: size, height: size })).max(200).describe('Words, titles, legends and notes: the left upper corner, the width and the height'),
   lines: z.array(z.strictObject({ points: z.array(point).min(2).max(60), thickness: size.describe('In thousandths of the width') })).max(150).describe('Dashed or dotted lines and arrows: the points along them'),

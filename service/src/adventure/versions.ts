@@ -37,6 +37,8 @@ export interface MapRow extends Measured {
   area: Part | null;
   /** What each look found that players must not see, in the order of the looks. */
   marks: Marks[];
+  /** What a person gave to be painted over before those. It is no look. Null if nothing. */
+  byHand: Marks | null;
   /** The marks of all looks but the last were painted out, and the last, a check, found none: only then may players see it. */
   clean: boolean;
   shown: Shown | null;
@@ -67,8 +69,8 @@ export function versionsOf(rows: readonly MapRow[]): MapRow[][] {
 /** Fewer signs of a grid are better: Foundry draws its own. */
 export const signs = ({ gridDrawn, grid }: MapRow) => Number(gridDrawn) + Number(grid !== null);
 
-/** Whether marks were found on it, and so it can only be shown painted over. */
-export const isMarked = ({ marks }: MapRow): boolean => !marks.every(isEmpty);
+/** Whether marks were found on it or given by a person, and so it can only be shown painted over. */
+export const isMarked = ({ marks, byHand }: MapRow): boolean => byHand !== null || !marks.every(isEmpty);
 
 /** Whether another check can still make a map that players may see of it. The first look is not enough for that. */
 export const isOpen = ({ used, isMap, clean, marks }: MapRow): boolean => used && isMap && !clean && marks.length <= CHECKS && (marks.length <= 1 || !isEmpty(marks.at(-1)!));

@@ -122,6 +122,19 @@ describe('the picture that is worked on', () => {
     expect(small.measured.grid?.size).toBe(40);
   });
 
+  it('has the grid that is given in place of the measured one, in thousandths of the width of the part', async () => {
+    const canvas = await decode(testMap({ width: 4_000, height: 3_000, grid: 50 }));
+    // Of the 2000 pixels of the part a square is 100, and begins at 20 and 60.
+    const large = working(canvas, { x: 0, y: 0, width: 500, height: 1_000 }, { size: 50, x: 10, y: 30 });
+    expect(size(large.canvas)).toEqual([1_440, 2_160]);
+    expect(large.measured).toMatchObject({ width: 1_440, height: 2_160 });
+    const near = (n: number) => expect.closeTo(n, 5) as number;
+    expect(large.measured.grid).toEqual({ size: near(72), x: near(14.4), y: near(43.2) });
+    const small = working(await decode(testMap()), null, { size: 40, x: 5, y: 39 });
+    expect(size(small.canvas)).toEqual([1_000, 800]);
+    expect(small.measured.grid).toEqual({ size: 40, x: 5, y: 39 });
+  });
+
   it('is never longer than a scene needs', async () => {
     expect(size(working(await decode(testMap({ width: 5_000, height: 2_500 })), null).canvas)).toEqual([4_000, 2_000]);
   });

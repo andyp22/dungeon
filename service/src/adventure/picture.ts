@@ -252,16 +252,24 @@ function pixelsOf({ width, height }: Canvas, part: Part): Part {
 /** The part of a picture that is the map, which is given in thousandths. */
 export const mapIn = (canvas: Canvas, area: Part | null): Canvas => (area ? cut(canvas, pixelsOf(canvas, area)) : canvas);
 
-/** The picture as it is measured, painted and shown: cut to its map, which is given in thousandths, and no finer than a scene needs. */
-export function working(canvas: Canvas, area: Part | null): { canvas: Canvas; measured: Measured } {
+/**
+ * The picture as it is measured, painted and shown: cut to its map, which is given in thousandths, and no finer
+ * than a scene needs. A grid that is `given`, all in thousandths of the width of that part, is taken for the measured one.
+ * `lines` is how large the measured squares are on it all the same.
+ */
+export function working(canvas: Canvas, area: Part | null, given?: Grid): { canvas: Canvas; measured: Measured; lines: number | undefined } {
   const whole = mapIn(canvas, area);
   const measured = measure(whole);
+  const lines = measured.grid?.size;
+  const across = (n: number) => (n * whole.width) / 1_000;
+  if (given) measured.grid = { size: across(given.size), x: across(given.x), y: across(given.y) };
   const scale = Math.min(1, SCENE_SIDE / Math.max(whole.width, whole.height), measured.grid ? SCENE_SQUARE / measured.grid.size : 1);
-  if (scale === 1) return { canvas: whole, measured };
+  if (scale === 1) return { canvas: whole, measured, lines };
   const smaller = resized(whole, whole.width * scale, whole.height * scale);
   const { size, x, y } = measured.grid ?? { size: 0, x: 0, y: 0 };
   return {
     canvas: smaller,
+    lines: lines && lines * scale,
     // The lines were clearer before.
     measured: { ...measured, width: smaller.width, height: smaller.height, grid: measured.grid && { size: size * scale, x: x * scale, y: y * scale } },
   };

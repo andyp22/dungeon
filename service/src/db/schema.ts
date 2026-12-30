@@ -441,6 +441,8 @@ export const adventureMaps = pgTable('adventure_maps', {
   area: jsonb('area').$type<Part>(),
   /** What each look found that players must not see. */
   marks: jsonb('marks').$type<Marks[]>().notNull().default([]),
+  /** What a person gave to be painted out as well, before those. Kept, as a check may have passed only thanks to it. */
+  byHand: jsonb('by_hand').$type<Marks>(),
   /** All of that was painted out, and a check of the whole and its quarters found nothing more: players may see it. */
   clean: boolean('clean').notNull().default(false),
   /** The copy that players may be shown. Nothing else of this table ever leaves the service. */

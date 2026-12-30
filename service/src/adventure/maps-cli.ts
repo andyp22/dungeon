@@ -10,6 +10,7 @@ process.exitCode = await runMaps({
   env: process.env,
   cwd: process.cwd(),
   pictures: fileURLToPath(new URL('../../../data/adventures', import.meta.url)),
+  corrections: fileURLToPath(new URL('../../../data/adventure-corrections.json', import.meta.url)),
   signal: stop.signal,
   log: (line) => console.log(line),
   fail: (line) => console.error(line),

@@ -149,6 +149,6 @@ export function testPlan(floor: number, { side = 2_000, wall = 0.004, grid, mark
 /** A picture that was looked at, and that players may see. */
 export const testRow = (hash: string, more: Partial<MapRow> = {}): MapRow => ({
   hash, inPdf: false, used: true, width: 1_000, height: 800, grid: { size: 72, x: 0, y: 0 }, print: 'AAAA', isMap: true, forPlayers: true, gridDrawn: true, feet: 5,
-  place: 'A mill', description: 'By a river', area: null, marks: [NO_MARKS], clean: false, shown: null, ...more,
+  place: 'A mill', description: 'By a river', area: null, marks: [NO_MARKS], byHand: null, clean: false, shown: null, ...more,
 });
 export const NO_MARKS: Marks = { circles: [], rects: [], lines: [] };

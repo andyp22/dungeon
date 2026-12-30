@@ -115,6 +115,7 @@ describe('the maps of an adventure', () => {
     const full = map('m1', {
       inPdf: true, used: false, grid: { size: 40.5, x: 3, y: 0.5 }, feet: 10, area: { x: 1, y: 2, width: 3, height: 4 }, clean: true, shown: SHOWN,
       marks: [{ circles: [{ x: 1, y: 2, radius: 3.5 }], rects: [], lines: [] }, { circles: [], rects: [], lines: [] }],
+      byHand: { circles: [{ x: 4, y: 5, radius: 6 }], rects: [], lines: [] },
     });
     await store().saveMap(tale, full);
     await store().saveMap(tale, map('m2', { grid: null, feet: null, place: 'a\u0000b\ud800c' }));
