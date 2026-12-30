@@ -5,7 +5,7 @@ import { foundryIdSchema, requestIdSchema } from './ids';
 import { type CommandEnvelope, type CommandResult, rollSchema } from './messages';
 import { describeIssues, shorten } from './issues';
 import { LIMITS } from './limits';
-import { mapFileSchema, mapSceneSchema } from './map';
+import { mapFileSchema, mapSceneSchema, wallPlaceSchema } from './map';
 import { abilitySchema, coinsSchema, conditionSchema, damageTypeSchema, skillSchema } from './rules';
 import { creatureIdSchema, creatureKindSchema, creatureSchema, dispositionSchema, fightSchema, placeSchema, squareSchema } from './scene';
 
@@ -250,6 +250,8 @@ export const commands = {
         secretDoors: z.array(z.strictObject({ id: foundryIdSchema, at: placeSchema })).max(LIMITS.creatures),
         /** Those that are locked and not secret. */
         lockedDoors: z.array(z.strictObject({ id: foundryIdSchema, at: placeSchema })).max(LIMITS.creatures),
+        /** Where the doors are that everyone sees, on a scene that was made of a map. The service then knows which of its secret doors are found. */
+        doors: z.array(wallPlaceSchema).max(LIMITS.doors).optional(),
       }).nullable(),
       /** All scenes of the world. */
       scenes: z.array(z.strictObject({ id: foundryIdSchema, name: title })).max(LIMITS.creatures),
@@ -271,9 +273,15 @@ export const commands = {
     args: z.union([z.strictObject({ sceneId: foundryIdSchema }), z.strictObject({ entry: z.string().max(LIMITS.name) }), z.strictObject({ map: mapSceneSchema })]),
     data: z.strictObject({ id: foundryIdSchema, name: title }),
   },
-  /** Makes a secret door an ordinary one, which players see and can open. One that is ordinary already stays so. */
+  /**
+   * Makes a secret door an ordinary one, which players see and can open. One that is ordinary already stays so.
+   * Nothing in the walls of a map of a book tells of one, so what makes the way through comes with the command:
+   * what is cut out of the walls (`open`), the walls to add, and where the door is. What is done already stays so.
+   */
   reveal_door: {
-    args: z.strictObject({ sceneId: foundryIdSchema, doorId: foundryIdSchema }),
+    args: z.union([z.strictObject({ sceneId: foundryIdSchema, doorId: foundryIdSchema }), z.strictObject({
+      sceneId: foundryIdSchema, open: z.array(wallPlaceSchema).min(1).max(LIMITS.doors), add: z.array(wallPlaceSchema).max(LIMITS.doors), door: wallPlaceSchema,
+    })]),
     data: z.strictObject({ at: placeSchema, locked: z.boolean() }),
   },
   /** Draws one of the words of the map it was copied from, for everyone. One that is there already stays as it is. */

@@ -30,6 +30,8 @@ export const LIMITS = {
   /** Tokens and characters in one answer. */
   creatures: 100,
   fighters: 100,
+  /** Doors in one answer. */
+  doors: 500,
   /** Creatures one item is used on. */
   targets: 30,
   /** Corners of a move. */

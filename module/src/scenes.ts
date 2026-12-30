@@ -1,4 +1,4 @@
-import { type CommandArgs, type CommandData, LIMITS, MAPS_FOLDER, MODULE_ID, type MapScene, type Square, squareSchema } from '@dungeon/shared';
+import { type CommandArgs, type CommandData, LIMITS, MAPS_FOLDER, MODULE_ID, type MapScene, type Square, squareSchema, wallPlaceSchema, withoutGaps } from '@dungeon/shared';
 import { CLOSED, DOOR, LOCKED, SECRET_DOOR, activeScene, besideWall, findCreature, flagOf, inParty, named, placeOf, readScene, squares, startedCombat, tokenCreatureId, unitsOf } from './creatures';
 import type { Library } from './library';
 import { Rejection } from './rejection';
@@ -155,11 +155,48 @@ export async function readSceneWithLabels(library: Pick<Library, 'entry'>): Prom
   return read.scene && labels.length ? { ...read, scene: { ...read.scene, labels } } : read;
 }
 
-export async function revealDoor({ sceneId, doorId }: CommandArgs<'reveal_door'>): Promise<CommandData<'reveal_door'>> {
-  const scene = game.scenes.get(sceneId);
-  const wall = scene?.walls.get(doorId);
-  if (!scene || !wall || (wall.door !== SECRET_DOOR && wall.door !== DOOR)) throw new Rejection('There is no secret door with that id');
-  if (wall.door === SECRET_DOOR) await wall.update({ door: DOOR });
+/** How far a gap may be from its wall, in pixels: both were rounded. */
+const OFF_WALL = 2;
+
+/** Makes a way through the walls of a map, with a door in it. What was done already is left, so it can be done again. */
+async function openWay(scene: FoundryScene, { open, add, door }: Extract<CommandArgs<'reveal_door'>, { door: unknown }>): Promise<FoundryWall | undefined> {
+  const walls = [...scene.walls];
+  const at = ([x1, y1, x2, y2]: number[]) => walls.find(({ c }) => c.join() === [x1, y1, x2, y2].join() || c.join() === [x2, y2, x1, y1].join());
+  const found = at(door);
+  const there = found?.door ? found : undefined;
+  const cut = walls.flatMap((wall) => {
+    const place = wallPlaceSchema.safeParse(wall.c).data;
+    const rest = !wall.door && place && withoutGaps(place, open, OFF_WALL);
+    return rest ? [{ wall, rest }] : [];
+  });
+  if (!there && !cut.length) throw new Rejection('There is no such secret door');
+  const made = [
+    ...(there ? [] : [{ c: door, door: DOOR }]),
+    ...[
+      ...add.map((c) => ({ c })),
+      ...cut.flatMap(({ wall, rest }) => rest.map((c) => {
+        const data = wall.toObject();
+        delete data._id;
+        return { ...data, c };
+      })),
+    ].filter(({ c }) => !at(c)),
+  ];
+  // The old walls go last: until then nobody gets or sees through where one is to stay.
+  if (made.length) await scene.createEmbeddedDocuments('Wall', made);
+  if (cut.length) await scene.deleteEmbeddedDocuments('Wall', cut.map(({ wall }) => wall.id));
+  return there;
+}
+
+export async function revealDoor(args: CommandArgs<'reveal_door'>): Promise<CommandData<'reveal_door'>> {
+  const scene = game.scenes.get(args.sceneId);
+  if (!scene) throw new Rejection('There is no such secret door');
+  if ('door' in args) {
+    const there = await openWay(scene, args);
+    return { at: besideWall(scene, { c: args.door }), locked: there?.ds === LOCKED };
+  }
+  const wall = scene.walls.get(args.doorId);
+  if (!wall || (wall.door !== SECRET_DOOR && wall.door !== DOOR)) throw new Rejection('There is no such secret door');
+  if (wall.door !== DOOR) await wall.update({ door: DOOR });
   return { at: besideWall(scene, wall), locked: wall.ds === LOCKED };
 }
 

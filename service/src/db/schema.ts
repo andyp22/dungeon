@@ -7,12 +7,14 @@ import type { Dungeon, Layout } from '@dungeon/mapgen';
  */
 import type { PlayerAction, RollData, RollLacks } from '@dungeon/shared';
 import { sql } from 'drizzle-orm';
+import type { FloorPlan } from '../adventure/floor-plan';
 import type { AdventureFile } from '../adventure/folder';
 import type { Marks, Part } from '../adventure/paint-out';
 import type { Shown } from '../adventure/versions';
 import type { Agreement } from '../dm/campaign';
 import type { ChapterDetail, Draft, Goal, Monster, Outline, PaintShape } from '../dm/plan';
 import type { AskedRoll } from '../dm/rolls';
+import type { KnownOfMap } from '../maps/book-walls';
 import { bigint, boolean, doublePrecision, foreignKey, index, integer, jsonb, pgTable, text, timestamp, unique, uniqueIndex, uuid } from 'drizzle-orm/pg-core';
 
 export type TurnKind = 'play' | 'recap' | 'plan';
@@ -284,6 +286,10 @@ export const mapFiles = pgTable('map_files', {
   /** Of what the scene is made of, the picture included. */
   hash: text('hash').notNull(),
   file: text('file').notNull(),
+  /** The `hash` of the map of the campaign's adventure that it is a copy of. */
+  bookMap: text('book_map'),
+  /** What only the DM may know of that scene, such as its secret doors. It never goes to Foundry. */
+  known: jsonb('known').$type<KnownOfMap>(),
 }, (t) => [unique('map_files_once').on(t.worldId, t.userId, t.hash)]);
 
 /**
@@ -447,4 +453,8 @@ export const adventureMaps = pgTable('adventure_maps', {
   clean: boolean('clean').notNull().default(false),
   /** The copy that players may be shown. Nothing else of this table ever leaves the service. */
   shown: jsonb('shown').$type<Shown>(),
+  /** Where its rooms and doors are, as a model read them once. With one version of each map that was asked about. */
+  floorPlan: jsonb('floor_plan').$type<FloorPlan>(),
+  /** The hash of the version whose `floor_plan` serves this one as well, so that it is not asked about again. */
+  planOf: text('plan_of'),
 }, (t) => [unique('adventure_maps_once').on(t.adventure, t.hash)]);

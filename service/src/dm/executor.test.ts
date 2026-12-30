@@ -286,6 +286,76 @@ describe('a drawn map', () => {
     expect(json(await executor().call('activate_scene', { map: 'cellar.dd2vtt' }))).toMatchObject({ shown: 'Map 000000', ...ROOMS });
   });
 
+  describe('of a book with secret doors that Foundry knows nothing of', () => {
+    const FILE_OF_BOOK = `${'e'.repeat(32)}.webp`;
+    type C = [number, number, number, number];
+    const way = (x: number) => ({ open: [[x, 0, x, 50], [x + 10, 0, x + 10, 50]] as C[], add: [[x, 0, x + 10, 0]] as C[], door: [x + 5, 0, x + 5, 50] as C });
+    const [one, two] = [way(100), way(200)];
+    const scene = (more: object = {}) => ({ ...foundry.state.scene, map: FILE_OF_BOOK, doors: [], ...more });
+    type Read = { scene: { secretDoors: { id: string; at: object }[]; rooms: object[] } };
+    const secrets = async () => (json(await executor().call('read_scene', {})) as Read).scene.secretDoors;
+    beforeEach(() => {
+      foundry.state.scene = scene();
+      foundry.answers.reveal_door = () => ({ at: { col: 2, row: 0 }, locked: false });
+      maps.known.mockImplementation((file) => Promise.resolve(file !== FILE_OF_BOOK ? undefined : {
+        secretDoors: [{ ...one, at: { col: 2, row: 0 } }, { ...two, at: { col: 4, row: 0 } }], rooms: [{ label: '12', middle: { col: 1, row: 1 } }],
+      }));
+    });
+
+    it('has the DM told of them with the scene, and of the numbered rooms', async () => {
+      const read = json(await executor().call('read_scene', {})) as Read;
+      expect(read.scene).toMatchObject({ secretDoors: [{ at: { col: 2, row: 0 } }, { at: { col: 4, row: 0 } }], rooms: [{ label: '12', middle: { col: 1, row: 1 } }] });
+      expect(new Set(read.scene.secretDoors.map(({ id }) => id)).size).toBe(2);
+      // Neither the file nor pixels say anything to the model.
+      expect(JSON.stringify(read)).not.toMatch(/eeee|"open"|"door"|\[\[/);
+      foundry.state.scene = scene({ map: `${'f'.repeat(32)}.webp` });
+      expect(await secrets()).toEqual([]);
+    });
+
+    it('has the DM told of the ways that the map does not show apart from them, and one opened like them', async () => {
+      const gate = way(300);
+      maps.known.mockResolvedValue({ secretDoors: [{ ...one, at: { col: 2, row: 0 } }], unmarkedWays: [{ ...gate, at: { col: 6, row: 0 }, between: ['12', '13'] }], rooms: [] });
+      type Ways = { scene: { secretDoors: object[]; unmarkedWays?: { id: string }[] } };
+      const read = async () => (json(await executor().call('read_scene', {})) as Ways).scene;
+      const { secretDoors, unmarkedWays } = await read();
+      expect(secretDoors).toHaveLength(1);
+      expect(unmarkedWays).toEqual([{ id: expect.any(String) as string, at: { col: 6, row: 0 }, between: ['12', '13'] }]);
+      expect(json(await executor().call('reveal_secret_door', { door: unmarkedWays?.[0]?.id }))).toMatchObject({ locked: false });
+      expect(foundry.sent('reveal_door')).toMatchObject([{ args: { sceneId: SCENE, ...gate } }]);
+      foundry.state.scene = scene({ doors: [gate.door] });
+      expect(await read()).not.toHaveProperty('unmarkedWays');
+    });
+
+    it('has one that is found given its way through the walls, once, and no longer lists it', async () => {
+      const [, door] = await secrets();
+      const find = ['reveal_secret_door', { door: door?.id }] as const;
+      expect(json(await executor().call(...find))).toMatchObject({ at: { col: 2, row: 0 }, locked: false });
+      expect(foundry.sent('reveal_door')).toEqual([{ id: 'turn-t-1', name: 'reveal_door', args: { sceneId: SCENE, ...two } }]);
+      // What a recap tells the players.
+      expect(store.events).toEqual([{ kind: 'door_found', data: {}, hidden: false }]);
+      foundry.state.scene = scene({ doors: [two.door] });
+      expect(await secrets()).toMatchObject([{ at: { col: 2, row: 0 } }]);
+      expect(json(await executor().call(...find))).toMatchObject({ alreadyDone: true });
+      store.rows.length = 0;
+      expect((await executor().call(...find)).content).toMatch(/no secret door/i);
+      expect(foundry.sent('reveal_door')).toHaveLength(1);
+    });
+
+    it('has the DM told of its rooms when it is put on the table, and not of the doors', async () => {
+      foundry.answers.activate_scene = () => ({ id: SCENE, name: 'Map 000000' });
+      maps.scene.mockImplementation(() => Promise.resolve({ file: FILE_OF_BOOK, ...MAP_SCENE }));
+      expect(json(await executor().call('activate_scene', { map: 'book:1' }))).toEqual({ shown: 'Map 000000', map: 'book:1', rooms: [{ label: '12', middle: { col: 1, row: 1 } }], note: expect.stringMatching(/say where/) as string });
+      expect(JSON.stringify(foundry.execute.mock.calls)).not.toMatch(/"12"|secret/);
+    });
+  });
+
+  it('of a book is said to have no place to begin only if it has none', async () => {
+    foundry.answers.activate_scene = () => ({ id: SCENE, name: 'Map 000000' });
+    maps.known.mockImplementation(() => Promise.resolve({ secretDoors: [], rooms: [] }));
+    maps.scene.mockImplementation(() => Promise.resolve({ file: `${'e'.repeat(32)}.webp`, ...MAP_SCENE, start: { col: 1, row: 1 } }));
+    expect(json(await executor().call('activate_scene', { map: 'book:1' }))).not.toHaveProperty('note');
+  });
+
   it('tells which of its doors are still locked or secret when the scene is read', async () => {
     const door = (kind: 'locked' | 'secret', row: number) => ({ between: ['a', 'b'] as [string, string], kind, at: [{ col: 3, row }, { col: 4, row }] as [{ col: number; row: number }, { col: number; row: number }] });
     foundry.state.scene = { ...foundry.state.scene, map: `${'e'.repeat(32)}.webp`, lockedDoors: [{ id: 'wall000000000001', at: { col: 4, row: 1 } }], secretDoors: [{ id: 'wall000000000002', at: { col: 4, row: 2 } }] };

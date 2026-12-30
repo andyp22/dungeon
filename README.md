@@ -155,12 +155,15 @@ The maps are taken from two places: picture files (PNG, JPEG or WebP) in the sam
     npm run adventure:maps -- <folder>
     npm run adventure:maps -- <folder> "Name of the adventure"
     npm run adventure:maps -- <folder> --at-most=10
+    npm run adventure:maps -- <folder> --walls --count
+    npm run adventure:maps -- <folder> --walls
 
 Give the same folder and name as for the import. The adventure has to be imported already. A name that you give comes after the folder; the options can stand anywhere:
 
 - `--count` only says how many pictures there are and how many would be looked at. It sends nothing and changes nothing. A picture in a PDF that turns out to be the same map as a file for players is counted, but will not be sent. The same goes for maps that wait for a check and turn out to be there without their marks.
 - `--images-only` leaves the PDF files out.
 - `--at-most=<n>` looks at no more than that many new pictures in this run (a whole number from 1), to try a few first or to spread the cost: the files first, then the pictures in the PDF files. The maps among them are checked as usual, and so are maps that wait for a check from before, so more than that many images are sent. A picture that is skipped, because it is the same as a file for players or cannot be opened, does not count; a look that failed does. The command says how many pictures are left; run it again, with or without the option, to go on with them.
+- `--walls` asks where the walls and doors are, on maps that are ready to be shown, and does nothing else that uses the model. See "Walls and doors" below. With `--count` it only says how many maps that would be and about how many tokens; with `--at-most=<n>` it asks about no more than that many maps.
 
 **This calls the model**, through the provider in `GM_PROVIDER` and with the model in `GM_MODEL`. With `GM_PROVIDER=fake` nothing can be read. The pictures are sent to Anthropic, made smaller, with the names of their file and of the adventure, and nowhere else.
 
@@ -176,7 +179,7 @@ Every map that players may see is offered to the DM, also when there is another 
 
 From a PDF come pictures of at least 1000 pixels on their long side, but no narrow strips and no scans of ordinary pages. The scan of a page is taken if it is much finer than the others of that file or has almost no text on it, and no other large picture. A large part at the edge of such a picture that is all black, as where the page shows something else, is made white.
 
-The size of the squares, and where the first one begins, is measured on the picture, unless you give it yourself (see "Correcting a map by hand" below), and the copy is cut so that Foundry's grid lies on the drawn lines. A square can stand for more than 5 feet. Where neither the map nor its other versions show squares, the size is a guess, and the DM is told so, also when it puts the map on the table. Maps of more than 200 squares on a side and copies over 50 MB cannot be shown. These maps have no walls.
+The size of the squares, and where the first one begins, is measured on the picture, unless you give it yourself (see "Correcting a map by hand" below), and the copy is cut so that Foundry's grid lies on the drawn lines. A square can stand for more than 5 feet. Where neither the map nor its other versions show squares, the size is a guess, and the DM is told so, also when it puts the map on the table. Maps of more than 200 squares on a side and copies over 50 MB cannot be shown. The maps have no walls until you ask for them (below).
 
 The command first says how many pictures are to be looked at, and at the end how many tokens that used. Every answer is stored as soon as it is there, so you can stop with Ctrl+C and run it again to go on, and no look is paid for twice. If the database fails, it tries a few times to store an answer and then stops, before the model is asked for more. Only that one answer is lost.
 
@@ -184,7 +187,23 @@ It prints counts and kinds of failure only, never a file name or what a picture 
 
 Run it again after you add or remove pictures. What is no longer in the folder is no longer used, but its answer is kept, so it costs nothing when it comes back. Importing the adventure again keeps what was read of its pictures. After an update that measures or paints the pictures in another way, the next run makes the copies for players again and removes the old ones. That can take some time, but making the copies again asks the model nothing; new pictures and waiting checks are sent as usual. A map on which not every mark can be painted over is not shown, and the command says how many those are.
 
-After an update from a version without this, run `npm run module:install` and restart Foundry, as the module and the service must be of the same version.
+After an update from a version without this, or without walls on these maps, run `npm run module:install` and restart Foundry, as the module and the service must be of the same version.
+
+##### Walls and doors
+
+`npm run adventure:maps -- <folder> --walls` gives maps of dungeons, caves and buildings walls and doors, so that Foundry stops tokens and sight at them. Run it after the maps themselves are done: it takes only those that can be shown, whose squares are known to be 20 feet or less, and whose description names an inside, such as a room, hall, cave or house. Without the option nothing is ever asked about walls.
+
+**This calls the model**, once for each map: five images, the whole and its four quarters, about 13,000 tokens in and 10,000 out (6,000 to 13,400 measured on two maps; more rooms give more). An answer in the wrong form may be put right once, which costs about as much again. Run it with `--count` first: it compares the pictures, says how many maps are to be asked about and what that is expected to cost, and sends nothing. The maps are sent with the marks for the DM on them, as only those show secret doors. Three are asked about at a time, each takes one to two minutes.
+
+- One answer serves all versions of a map that are surely the same picture. As with the maps themselves, one with drawn squares and one without count as two.
+- Every answer is stored as soon as it is there and is never asked for again, also that walls make no sense on a map. Each version of a map keeps which answer serves it. One that may be a version of a map that was asked about, but could not be compared with it now (its file is not there or cannot be read), is left out of that run, and the command says how many those are. A failure of one map does not stop the others. Ctrl+C keeps what was read, and the walls that are there.
+- One `adventure:maps` runs at a time: a second is refused until the first has ended. `--count` can always be used.
+- The model says where the rooms and doors are. Code moves the sides of the rooms to the drawn edges, makes the walls and checks them: the rooms are where the map shows edges, most rooms are not closed off, nothing leads out of the rooms, and the doors have a room on both sides. A map that fails is shown without walls, and the command says how many those are.
+- **Ways that the map does not show.** Gates, fences, bridges and stairs are often no doors to the model, and it can miss a door. Where rooms that are drawn together would stay closed off from each other, the service keeps the shortest way between them (at most 2 squares through the wall) as it keeps a secret door: nothing of it is in Foundry. The DM is told of them, that they may be no ways at all, and compares with the book. It opens one, as an ordinary door, when your characters go through there. The command says on how many maps there are such ways. Parts that lie further apart, such as other floors, stay apart.
+- Later runs, with or without `--walls`, make the walls again from the stored answers when something changed, such as the squares. That asks the model nothing.
+- A map that was on the table before it had walls gets a new scene the next time the DM shows it. The old one stays as it is.
+- **Secret doors** are not in Foundry at all until they are found. Foundry sends every wall to each player's browser, so the walls are those that the map would have without the door: straight, with no gap and nothing that marks the place. Only the service knows where the doors are, and tells the DM. When a character finds one, the module cuts the way through the walls and puts an ordinary door in it. As your Game Master user you see nothing of it either, until then. Two rooms that touch without a wall on the map get a plain wall between them if a secret door is there. If secret doors hide any part of a map, no place to begin is set. Nor is one set in a part that only an unshown way leads to, unless most rooms are there. Without a place to begin the DM has to say where the characters come in.
+- Locked doors are locked only where the map itself shows it. Pillars and furniture get no walls.
 
 ##### Correcting a map by hand
 

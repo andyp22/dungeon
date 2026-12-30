@@ -850,7 +850,7 @@ describe('a run that is limited', () => {
 
 describe('the command', () => {
   it.each([[[]], [['a', 'b', 'c']], [['a', '--other']], [['a', '--at-most']], [['a', '--at-most=']], [['a', '--at-most=0']], [['a', '--at-most=-1']], [['a', '--at-most=1.5']], [['a', '--at-most=1e3']], [['a', '--at-most=ten']], [['a', '--at-most=1', '--at-most=2']]])('says how it is used, given %j', async (argv) => {
-    expect(await run([], { argv })).toMatchObject({ code: 1, said: 'Usage: npm run adventure:maps -- <folder> [name] [--count] [--images-only] [--at-most=<n>]' });
+    expect(await run([], { argv })).toMatchObject({ code: 1, said: 'Usage: npm run adventure:maps -- <folder> [name] [--count] [--images-only] [--at-most=<n>] [--walls]' });
   });
 
   it('refuses an adventure that was not imported, and takes another name for the folder', async () => {

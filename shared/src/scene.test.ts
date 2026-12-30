@@ -7,7 +7,7 @@ const accepts = (name: string, args: unknown) => parseCommand({ type: 'command',
 const reads = (message: object) => parseModuleMessage(JSON.stringify(message)).ok;
 
 it('has a protocol of its own', () => {
-  expect(PROTOCOL_VERSION).toBe(11);
+  expect(PROTOCOL_VERSION).toBe(13);
 });
 
 it.each([[ACTOR, true], [TOKEN, true], ['Goblin', false], [`${TOKEN}.${ACTOR}`, false], [`${ACTOR}.`, false]])('whether %s names a creature: %s', (id, valid) => {
@@ -27,6 +27,7 @@ describe('the commands of a scene and a fight', () => {
     ['create_companion', { entry: 'Compendium.a.b.Actor.abcdefghij123456', name: 'Mira' }],
     ['move_token', { creatureId: TOKEN, path: [{ col: 1, row: 0 }] }],
     ['reveal_door', { sceneId: 'scene00000000001', doorId: 'wall000000000001' }],
+    ['reveal_door', { sceneId: 'scene00000000001', open: [[100, 0, 100, 50], [110, 0, 110, 50]], add: [[100, 0, 110, 0]], door: [105, 0, 105, 50] }],
     ['unlock_door', { sceneId: 'scene00000000001', doorId: 'wall000000000001' }],
     ['reveal_label', { sceneId: 'scene00000000001', labelId: 'label00000000001' }],
     ['start_combat', { fighters: [{ creatureId: ACTOR, initiative: 14 }, { creatureId: TOKEN }], surprised: [TOKEN] }],
@@ -94,6 +95,13 @@ describe('what the module tells of a fight', () => {
     const forged = { ...roll, dice: [{ faces: 8, results: [{ result: 80, active: true }] }] };
     expect(reads({ ...action, action: { kind: 'roll', roll: 'damage', item: null, rolls: [forged], targets: [] } })).toBe(false);
   });
+});
+
+it('has a door revealed by its id or by what to do to the walls, and not by both or neither', () => {
+  const [sceneId, doorId, door] = ['scene00000000001', 'wall000000000001', [1, 2, 3, 4]];
+  const way = { open: [door], add: [], door };
+  expect(accepts('reveal_door', { sceneId, ...way })).toBe(true);
+  for (const args of [{ sceneId }, { sceneId, doorId, ...way }, { sceneId, door }, { sceneId, ...way, open: [] }, { sceneId, ...way, door: [1, 2, 3] }, { sceneId, ...way, add: [[1, 2, 3, 0.5]] }]) expect(accepts('reveal_door', args)).toBe(false);
 });
 
 describe('a map of the library to make a scene of', () => {

@@ -11,3 +11,4 @@ export * from './module-id';
 export * from './rules';
 export * from './scene';
 export * from './text';
+export * from './walls';

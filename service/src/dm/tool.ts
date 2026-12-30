@@ -30,6 +30,8 @@ export interface Acting {
   mapScene: (map: string) => Promise<MapScene>;
   /** Where the rooms of a drawn map are. Nothing for other maps. */
   mapRooms: Maps['rooms'];
+  /** What only the DM may know of the scene of a map of the book, by its file. */
+  mapKnown: Maps['known'];
   /** How many feet a square of a map is, or that nobody knows, where the map says so. */
   mapScale: Maps['scale'];
 }
@@ -46,7 +48,7 @@ export type Asked = {
 export type Look = <Name extends CommandName>(name: Name, args: CommandArgs<Name>) => Promise<CommandData<Name>>;
 
 /** What a tool may read of the records, all of the same game, and of the map library. */
-export type Records = Pick<GameStore, 'plan' | 'places' | 'bookSections'> & { maps: Pick<Maps, 'search' | 'has' | 'rooms'> };
+export type Records = Pick<GameStore, 'plan' | 'places' | 'bookSections'> & { maps: Pick<Maps, 'search' | 'has' | 'rooms'> & Partial<Pick<Maps, 'known'>> };
 
 /** The fields that name creatures, one or a list, and who may be named. They are found before the tool runs. */
 type Refs = Record<string, 'any' | 'party' | 'player'>;
@@ -83,7 +85,7 @@ export type ToolDefinition = DmTool &
         /** Whether this is a way to settle what a player did in Foundry. */
         settles?: (input: Input, done: DoneAction) => boolean;
         /** Finds out what else has to be known. It is stored with the step, as `prepared`. */
-        prepare?: (look: Look, input: Input, turn: Pick<Turn, 'fight'>) => Promise<unknown>;
+        prepare?: (look: Look, input: Input, turn: Pick<Turn, 'fight'>, records: Records) => Promise<unknown>;
         run: (acting: Acting, input: unknown) => Promise<Outcome>;
       }
   );
@@ -129,7 +131,7 @@ export const act = <Schema extends z.ZodObject, Fields extends Refs = Record<nev
     leaves?: (input: Found<z.infer<Schema>, Fields>) => string[];
     sameAction?: (input: Found<z.infer<Schema>, Fields>, done: DoneAction) => boolean;
     settles?: (input: Found<z.infer<Schema>, Fields>, done: DoneAction) => boolean;
-    prepare?: (look: Look, input: Found<z.infer<Schema>, Fields>, turn: Pick<Turn, 'fight'>) => Promise<Prepared>;
+    prepare?: (look: Look, input: Found<z.infer<Schema>, Fields>, turn: Pick<Turn, 'fight'>, records: Records) => Promise<Prepared>;
     run: (acting: Acting, input: Found<z.infer<Schema>, Fields> & { prepared: Prepared }) => Promise<Outcome>;
   },
 ): ToolDefinition => {
@@ -148,7 +150,7 @@ export const act = <Schema extends z.ZodObject, Fields extends Refs = Record<nev
     leaves: leaves ? (input) => leaves(input as Whole) : own,
     ...(sameAction && { sameAction: (input: Input, done: DoneAction) => sameAction(input as Whole, done) }),
     ...(settles && { settles: (input: Input, done: DoneAction) => settles(input as Whole, done) }),
-    ...(prepare && { prepare: (ask: Look, input: Input, turn: Pick<Turn, 'fight'>) => prepare(ask, input as Whole, turn) }),
+    ...(prepare && { prepare: (ask: Look, input: Input, turn: Pick<Turn, 'fight'>, records: Records) => prepare(ask, input as Whole, turn, records) }),
     run: (acting, input) => tool.run(acting, input as Whole & { prepared: Prepared }),
   };
 };

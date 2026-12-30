@@ -405,6 +405,56 @@ describe('the maps of the book that a game runs', () => {
     expect(await maps.search('', 1)).toMatchObject({ total: 0 });
   });
 
+  describe('with walls', () => {
+    const WALLS = {
+      of: 'a'.repeat(64), from: 'x', start: { col: 4, row: 3 }, rooms: [{ label: '7', at: { col: 2, row: 2 } }],
+      lines: [[1, 1, 9, 1], [9, 1, 9, 5]] as [number, number, number, number][],
+      secrets: [{ open: [[9, 4, 9, 5]] as [number, number, number, number][], add: [], door: [9.5, 4, 9.5, 5] as [number, number, number, number] }],
+      doors: [{ c: [1, 1, 1, 2] as [number, number, number, number], kind: 'locked' as const }],
+    };
+
+    it('say so, and are scenes with them that begin in a room', async () => {
+      const maps = library({ maps: [mill({ walls: WALLS })], data: foundry() });
+      expect((await maps.search('', 1)).maps[0]).toMatchObject({ map: ID, walls: true });
+      const scene = await maps.scene(ID, names());
+      // The picture is 48 pixels a square, and Foundry takes none under 50.
+      expect(mapSceneSchema.parse(scene)).toMatchObject({
+        gridSize: 50, lit: true, start: { col: 4, row: 3 },
+        walls: [{ c: [50, 50, 50, 100], kind: 'locked' }, { c: [50, 50, 450, 50], kind: 'wall' }, { c: [450, 50, 450, 250], kind: 'wall' }],
+      });
+    });
+
+    it('keep in the service which of them are secret doors, with the name of the copy', async () => {
+      const nameFor = vi.fn(names());
+      const scene = await library({ maps: [mill({ walls: WALLS })], data: foundry() }).scene(ID, nameFor);
+      expect(JSON.stringify(scene)).not.toMatch(/secret|"7"|label/);
+      expect(nameFor).toHaveBeenCalledWith(expect.any(String), 'png', { map: MILL.hash, known: { secretDoors: [{ open: [[450, 200, 450, 250]], add: [], door: [475, 200, 475, 250], at: { col: 9, row: 4 } }], unmarkedWays: [], rooms: [{ label: '7', middle: { col: 2, row: 2 } }] } });
+    });
+
+    it('made by an earlier version, which tell of their secret doors, are not used', async () => {
+      const earlier: Partial<typeof WALLS> = { ...WALLS };
+      delete earlier.secrets;
+      const maps = library({ maps: [mill({ walls: earlier as typeof WALLS })], data: foundry() });
+      expect((await maps.search('', 1)).maps[0]).toMatchObject({ walls: false });
+      expect(await maps.scene(ID, names())).toMatchObject({ walls: [] });
+    });
+
+    it('that failed the check are shown without, as before', async () => {
+      const nameFor = vi.fn(names());
+      const maps = library({ maps: [mill({ walls: { of: 'x', from: 'x', problem: 'leaks' } })], data: foundry() });
+      expect((await maps.search('', 1)).maps[0]).toMatchObject({ walls: false });
+      expect(await maps.scene(ID, nameFor)).toMatchObject({ walls: [] });
+      expect(nameFor.mock.calls[0]).toHaveLength(2);
+    });
+
+    it('are known by the file of their scene to the game that made it, and to no other', async () => {
+      const known = { secretDoors: [], rooms: [{ label: '7', middle: { col: 2, row: 2 } }] };
+      const maps = createMaps({ folder: folder() });
+      expect(await maps.forGame({ known: (file) => Promise.resolve(file === FILE ? known : undefined) }).known(FILE)).toEqual(known);
+      expect(await maps.known(FILE)).toBeUndefined();
+    });
+  });
+
   it('are those of the game alone: the library without them has none', async () => {
     expect(await createMaps({ folder: folder(), bookFolder: folder({ [FILE]: picture }) }).has(ID)).toBe(false);
   });

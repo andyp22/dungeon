@@ -1,7 +1,9 @@
 // What is known of the pictures of an adventure, and which of them are offered as maps.
 import { MAP_LIMITS } from '@dungeon/shared';
+import type { FloorPlan } from './floor-plan';
 import { type Marks, type Part, isEmpty } from './paint-out';
 import { type Measured, alike } from './picture';
+import type { Carried, Problem } from './walls';
 
 /** A map as it is shown: the copy that was made for players. */
 export interface Shown {
@@ -16,7 +18,16 @@ export interface Shown {
   crop: [number, number];
   /** Says from what it was made: another is made if that changed. Not there on those of an earlier version. */
   from?: string;
+  /** Its walls and doors, if what a model read of it, or of the same map with its marks, gave some that work. */
+  walls?: ShownWalls;
 }
+
+export type ShownWalls = {
+  /** The picture whose `floorPlan` they are made of. */
+  of: string;
+  /** Says from what they were made: they are made again if that changed. */
+  from: string;
+} & (Carried | { problem: Problem });
 
 /** What is known of a picture: what the model said and what code measured. It is about the book, and so the DM's secret. */
 export interface MapRow extends Measured {
@@ -42,6 +53,10 @@ export interface MapRow extends Measured {
   /** The marks of all looks but the last were painted out, and the last, a check, found none: only then may players see it. */
   clean: boolean;
   shown: Shown | null;
+  /** Where its rooms and doors are, once a model was asked. It is asked once a map, and kept with one version of it. */
+  floorPlan: FloorPlan | null;
+  /** The version whose `floorPlan` serves this one as well, as they are surely the same map. It is kept once it is known. */
+  planOf: string | null;
 }
 
 /** What a square is when no version of a map tells. */
@@ -76,7 +91,7 @@ export const isMarked = ({ marks, byHand }: MapRow): boolean => byHand !== null 
 export const isOpen = ({ used, isMap, clean, marks }: MapRow): boolean => used && isMap && !clean && marks.length <= CHECKS && (marks.length <= 1 || !isEmpty(marks.at(-1)!));
 
 /** The squares of one version, as it or another of them tells. Nothing if a scene cannot be that large. */
-export function squaresOf(versions: readonly MapRow[], map: MapRow): Omit<Shown, 'file' | 'from'> | undefined {
+export function squaresOf(versions: readonly MapRow[], map: MapRow): Omit<Shown, 'file' | 'from' | 'walls'> | undefined {
   // Its own lines first, as the players will see them. What was measured where the model saw no grid counts least.
   const measured = [map, ...versions].filter(({ grid }) => grid !== null).sort((a, b) => Number(b.gridDrawn) - Number(a.gridDrawn))[0];
   const scale = measured ? map.width / measured.width : 1;

@@ -9,13 +9,14 @@ import type { Canvas } from '@napi-rs/canvas';
 import { loadLookConfig } from '../config';
 import { adventureStore } from '../db/adventures';
 import type { Database } from '../db/client';
+import { holdAlone } from '../db/lock';
 import { openDatabase } from '../db/open';
 import { createProvider } from '../dm/providers';
 import type { DmProvider, TokenCounts } from '../dm/providers/types';
 import { FILE_LIMITS } from '../maps/files';
 import { pictureOf, withoutMetadata } from '../maps/picture';
 import { readCorrections } from './corrections';
-import { Refused, Stopped, kindOf, nothing } from './failure';
+import { Refused, Stopped, Unsaved, kindOf, nothing } from './failure';
 import { type Asking, QUARTERS, lookAgain, lookFirst } from './look';
 import { type Marks, type Part, isEmpty, joined, paintOut } from './paint-out';
 import { whiten } from './black';
@@ -23,12 +24,14 @@ import { pixelHash } from './pdf-pictures';
 import { type Look, alike, cut, forModel, lookOf, mapIn, resized, working } from './picture';
 import { sameMap } from './same';
 import { type Found, hashOf, openFolder } from './scan';
+import { createWalls } from './walls-run';
 import { CHECKS, type MapRow, isMarked, isOpen, signs, squaresOf, versionsOf } from './versions';
 
-const USAGE = 'Usage: npm run adventure:maps -- <folder> [name] [--count] [--images-only] [--at-most=<n>]';
+const USAGE = 'Usage: npm run adventure:maps -- <folder> [name] [--count] [--images-only] [--at-most=<n>] [--walls]';
 const AT_MOST = /^--at-most=([1-9]\d*)$/;
-/** One look takes a model well under a minute. */
+/** One look takes a model well under a minute, and one for the walls some two. */
 const PATIENCE_MS = 5 * 60_000;
+const WALLS_PATIENCE_MS = 10 * 60_000;
 /** How often an answer that was paid for is tried to be stored, and how long to wait in between. */
 const SAVES = 4;
 const SAVE_WAIT_MS = 1_000;
@@ -104,17 +107,18 @@ function areaOf(area: Part | null): Part | null {
 /** Gives the exit code. */
 export async function runMaps({ argv, env, cwd, pictures, corrections: file, open = openDatabase, provider: given, signal = new AbortController().signal, saveWaitMs = SAVE_WAIT_MS, log, fail }: MapsRun): Promise<number> {
   let connection;
+  let letGo: Awaited<ReturnType<typeof holdAlone>>;
   let folder: ReturnType<typeof openFolder> | undefined;
   const tokens = tally();
   try {
     const flags = argv.filter((one) => one.startsWith('--'));
     const [where, named, ...rest] = argv.filter((one) => !one.startsWith('--'));
-    if (!where || rest.length > 0 || flags.some((flag) => !['--count', '--images-only'].includes(flag) && !AT_MOST.test(flag))) throw new Refused(USAGE);
+    if (!where || rest.length > 0 || flags.some((flag) => !['--count', '--images-only', '--walls'].includes(flag) && !AT_MOST.test(flag))) throw new Refused(USAGE);
     const limits = flags.flatMap((flag) => AT_MOST.exec(flag)?.[1] ?? []);
     if (limits.length > 1) throw new Refused(USAGE);
-    /** How many pictures may be sent for a first look. */
+    /** How many pictures may be sent for a first look, or maps for their walls. */
     const atMost = Number(limits[0] ?? Infinity);
-    const [onlyCount, imagesOnly] = [flags.includes('--count'), flags.includes('--images-only')];
+    const [onlyCount, imagesOnly, onlyWalls] = [flags.includes('--count'), flags.includes('--images-only'), flags.includes('--walls')];
     // npm runs scripts from the repository; INIT_CWD is where it was called.
     const root = resolve(env.INIT_CWD ?? cwd, where);
     const name = named?.trim() || basename(root);
@@ -123,6 +127,7 @@ export async function runMaps({ argv, env, cwd, pictures, corrections: file, ope
     const provider = given ?? createProvider(gm);
     const corrections = await readCorrections(file);
     connection = await open(databaseUrl);
+    if (!onlyCount && !(letGo = await holdAlone(databaseUrl))) throw nothing('Another npm run adventure:maps is running. Wait until it has ended: two at a time could pay twice for the same.');
     const store = adventureStore(connection.db);
     const adventure = await store.find(name);
     if (adventure === undefined) throw nothing('There is no adventure of that name. Import it first with npm run adventure:import, or give the name it was imported under.');
@@ -135,6 +140,8 @@ export async function runMaps({ argv, env, cwd, pictures, corrections: file, ope
     const rows = new Map((await store.maps(adventure)).map((row) => [row.hash, row]));
     /** The copies that this adventure had or got. */
     const copies = new Set([...rows.values()].flatMap(({ shown }) => shown?.file ?? []));
+    /** Those that are clean, but on which something could not be painted over. No look would find it after this. */
+    const unpainted = new Set<string>();
     /** The pixels of each picture that is there, as it is worked on. */
     const works = new Map<string, string>();
     /** `working`, with the grid that was put right by hand, if one was. */
@@ -158,7 +165,7 @@ export async function runMaps({ argv, env, cwd, pictures, corrections: file, ope
     const source = folder;
     const scan = await source.scan({
       pdfs: !imagesOnly,
-      isKnown: (hash) => !onlyCount && rows.has(hash),
+      isKnown: (hash) => (!onlyCount || onlyWalls) && rows.has(hash),
       // Measured again, as the measuring may have got better. It costs nothing.
       known: (hash, canvas) => {
         const row = rows.get(hash)!;
@@ -173,7 +180,10 @@ export async function runMaps({ argv, env, cwd, pictures, corrections: file, ope
     const found = new Map(scan.pictures.map((picture) => [picture.hash, picture]));
     const fresh = scan.pictures.filter(({ hash }) => !rows.has(hash));
     const before = found.size - fresh.length;
-    log(`${count(total, 'picture')} found, ${scan.files} in files and ${imagesOnly ? 'PDF files left out' : `${scan.inPdfs} in PDF files`}: ${pick(scan.twice, 'is', 'are')} there twice, ${pick(before, 'was', 'were')} looked at before, ${fresh.length} to be looked at${fresh.length > atMost ? `, at most ${atMost} of them in this run,` : ''}${fresh.length ? ` by ${gm.model}, each once and sent as 1 image` : ''}.`);
+    const left = onlyWalls
+      ? `${pick(fresh.length, 'was', 'were')} not and ${fresh.length === 1 ? 'is' : 'are'} left out of this run`
+      : `${fresh.length} to be looked at${fresh.length > atMost ? `, at most ${atMost} of them in this run,` : ''}${fresh.length ? ` by ${gm.model}, each once and sent as 1 image` : ''}`;
+    log(`${count(total, 'picture')} found, ${scan.files} in files and ${imagesOnly ? 'PDF files left out' : `${scan.inPdfs} in PDF files`}: ${pick(scan.twice, 'is', 'are')} there twice, ${pick(before, 'was', 'were')} looked at before, ${left}.`);
     for (const was of rows.values()) {
       const byHand = byHandOf(was.hash, was.byHand);
       // The copy may show what a person has found on it since, so it is no longer offered, whatever comes of this run.
@@ -184,13 +194,70 @@ export async function runMaps({ argv, env, cwd, pictures, corrections: file, ope
       if (found.has(row.hash) || isSure) rows.set(row.hash, { ...row, used: found.has(row.hash) });
     }
     const waiting = [...rows.values()].filter((row) => isOpen(row) && found.has(row.hash)).length;
-    if (fresh.length || waiting) {
+    if (!onlyWalls && (fresh.length || waiting)) {
       log(`Each map is then checked before it can be shown, sent as ${1 + QUARTERS.length} images. What is found on it for the DM is painted over and the map checked again, up to ${CHECKS} checks in all. ${pick(waiting, 'map waits', 'maps wait')} for that from before.`);
     }
     if (corrections.size) {
       log(`Corrected by hand: ${count(corrections.size, 'picture')}, ${[...corrections.keys()].filter((hash) => !found.has(hash)).length} of them not among the pictures of this run.`);
     }
+    const nameOf = ({ number }: Found) => `Picture ${number} of ${total}`;
+    /**
+     * Tells whether others are surely the same map as this one, given as it is stored. It has to be seen on the
+     * pictures themselves. What is black at the edge is white in those from PDFs but not in files, so this one
+     * is compared with each in the way of that one.
+     */
+    function comparerOf(stored: Canvas, area: Part | null): (other: MapRow) => Promise<boolean> {
+      const ways = new Map<boolean, { look: Look; canvas: Canvas }>();
+      const as = (inPdf: boolean) => {
+        let way = ways.get(inPdf);
+        if (!way) {
+          const canvas = mapIn(inPdf ? whiten(resized(stored, stored.width, stored.height)) : stored, area);
+          ways.set(inPdf, (way = { canvas, look: lookOf(canvas) }));
+        }
+        return way;
+      };
+      return async (other) => {
+        const at = found.get(other.hash);
+        if (!at) return false;
+        const { look, canvas } = as(other.inPdf);
+        // What does not even look alike in small need not be read.
+        return alike(other, look) && sameMap(canvas, mapIn(await source.canvas(at), other.area));
+      };
+    }
+    const groupOf = (row: MapRow, groups = versionsOf([...rows.values()])) => groups.find((versions) => versions.some(({ hash }) => hash === row.hash)) ?? [row];
+    /** A grid that a person gave counts more than one that is drawn on another version. */
+    const squaresNow = (row: MapRow, versions = groupOf(row)) => squaresOf(corrections.get(row.hash)?.grid ? [] : versions, row);
+    /** Which look alike, once nothing more is read of them. */
+    let groups: MapRow[][] | undefined;
+    const alikes = (row: MapRow) => groupOf(row, (groups ??= versionsOf([...rows.values()])));
+    const walls = createWalls({
+      rows, found, save, signal, log,
+      plain: async (picture, area) => workOf(picture.hash, await source.canvas(picture), area).canvas,
+      comparer: async (picture, area) => comparerOf(await source.canvas(picture, true), area),
+      isShown: (row) => row.used && row.isMap && row.clean && row.shown !== null,
+      squares: (row) => squaresNow(row, alikes(row)),
+      versions: alikes,
+      pixels: ({ hash }) => works.get(hash),
+      asking: () => asking(WALLS_PATIENCE_MS),
+      link: async (row) => {
+        rows.set(row.hash, row);
+        if (!onlyCount) await store.saveMap(adventure, row);
+      },
+      keepWalls: async (row, made) => {
+        const shown = { ...row.shown! };
+        if (made) shown.walls = made;
+        else delete shown.walls;
+        rows.set(row.hash, { ...row, shown });
+        await store.saveWalls(adventure, row.hash, made, shown);
+      },
+      failed: (picture, error) => failed(nameOf(picture), error),
+    });
     if (onlyCount) {
+      if (onlyWalls) {
+        // The run makes the copies first, and asks about what then can be shown.
+        await showAll();
+        walls.announce(await walls.places(true), atMost, gm.model);
+      }
       log('Only counted: nothing was sent and nothing was changed.');
       return failures ? 1 : 0;
     }
@@ -203,36 +270,17 @@ export async function runMaps({ argv, env, cwd, pictures, corrections: file, ope
         try {
           return await store.saveMap(adventure!, row);
         } catch (error) {
-          if (!left) throw new Stopped(`An answer of the model could not be stored (${kindOf(error)}). Stopped, so that no more is paid for. That one answer is lost; the others are kept. Run the command again when the database is well.`);
+          if (!left) throw new Unsaved(kindOf(error));
           await new Promise((done) => setTimeout(done, saveWaitMs));
         }
       }
     }
-    const asking = (): Asking => ({ provider, model: gm.model, signal: AbortSignal.any([signal, AbortSignal.timeout(PATIENCE_MS)]), recordUsage: tokens.add });
-    const nameOf = ({ number }: Found) => `Picture ${number} of ${total}`;
+    const asking = (patience = PATIENCE_MS): Asking => ({ provider, model: gm.model, signal: AbortSignal.any([signal, AbortSignal.timeout(patience)]), recordUsage: tokens.add });
 
-    /**
-     * Whether a map that players may see, of those `among`, is surely this one. It has to be seen on the
-     * pictures themselves. What is black at the edge is white in those from PDFs but not in files, so this one,
-     * given as it is stored, is compared with each in the way of that one.
-     */
+    /** Whether a map that players may see, of those `among`, is surely this one. */
     async function isThere(stored: Canvas, area: Part | null, among: (row: MapRow) => boolean): Promise<boolean> {
-      const ways = new Map<boolean, { look: Look; canvas: Canvas }>();
-      const as = (inPdf: boolean) => {
-        let way = ways.get(inPdf);
-        if (!way) {
-          const canvas = mapIn(inPdf ? whiten(resized(stored, stored.width, stored.height)) : stored, area);
-          ways.set(inPdf, (way = { canvas, look: lookOf(canvas) }));
-        }
-        return way;
-      };
-      for (const other of rows.values()) {
-        const at = found.get(other.hash);
-        // What does not even look alike in small need not be read.
-        if (!at || !other.used || !other.isMap || !other.clean || !among(other)) continue;
-        const { look, canvas } = as(other.inPdf);
-        if (alike(other, look) && sameMap(canvas, mapIn(await source.canvas(at), other.area))) return true;
-      }
+      const isSame = comparerOf(stored, area);
+      for (const other of rows.values()) if (other.used && other.isMap && other.clean && among(other) && (await isSame(other))) return true;
       return false;
     }
 
@@ -263,7 +311,7 @@ export async function runMaps({ argv, env, cwd, pictures, corrections: file, ope
         // From places in all of the picture to places in the part.
         const marks = area ? joined([{ part: { x: (-1_000 * area.x) / area.width, y: (-1_000 * area.y) / area.height, width: 1e6 / area.width, height: 1e6 / area.height }, marks: seen.marks }]) : seen.marks;
         row = {
-          hash: picture.hash, inPdf, used: true, isMap, gridDrawn, feet: feetPerSquare, place, description, area, marks: [marks], byHand: byHandOf(picture.hash, null), clean: false, shown: null,
+          hash: picture.hash, inPdf, used: true, isMap, gridDrawn, feet: feetPerSquare, place, description, area, marks: [marks], byHand: byHandOf(picture.hash, null), clean: false, shown: null, floorPlan: null, planOf: null,
           forPlayers: isMap && playersMaySee && isEmpty(marks),
           ...measured(picture.hash, canvas, area),
         };
@@ -275,7 +323,6 @@ export async function runMaps({ argv, env, cwd, pictures, corrections: file, ope
       log(`Looked at ${++looked} of ${Math.min(fresh.length, atMost)}.`);
     }
 
-    const groupOf = (row: MapRow) => versionsOf([...rows.values()]).find((versions) => versions.some(({ hash }) => hash === row.hash)) ?? [row];
     interface Painted {
       canvas: Canvas;
       /** How many pieces of marks could not be painted out, and so may still be seen. */
@@ -304,20 +351,19 @@ export async function runMaps({ argv, env, cwd, pictures, corrections: file, ope
         work.left += await paintOut(canvas, marks, signal, squareOf(row));
       }
     }
-    /** Those that are clean, but on which something could not be painted over. No look would find it after this. */
-    const unpainted = new Set<string>();
     /** Makes the copy for players, unless it is there and would be the same. */
     async function show(row: MapRow, work?: Painted): Promise<void> {
-      // A grid that a person gave counts more than one that is drawn on another version.
-      const squares = squaresOf(corrections.get(row.hash)?.grid ? [] : groupOf(row), row);
+      const squares = squaresNow(row);
       const { shown } = row;
+      // They are in squares, so they stay right as long as those do.
+      const walls = shown?.walls && shown.columns === squares?.columns && shown.rows === squares.rows ? { walls: shown.walls } : {};
       let made: MapRow['shown'] = null;
       if (squares && !unpainted.has(row.hash)) {
         const { crop: [left, top] } = squares;
         // Only added where there is one, so that the other copies stay as they are.
         const from = hashOf(Buffer.from(settled([MAKING, works.get(row.hash), row.marks, squareOf(row), left, top, ...(row.byHand ? [row.byHand] : [])])));
         const isKept = shown?.from === from && (await stat(join(pictures, shown.file)).catch(() => null))?.isFile();
-        if (isKept) made = { ...squares, from, file: shown.file };
+        if (isKept) made = { ...squares, from, file: shown.file, ...walls };
         else {
           let bytes: Buffer | null = null;
           let kind = 'webp';
@@ -331,12 +377,36 @@ export async function runMaps({ argv, env, cwd, pictures, corrections: file, ope
             if (over) unpainted.add(row.hash);
             else bytes = await cut(whole, { x: left, y: top, width: whole.width - left, height: whole.height - top }).encode('webp', 92);
           }
-          made = bytes && bytes.length <= FILE_LIMITS.picture ? { ...squares, from, file: await keep(pictures, bytes, kind) } : null;
-          if (made) copies.add(made.file);
+          if (bytes && bytes.length <= FILE_LIMITS.picture) {
+            // When it is only counted no file is written, and nothing else asks for its name.
+            made = { ...squares, from, file: onlyCount ? '' : await keep(pictures, bytes, kind), ...walls };
+            if (!onlyCount) copies.add(made.file);
+          }
         }
       }
       rows.set(row.hash, { ...row, shown: made });
-      await store.saveMap(adventure!, { ...row, shown: made });
+      if (!onlyCount) await store.saveMap(adventure!, { ...row, shown: made });
+    }
+
+    /** Makes the copies of all that players may see, and takes away the others. When it is only counted, nothing is written or stored. */
+    async function showAll(): Promise<void> {
+      for (const { hash } of [...rows.values()]) {
+        if (signal.aborted) break;
+        const row = rows.get(hash)!;
+        if (!row.used) continue;
+        try {
+          // Again, as another version may have told the size of the squares since, or the copy may be gone.
+          if (row.isMap && row.clean) {
+            if (found.has(hash)) await show(row);
+          } else if (row.shown) {
+            rows.set(hash, { ...row, shown: null });
+            if (!onlyCount) await store.saveMap(adventure!, { ...row, shown: null });
+          }
+        } catch (error) {
+          const at = found.get(hash);
+          if (!signal.aborted) failed(at ? nameOf(at) : 'A picture', error);
+        }
+      }
     }
 
     /** Those with marks for the DM that are there without them as well. */
@@ -364,34 +434,29 @@ export async function runMaps({ argv, env, cwd, pictures, corrections: file, ope
     }
     const unchecked = () => [...rows.values()].filter((row) => isOpen(row) && found.has(row.hash));
 
-    // The files first: what is in a PDF need not be looked at when it is among them.
-    for (const picture of fresh) if (!picture.at && !signal.aborted) await look(picture);
-    await check(unchecked().filter(({ inPdf, forPlayers }) => !inPdf && forPlayers));
-    const tried = new Set([...rows.values()].filter(({ inPdf, forPlayers }) => !inPdf && forPlayers).map(({ hash }) => hash));
-    for (const picture of fresh) if (picture.at && !signal.aborted) await look(picture);
-    if (same) log(`Not looked at: ${count(same, 'picture')} in PDF files that ${same === 1 ? 'is' : 'are'} there as a file for players.`);
-    if (later) log(`Left for a later run: ${count(later, 'picture')}.`);
-    // One that just failed waits for the next run.
-    await check(unchecked().filter(({ hash }) => !tried.has(hash)));
-    if (spared.size) log(`Not painted over: ${count(spared.size, 'map')} that ${spared.size === 1 ? 'is there without its marks' : 'are there without their marks'}.`);
+    if (!onlyWalls) {
+      // The files first: what is in a PDF need not be looked at when it is among them.
+      for (const picture of fresh) if (!picture.at && !signal.aborted) await look(picture);
+      await check(unchecked().filter(({ inPdf, forPlayers }) => !inPdf && forPlayers));
+      const tried = new Set([...rows.values()].filter(({ inPdf, forPlayers }) => !inPdf && forPlayers).map(({ hash }) => hash));
+      for (const picture of fresh) if (picture.at && !signal.aborted) await look(picture);
+      if (same) log(`Not looked at: ${count(same, 'picture')} in PDF files that ${same === 1 ? 'is' : 'are'} there as a file for players.`);
+      if (later) log(`Left for a later run: ${count(later, 'picture')}.`);
+      // One that just failed waits for the next run.
+      await check(unchecked().filter(({ hash }) => !tried.has(hash)));
+      if (spared.size) log(`Not painted over: ${count(spared.size, 'map')} that ${spared.size === 1 ? 'is there without its marks' : 'are there without their marks'}.`);
+    }
 
-    for (const { hash } of [...rows.values()]) {
-      if (signal.aborted) break;
-      const row = rows.get(hash)!;
-      if (!row.used) continue;
-      try {
-        // Again, as another version may have told the size of the squares since, or the copy may be gone.
-        if (row.isMap && row.clean) {
-          if (found.has(hash)) await show(row);
-        } else if (row.shown) {
-          rows.set(hash, { ...row, shown: null });
-          await store.saveMap(adventure, { ...row, shown: null });
-        }
-      } catch (error) {
-        const at = found.get(hash);
-        if (!signal.aborted) failed(at ? nameOf(at) : 'A picture', error);
+    await showAll();
+
+    if (!signal.aborted) {
+      const unasked = await walls.places(onlyWalls);
+      if (onlyWalls && !signal.aborted) {
+        walls.announce(unasked, atMost, gm.model);
+        await walls.ask(unasked.slice(0, atMost));
       }
     }
+    await walls.make();
 
     try {
       const had = await store.copies();
@@ -404,6 +469,7 @@ export async function runMaps({ argv, env, cwd, pictures, corrections: file, ope
     const maps = all.filter(({ isMap }) => isMap);
     const offered = maps.filter(({ shown, clean: isClean }) => shown && isClean);
     log(`Kept: ${count(all.length, 'picture')}, ${maps.length} of them maps. ${count(offered.length, 'map')} can be shown, ${offered.filter(isMarked).length} of them painted over.`);
+    walls.report();
     const lost = maps.filter((row) => !row.clean && !isOpen(row)).length;
     if (unpainted.size) log(`Not shown: ${count(unpainted.size, 'map')} with marks that could not all be painted over.`);
     if (lost) log(`${count(lost, 'map')} could not be made fit for players, and will not be shown.`);
@@ -417,6 +483,7 @@ export async function runMaps({ argv, env, cwd, pictures, corrections: file, ope
   } finally {
     for (const line of tokens.said()) log(line);
     await folder?.close().catch(() => {});
+    await letGo?.().catch(() => {});
     await connection?.close().catch(() => {});
   }
 }

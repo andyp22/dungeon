@@ -114,7 +114,8 @@ export function fakeRoll(formula: string, total: number, type?: string) {
 }
 
 function makeWall(data: { c: number[]; door?: number; ds?: number }) {
-  const wall = { id: newId('wall'), door: 0, ds: 0, ...data, update: vi.fn((changed: object) => later(() => void Object.assign(wall, changed))) };
+  const id = newId('wall');
+  const wall = { id, door: 0, ds: 0, ...data, toObject: () => ({ door: 0, ds: 0, ...data, _id: id }), update: vi.fn((changed: object) => later(() => void Object.assign(wall, changed))) };
   return wall;
 }
 
@@ -138,11 +139,16 @@ export function makeScene(changes: { name?: string; active?: boolean; blocks?: (
       later((): unknown[] => data.map(({ _id, ...made }) => {
         const kept = keepId && _id ? { id: _id as string } : {};
         if (type === 'Token') return addToken(scene as unknown as FoundryScene, { ...made, ...kept });
+        if (type === 'Wall') {
+          const wall = makeWall(made as { c: number[] }) as unknown as FoundryWall;
+          (scene.walls).set(wall.id, wall);
+          return wall;
+        }
         const drawing = { id: newId('drawing'), ...made, ...kept };
         (scene.drawings as Collection<{ id: string }>).set(drawing.id, drawing);
         return drawing;
       }))),
-    deleteEmbeddedDocuments: vi.fn((_type: string, ids: string[]) => later(() => ids.map((id) => (scene.tokens as unknown as Map<string, unknown>).delete(id)))),
+    deleteEmbeddedDocuments: vi.fn((type: string, ids: string[]) => later(() => ids.map((id) => ((type === 'Wall' ? scene.walls : scene.tokens) as unknown as Map<string, unknown>).delete(id)))),
     ...rest,
   };
   return scene;

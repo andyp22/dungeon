@@ -1,0 +1,145 @@
+import { createCanvas } from '@napi-rs/canvas';
+import { describe, expect, it, vi } from 'vitest';
+import type { DmProvider } from '../dm/providers/types';
+import { createFakeProvider } from '../dm/providers/fake';
+import type { FloorPlan } from './floor-plan';
+import { NO_MARKS, testRow } from './test-map';
+import type { MapRow } from './versions';
+import { createWalls } from './walls-run';
+
+const PLAN: FloorPlan = { inside: false, rooms: [], doors: [] };
+const SHOWN = { file: 'x', columns: 14, rows: 11, feet: 5, crop: [0, 0] as [number, number] };
+/** A map that players may see, with rooms on it. */
+const map = (hash: string, more: Partial<MapRow> = {}) => testRow(hash, { description: 'Rooms', print: 'ADJkljJk', clean: true, shown: SHOWN, ...more });
+const MARKED: Partial<MapRow> = { clean: false, shown: null, marks: [{ ...NO_MARKS, circles: [{ x: 1, y: 1, radius: 1 }] }] };
+
+/** Pictures whose names begin with the same letter are the same map. `broken` cannot be compared with any other. */
+function setUp(maps: MapRow[], { there = maps.map(({ hash }) => hash), pdf = [], broken = [], same = (a, b) => a[0] === b[0], stop = new AbortController() }: { stop?: AbortController;  there?: string[]; pdf?: string[]; broken?: string[]; same?: (a: string, b: string) => boolean } = {}) {
+  const rows = new Map(maps.map((row) => [row.hash, row]));
+  const found = new Map([...there.map((hash) => ({ hash })), ...pdf.map((hash) => ({ hash, at: {} }))].map((picture, i) => [picture.hash, { ...picture, number: i + 1, path: 'x' }]));
+  const provider: DmProvider = createFakeProvider(Array.from({ length: 9 }, () => [{ tool: 'record_plan', input: PLAN }]));
+  const failed = vi.fn();
+  const keep = (row: MapRow) => {
+    rows.set(row.hash, row);
+    return Promise.resolve();
+  };
+  const log = vi.fn();
+  const walls = createWalls({
+    rows, found, failed, log, save: keep, link: keep,
+    keepWalls: (row, made) => {
+      const shown = { ...row.shown! };
+      if (made) shown.walls = made;
+      else delete shown.walls;
+      return keep({ ...row, shown });
+    },
+    plain: () => Promise.resolve(createCanvas(100, 80)),
+    comparer: (picture) => (broken.includes(picture.hash) ? Promise.reject(new Error('x')) : Promise.resolve((other) => (broken.includes(other.hash) ? Promise.reject(new Error('x')) : Promise.resolve(same(picture.hash, other.hash))))),
+    isShown: (row) => row.used && row.isMap && row.clean && row.shown !== null,
+    squares: () => SHOWN,
+    versions: (row) => [row],
+    pixels: (row) => row.hash,
+    asking: () => ({ provider, model: 'm', signal: new AbortController().signal, recordUsage: () => {} }),
+    signal: stop.signal,
+  });
+  const open = async () => (await walls.places(true)).map(({ picture, shown }) => [picture.hash, ...shown]);
+  return { walls, rows, failed, log, open, planOf: (hash: string) => rows.get(hash)?.planOf };
+}
+
+describe('which maps are asked about', () => {
+  it('are those that nothing is known of, each once, with all of its versions', async () => {
+    const { open } = setUp([map('a1'), map('a2'), map('a3', MARKED), map('b1'), map('b2')], { pdf: ['b0'] });
+    // First what has marks, then a picture in a PDF that nobody looked at.
+    expect(await open()).toEqual([['a3', 'a1', 'a2'], ['b0', 'b1', 'b2']]);
+  });
+
+  it('are not those that an answer serves, which is known from then on', async () => {
+    const { open, planOf } = setUp([map('a1'), map('a2', { floorPlan: PLAN }), map('b1')]);
+    expect(await open()).toEqual([['b1', 'b1']]);
+    expect(planOf('a1')).toBe('a2');
+  });
+
+  it('are not versions of an answer whose picture is not there now', async () => {
+    const { open } = setUp([map('a1', { planOf: 'a2' }), map('a2', { floorPlan: PLAN, used: false })], { there: ['a1'] });
+    expect(await open()).toEqual([]);
+  });
+
+  it('are none that may be a version of one that is not there, unless another version tells', async () => {
+    const absent = map('a2', { floorPlan: PLAN, used: false });
+    const { open, planOf, log } = setUp([map('a1'), absent, map('b1', { width: 500 })], { there: ['a1', 'b1'] });
+    expect(await open()).toEqual([['b1', 'b1']]);
+    expect(planOf('a1')).toBeNull();
+    expect(log.mock.calls.join()).toMatch(/1 map was left out/);
+    const other = setUp([map('a1'), absent, map('a3', { planOf: 'a2' })], { there: ['a1', 'a3'] });
+    expect(await other.open()).toEqual([]);
+    expect(other.planOf('a1')).toBe('a2');
+  });
+
+  it('are none that could not be compared with an answer, but all others', async () => {
+    const answered = map('a2', { floorPlan: PLAN });
+    // The answer cannot be read, or the version.
+    for (const broken of ['a2', 'a1']) {
+      const { open, failed, planOf } = setUp([map('a1'), answered, map('b1', { width: 500 }), map('a3', { planOf: 'a2' }), map('c1', { floorPlan: PLAN, width: 500 })], { broken: [broken] });
+      expect(await open()).toEqual([['b1', 'b1']]);
+      expect(planOf('a1')).toBe(broken === 'a2' ? 'a2' : null);
+      expect(failed).toHaveBeenCalledOnce();
+    }
+  });
+
+  it('are left out alone if one cannot be compared with the others that are asked about', async () => {
+    const { open } = setUp([map('a1', MARKED), map('a2'), map('a3'), map('a4')], { broken: ['a3'] });
+    expect(await open()).toEqual([['a1', 'a2', 'a4']]);
+  });
+
+  it('are one also if two of them only match by a third', async () => {
+    const pairs = ['a1a2', 'a2a3'];
+    const same = (a: string, b: string) => pairs.includes(a + b) || pairs.includes(b + a);
+    expect(await setUp([map('a1', { width: 1_001 }), map('a2'), map('a3')], { same }).open()).toEqual([['a1', 'a1', 'a2', 'a3']]);
+  });
+
+  it('keep each answer with a version of their own', async () => {
+    // The picture in the PDF is only like the first, and the second is like that alone.
+    const same = (a: string, b: string) => [a, b].sort().join('') === 'a1p0';
+    const { walls, rows, planOf } = setUp([map('a1'), map('b1')], { pdf: ['p0', 'q0'], same });
+    const places = await walls.places(true);
+    expect(places.map(({ kept }) => kept)).toEqual(['a1', 'b1']);
+    expect(await walls.ask(places)).toBeUndefined();
+    expect([...rows.values()].map(({ floorPlan }) => floorPlan)).toEqual([PLAN, PLAN]);
+    expect([planOf('a1'), planOf('b1')]).toEqual([null, null]);
+  });
+});
+
+describe('the walls that are there', () => {
+  const walls = { of: 'a2', from: 'x', problem: 'leaks' as const };
+  const shown = { ...SHOWN, walls };
+
+  it('stay when nothing can be told of them now', async () => {
+    const maps = [map('a1', { planOf: 'a2', shown }), map('a2', { floorPlan: PLAN, used: false }), map('b1', { shown: { ...SHOWN, walls: { ...walls, of: 'b2' } } }), map('b2', { floorPlan: PLAN })];
+    const run = setUp(maps, { there: ['a1', 'b1', 'b2'], broken: ['b2'] });
+    await run.walls.places(false);
+    await run.walls.make();
+    expect(run.rows.get('a1')?.shown?.walls).toEqual(walls);
+    expect(run.rows.get('b1')?.shown?.walls).toMatchObject({ from: 'x' });
+  });
+
+  it('stay when the run is stopped while maps are compared', async () => {
+    const stop = new AbortController();
+    const same = (a: string, b: string) => {
+      stop.abort();
+      return a[0] === b[0];
+    };
+    // Nothing is known of the second yet, and its answer is still to be found.
+    const run = setUp([map('a1', { floorPlan: PLAN }), map('b1', { shown: { ...SHOWN, walls: { ...walls, of: 'b2' } } }), map('c1', { shown }), map('b2', { floorPlan: PLAN })], { stop, same });
+    await run.walls.places(false);
+    await run.walls.make();
+    expect(run.rows.get('b1')?.shown?.walls).toBeDefined();
+    expect(run.rows.get('c1')?.shown?.walls).toEqual(walls);
+  });
+
+  it('go when their answer is gone, and are made anew when it is another', async () => {
+    const run = setUp([map('a1', { planOf: 'a2', shown }), map('a2'), map('b1', { planOf: 'b2', shown }), map('b2', { floorPlan: PLAN })]);
+    await run.walls.places(false);
+    await run.walls.make();
+    expect(run.rows.get('a1')?.shown).toEqual(SHOWN);
+    expect(run.rows.get('b1')?.shown?.walls).toMatchObject({ of: 'b2', problem: 'no inside' });
+  });
+});

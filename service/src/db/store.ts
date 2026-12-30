@@ -11,6 +11,8 @@ import { type ChapterDetail, type ChapterPlan, type Clue, type Draft, type Encou
 import type { Agreement } from '../dm/campaign';
 import type { TokenCounts } from '../dm/providers/types';
 import type { AskedRoll, Verdict } from '../dm/rolls';
+import type { KnownOfMap } from '../maps/book-walls';
+import type { OfBook } from '../maps/library';
 import type { Database } from './client';
 import { type TurnKind, adventureFiles, adventureMaps, adventureSections, adventures, campaigns, chapters, clues, drawnMaps, encounters, events, gmNotes, mapFiles, mapWishes, npcs, places, playerActions, playerMessages, rollRequests, summaries, tokenUsage, toolCalls, turns } from './schema';
 
@@ -1084,12 +1086,27 @@ export function gameStore(db: Database, { worldId, userId }: ModuleClient) {
     drawnMaps: (): Promise<DrawnMap[]> =>
       db.select({ name: drawnMaps.name, spec: drawnMaps.spec, seed: drawnMaps.seed, layout: drawnMaps.layout }).from(drawnMaps).where(mine(drawnMaps)).orderBy(asc(drawnMaps.seq)),
 
-    /** The name of the copy of a map, made up the first time and the same ever after. */
-    async mapFile(hash: string, kind: string): Promise<string> {
-      await db.insert(mapFiles).values({ ...game, hash, file: `${randomBytes(16).toString('hex')}.${kind}` }).onConflictDoNothing({ target: [mapFiles.worldId, mapFiles.userId, mapFiles.hash] });
+    /** The name of the copy of a map, made up the first time and the same ever after. What is known of one of the book is kept with it. */
+    async mapFile(hash: string, kind: string, book?: OfBook): Promise<string> {
+      const about = book && { bookMap: book.map, known: book.known };
+      const target = [mapFiles.worldId, mapFiles.userId, mapFiles.hash];
+      const added = db.insert(mapFiles).values({ ...game, hash, file: `${randomBytes(16).toString('hex')}.${kind}`, ...about });
+      await (about ? added.onConflictDoUpdate({ target, set: about }) : added.onConflictDoNothing({ target }));
       const [row] = await db.select({ file: mapFiles.file }).from(mapFiles).where(mine(mapFiles, eq(mapFiles.hash, hash)));
       if (!row) throw new Error('The name of a map was not kept');
       return row.file;
+    },
+
+    /** What only the DM may know of the scene with that file, if it is of a map of the adventure that the campaign runs. */
+    async mapKnown(file: string): Promise<KnownOfMap | undefined> {
+      const [row] = await db
+        .select({ known: mapFiles.known })
+        .from(campaigns)
+        .innerJoin(adventures, eq(adventures.key, campaigns.book))
+        .innerJoin(adventureMaps, eq(adventureMaps.adventure, adventures.seq))
+        .innerJoin(mapFiles, and(eq(mapFiles.bookMap, adventureMaps.hash), mine(mapFiles)))
+        .where(mine(campaigns, eq(mapFiles.file, file)));
+      return row?.known ?? undefined;
     },
 
     /**

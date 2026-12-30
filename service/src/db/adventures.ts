@@ -2,9 +2,9 @@
  * The imported adventures. They belong to no game (see the schema), so every query here names its
  * adventure.
  */
-import { and, asc, eq, inArray, notInArray, isNotNull } from 'drizzle-orm';
+import { and, asc, eq, inArray, notInArray, isNotNull, sql } from 'drizzle-orm';
 import type { AdventureFile } from '../adventure/folder';
-import type { MapRow } from '../adventure/versions';
+import type { MapRow, Shown, ShownWalls } from '../adventure/versions';
 import { nameKey } from '../dm/plan';
 import type { Database } from './client';
 import { adventureFiles, adventureMaps, adventureSections, adventures } from './schema';
@@ -21,6 +21,16 @@ const AT_ONCE = 1_000;
 
 /** Postgres refuses a NUL, and in `jsonb` half of a pair of surrogates. */
 const storable = (text: string) => text.replaceAll('\u0000', '').toWellFormed();
+
+/** What is there stays when a map is saved again. */
+const KEPT = {
+  floorPlan: sql`coalesce(excluded.floor_plan, ${adventureMaps.floorPlan})`,
+  planOf: sql`coalesce(excluded.plan_of, ${adventureMaps.planOf})`,
+  shown: sql`case
+    when ${adventureMaps.shown} ? 'walls' and ${adventureMaps.shown}->'columns' = excluded.shown->'columns' and ${adventureMaps.shown}->'rows' = excluded.shown->'rows'
+    then jsonb_set(excluded.shown, '{walls}', ${adventureMaps.shown}->'walls')
+    else excluded.shown - 'walls' end`,
+};
 
 export function adventureStore(db: Database) {
   return {
@@ -88,10 +98,24 @@ export function adventureStore(db: Database) {
       return new Set(rows.flatMap(({ shown }) => shown?.file ?? []));
     },
 
-    /** In place of what was known of that picture. */
+    /**
+     * In place of what was known of that picture. But an answer that was paid for, and which one serves it, are never
+     * taken away. Nor are walls changed (`saveWalls` does), which only go with the squares that they are in.
+     */
     async saveMap(adventure: number, { hash, grid, ...map }: MapRow): Promise<void> {
-      const about = { ...map, place: storable(map.place), description: storable(map.description), grid: grid?.size ?? null, gridX: grid?.x ?? null, gridY: grid?.y ?? null };
-      await db.insert(adventureMaps).values({ adventure, hash, ...about }).onConflictDoUpdate({ target: [adventureMaps.adventure, adventureMaps.hash], set: about });
+      const floorPlan = map.floorPlan && { ...map.floorPlan, rooms: map.floorPlan.rooms.map((room) => ({ ...room, label: room.label === null ? null : storable(room.label) })) };
+      const about = { ...map, floorPlan, place: storable(map.place), description: storable(map.description), grid: grid?.size ?? null, gridX: grid?.x ?? null, gridY: grid?.y ?? null };
+      await db.insert(adventureMaps).values({ adventure, hash, ...about }).onConflictDoUpdate({ target: [adventureMaps.adventure, adventureMaps.hash], set: { ...about, ...KEPT } });
+    },
+
+    /** Gives a map walls, or takes them away, if it is still shown in those squares. */
+    async saveWalls(adventure: number, hash: string, walls: ShownWalls | null, { columns, rows }: Pick<Shown, 'columns' | 'rows'>): Promise<void> {
+      const clean = walls && 'rooms' in walls ? { ...walls, rooms: walls.rooms.map((room) => ({ ...room, label: storable(room.label) })) } : walls;
+      const { shown } = adventureMaps;
+      await db
+        .update(adventureMaps)
+        .set({ shown: clean ? sql`jsonb_set(${shown}, '{walls}', ${JSON.stringify(clean)}::jsonb)` : sql`${shown} - 'walls'` })
+        .where(and(eq(adventureMaps.adventure, adventure), eq(adventureMaps.hash, hash), sql`${shown} @> ${JSON.stringify({ columns, rows })}::jsonb`));
     },
   };
 }

@@ -12,6 +12,7 @@ import { loadTestDatabaseUrl } from '../src/config';
 import { adventureStore } from '../src/db/adventures';
 import { migrateDatabase } from '../src/db/migrate';
 import { gameStore } from '../src/db/store';
+import type { KnownOfMap } from '../src/maps/book-walls';
 import { openEmptyTestDatabase } from './database';
 
 let connection: Awaited<ReturnType<typeof openEmptyTestDatabase>>;
@@ -215,6 +216,33 @@ describe('the adventure of a game', () => {
     expect(await game().bookMaps()).toEqual(['m1', 'm3'].map((hash) => ({ hash, place: 'A mill', description: 'By a river', gridDrawn: true, shown: SHOWN })));
     expect(await maps(others[0])).toEqual(['m2']);
     expect(await maps(others[1])).toEqual([]);
+  });
+
+  it('tells what the DM may know of the scene of one of its maps, and only the game that made the scene and runs it', async () => {
+    const other = { worldId: 'w', userId: 'other' } as const;
+    const room = (label: string): KnownOfMap => ({ secretDoors: [], rooms: [{ label, middle: { col: 1, row: 1 } }] });
+    const [known, more] = [room('1'), room('2')];
+    await store().saveMap((await store().find('Tale')) ?? 0, map('m1', { shown: SHOWN, clean: true }));
+    await startCampaign('Tale');
+    await startCampaign('Tale', other);
+    const file = await game().mapFile('scene', 'webp', { map: 'm1', known });
+    expect(await game().mapKnown(file)).toEqual(known);
+    expect(await game(other).mapKnown(file)).toBeUndefined();
+    expect(await game().mapKnown('other.webp')).toBeUndefined();
+    // The name stays, and what is known of it can have got better.
+    expect(await game().mapFile('scene', 'webp', { map: 'm1', known: more })).toBe(file);
+    expect(await game().mapFile('scene', 'webp')).toBe(file);
+    expect(await game().mapKnown(file)).toEqual(more);
+    // Not of a map of another adventure, nor of one that was not of a book.
+    expect(await game().mapKnown(await game().mapFile('third', 'webp', { map: 'elsewhere', known }))).toBeUndefined();
+    expect(await game().mapKnown(await game().mapFile('plain', 'webp'))).toBeUndefined();
+  });
+
+  it('keeps where the rooms and doors of a map are, without what Postgres refuses', async () => {
+    const tale = (await store().find('Tale')) ?? 0;
+    const floorPlan = { inside: true, rooms: [{ outline: [{ x: 1, y: 2.5 }], outdoors: false, label: '1\0', plan: 1 }, { outline: [], outdoors: true, label: null, plan: 2 }], doors: [] };
+    await store().saveMap(tale, map('m1', { floorPlan }));
+    expect(await store().maps(tale)).toMatchObject([{ floorPlan: { ...floorPlan, rooms: [{ label: '1' }, { label: null }] } }]);
   });
 
   it('stays when it is imported again', async () => {

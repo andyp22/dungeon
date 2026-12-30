@@ -1,4 +1,4 @@
-import { ABILITIES, COINS, SKILLS, type ActionEvent, type Character, type ChatEvent, type Command, type CommandResult, type Creature, type Fight, LIMITS, type RollResultEvent } from '@dungeon/shared';
+import { ABILITIES, COINS, SKILLS, type ActionEvent, type Character, type ChatEvent, type Command, type CommandResult, type Creature, type Fight, type MapScene, LIMITS, type RollResultEvent } from '@dungeon/shared';
 import { sql } from 'drizzle-orm';
 import { writeFileSync } from 'node:fs';
 import { join } from 'node:path';
@@ -73,15 +73,23 @@ function fakeTable() {
   const results = new Map<string, unknown>();
   let hp = 12;
   let fight: Fight | null = null;
+  let map: MapScene | null = null;
   const apply = (command: Command, game: ModuleClient): unknown => {
     switch (command.name) {
       case 'post_chat':
         posts.push({ game, id: command.id, text: command.args.text, to: command.args.to });
         return { messageId: 'posted0000000001' };
       case 'activate_scene':
+        if ('map' in command.args) map = command.args.map;
         return { id: 'scene00000000001', name: 'Map 000000' };
+      case 'reveal_door': {
+        const { args } = command;
+        if (!('door' in args) || !map) throw new Error('no such door');
+        map.walls.push({ c: args.door, kind: 'door' });
+        return { at: { col: 1, row: 1 }, locked: false };
+      }
       case 'read_scene':
-        return { scene: null, scenes: [], creatures: CREATURES, leftOut: 0, fight };
+        return { scene: map && { id: 'scene00000000001', name: 'Map 000000', columns: 20, rows: 10, perSquare: 5, units: 'ft', map: map.file, secretDoors: [], lockedDoors: [], doors: map.walls.filter(({ kind }) => kind === 'door').map(({ c }) => c) }, scenes: [], creatures: CREATURES, leftOut: 0, fight };
       case 'use_item':
         return USED;
       case 'next_turn': {
@@ -525,6 +533,32 @@ describe('a world with no campaign', () => {
       expect(table.applied.filter(({ name }) => name === 'activate_scene').map(({ args }) => args)).toMatchObject([{ map: { width: 1_440, height: 720, gridSize: 72, feet: 10 } }]);
       expect(JSON.stringify(table.execute.mock.calls)).not.toMatch(/SECRET|1{16}/);
       expect(logged()).not.toContain('SECRET');
+    });
+
+    it('has its secret doors kept from Foundry until one is found, on a map with walls', async () => {
+      const adventures = adventureStore(connection.db);
+      await adventures.replace('Tale', [{ path: 'book.pdf', hash: file, role: 'book', pages: 1, sections: [section] }]);
+      const walls = { of: 'x', from: 'x', lines: [[1, 1, 9, 1], [9, 1, 9, 5]] as [number, number, number, number][], doors: [], secrets: [{ open: [[9, 1, 9, 2]] as [number, number, number, number][], add: [], door: [9.5, 1, 9.5, 2] as [number, number, number, number] }], rooms: [{ label: '7', at: { col: 3, row: 2 } }] };
+      await adventures.saveMap((await adventures.find('Tale')) ?? 0, testRow('1'.repeat(64), { clean: true, shown: { file: `${'1'.repeat(64)}.png`, columns: 20, rows: 10, feet: 10, crop: [0, 0], walls } }));
+      await connection.db.insert(campaigns).values({ ...GAME, agreement, book: 'tale' });
+      const maps = createMaps({ folder: folder(), bookFolder: folder({ [`${'1'.repeat(64)}.png`]: png(1_440, 720) }), foundryData: folder({ 'Data/keep': '' }) });
+      const find = { tool: 'reveal_secret_door', input: { door: '' } };
+      const read = { tool: 'read_scene', input: {} };
+      const { provider, answers } = listening([[{ tool: 'activate_scene', input: { map: `book:${'1'.repeat(16)}` } }, read, { text: 'A hall.' }], [find, read, { text: 'A door!' }]]);
+      const { dm } = start(provider, { maps });
+      await dm.receive(chat('In we go'), GAME);
+      await posted(1);
+      const [, seen] = answers as { content: { scene: { secretDoors: { id: string; at: object }[]; rooms: object[] } } }[];
+      expect(seen?.content.scene).toMatchObject({ secretDoors: [{ at: { col: 9, row: 1 } }], rooms: [{ label: '7', middle: { col: 3, row: 2 } }] });
+      expect(table.applied.find(({ name }) => name === 'activate_scene')?.args).toMatchObject({ map: { walls: [{ kind: 'wall' }, { kind: 'wall' }] } });
+      expect(JSON.stringify(table.execute.mock.calls)).not.toMatch(/secret|"7"|684/i);
+
+      find.input.door = seen?.content.scene.secretDoors[0]?.id ?? '';
+      await dm.receive(chat('I search the wall'), GAME);
+      await posted(2);
+      expect(answers.slice(2)).toMatchObject([{ isError: false }, { isError: false, content: { scene: { secretDoors: [] } } }]);
+      expect(table.applied.filter(({ name }) => name === 'reveal_door').map(({ args }) => args)).toEqual([{ sceneId: 'scene00000000001', open: [[648, 72, 648, 144]], add: [], door: [684, 72, 684, 144] }]);
+      expect(logged()).not.toMatch(/secret/i);
     });
 
     it('is not offered to a campaign that runs none', async () => {
