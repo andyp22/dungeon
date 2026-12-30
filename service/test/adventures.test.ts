@@ -10,6 +10,8 @@ import { textPdf } from '../src/adventure/test-pdf';
 import { loadTestDatabaseUrl } from '../src/config';
 import { adventureStore } from '../src/db/adventures';
 import { migrateDatabase } from '../src/db/migrate';
+import { campaigns } from '../src/db/schema';
+import { gameStore } from '../src/db/store';
 import { openEmptyTestDatabase } from './database';
 
 let connection: Awaited<ReturnType<typeof openEmptyTestDatabase>>;
@@ -19,7 +21,7 @@ beforeAll(async () => {
 });
 afterAll(() => connection.close());
 beforeEach(async () => {
-  await connection.db.execute(sql`truncate adventures cascade`);
+  await connection.db.execute(sql`truncate adventures, campaigns cascade`);
 });
 
 const section = (title: string, more: Partial<Section> = {}): Section => ({ title, above: [], also: [], page: 1, lastPage: 1, text: `About ${title}.`, ...more });
@@ -91,6 +93,57 @@ describe('adventureStore', () => {
     const many = Array.from({ length: 12_000 }, (_, i) => section(`S${i}`));
     await store().replace('Tale', [file('book.pdf', 'h1', many, 'book')]);
     expect(await rows(sql`select count(*)::int as n from adventure_sections`)).toEqual([{ n: 12_000 }]);
+  });
+});
+
+describe('the adventure of a game', () => {
+  const OURS = { worldId: 'w', userId: 'u' };
+  const game = (of = OURS) => gameStore(connection.db, of);
+  const campaign = (of = OURS) =>
+    connection.db.insert(campaigns).values({ ...of, agreement: { setting: 's', play: 'p', leaveOut: 'nothing', length: 'l', character: 'c', companions: 'none' } });
+  const read = async (of = OURS) => (await game(of).bookSections()).map(({ file, number, title }) => `${file}/${number}/${title}`);
+
+  beforeEach(async () => {
+    await store().replace('Tale', [
+      file('a-extra.pdf', 'h2', [section('Extra')]),
+      file('book.pdf', 'h1', [section('One', { above: ['Part'], also: ['Uno'], page: 3, lastPage: 4 }), section('Two')], 'book'),
+    ]);
+    await store().replace('Saga', [file('saga.pdf', 'h3', [section('Elsewhere')], 'book')]);
+  });
+
+  it('is read through the campaign, the book first, with where each section comes from', async () => {
+    await campaign();
+    expect(await game().useAdventure(' TALE ')).toBe(true);
+    expect(await game().campaign()).toMatchObject({ book: true });
+    expect(await read()).toEqual(['h1/1/One', 'h1/2/Two', 'h2/1/Extra']);
+    expect((await game().bookSections())[0]).toEqual({ file: 'h1', role: 'book', number: 1, title: 'One', above: ['Part'], also: ['Uno'], page: 3, lastPage: 4, text: 'About One.' });
+  });
+
+  it('is nothing without a campaign, or for one that runs none', async () => {
+    expect(await game().useAdventure('Tale')).toBe(false);
+    expect(await read()).toEqual([]);
+    await campaign();
+    expect(await game().campaign()).toMatchObject({ book: false });
+    expect(await read()).toEqual([]);
+  });
+
+  it('is only that of the same world and user', async () => {
+    const others = [{ worldId: 'w', userId: 'other' }, { worldId: 'other', userId: 'u' }];
+    await campaign();
+    for (const other of others) await campaign(other);
+    await game().useAdventure('Tale');
+    await game(others[0]).useAdventure('Saga');
+    expect(await read()).toHaveLength(3);
+    expect(await read(others[0])).toEqual(['h3/1/Elsewhere']);
+    expect(await read(others[1])).toEqual([]);
+  });
+
+  it('must be one that was imported, and stays when it is imported again', async () => {
+    await campaign();
+    expect(await game().useAdventure('Nothing')).toBe(false);
+    await game().useAdventure('Tale');
+    await store().replace('tale', [file('book.pdf', 'h9', [section('Anew')], 'book')]);
+    expect(await read()).toEqual(['h9/1/Anew']);
   });
 });
 

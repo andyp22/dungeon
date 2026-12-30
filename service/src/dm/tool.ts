@@ -44,7 +44,7 @@ export type Asked = {
 export type Look = <Name extends CommandName>(name: Name, args: CommandArgs<Name>) => Promise<CommandData<Name>>;
 
 /** What a tool may read of the records, all of the same game, and of the map library. */
-export type Records = Pick<GameStore, 'plan' | 'places'> & { maps: Pick<Maps, 'search' | 'has' | 'rooms'> };
+export type Records = Pick<GameStore, 'plan' | 'places' | 'bookSections'> & { maps: Pick<Maps, 'search' | 'has' | 'rooms'> };
 
 /** The fields that name creatures, one or a list, and who may be named. They are found before the tool runs. */
 type Refs = Record<string, 'any' | 'party' | 'player'>;

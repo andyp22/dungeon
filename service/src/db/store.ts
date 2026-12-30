@@ -3,6 +3,7 @@ import type { Fight, PlayerAction, RollData, RollLacks, Square } from '@dungeon/
 import { randomBytes } from 'node:crypto';
 import { type SQL, and, asc, desc, eq, gt, gte, inArray, isNotNull, isNull, ne, or, sql } from 'drizzle-orm';
 import type { PgColumn } from 'drizzle-orm/pg-core';
+import type { BookSection } from '../adventure/reading';
 import type { ModuleClient } from '../bridge/server';
 import { current, fightKey, roundBefore, roundOf, waitsForPlayer } from '../dm/fight';
 import { type ChapterDetail, type ChapterPlan, type Clue, type Draft, type Encounter, type Goal, type Outline, type PaintShape, type Plan, emptyDraft, nameKey } from '../dm/plan';
@@ -10,7 +11,7 @@ import type { Agreement } from '../dm/campaign';
 import type { TokenCounts } from '../dm/providers/types';
 import type { AskedRoll, Verdict } from '../dm/rolls';
 import type { Database } from './client';
-import { type TurnKind, campaigns, chapters, clues, drawnMaps, encounters, events, gmNotes, mapFiles, mapWishes, npcs, places, playerActions, playerMessages, rollRequests, summaries, tokenUsage, toolCalls, turns } from './schema';
+import { type TurnKind, adventureFiles, adventureSections, adventures, campaigns, chapters, clues, drawnMaps, encounters, events, gmNotes, mapFiles, mapWishes, npcs, places, playerActions, playerMessages, rollRequests, summaries, tokenUsage, toolCalls, turns } from './schema';
 
 /** What waits beyond this is left to the next turn. */
 export const MESSAGES_PER_TURN = 20;
@@ -134,6 +135,8 @@ export interface Campaign {
   planRequested: boolean;
   /** There is a plan. */
   planned: boolean;
+  /** It runs an imported adventure. */
+  book: boolean;
 }
 
 /** A plan as it is kept. */
@@ -918,9 +921,31 @@ export function gameStore(db: Database, { worldId, userId }: ModuleClient) {
     },
 
     async campaign(): Promise<Campaign | null> {
-      const [row] = await db.select({ agreement: campaigns.agreement, planRequestedAt: campaigns.planRequestedAt, goal: campaigns.goal }).from(campaigns).where(mine(campaigns));
-      return row ? { agreement: row.agreement, planRequested: row.planRequestedAt !== null, planned: row.goal !== null } : null;
+      const [row] = await db.select({ agreement: campaigns.agreement, planRequestedAt: campaigns.planRequestedAt, goal: campaigns.goal, book: campaigns.book }).from(campaigns).where(mine(campaigns));
+      return row ? { agreement: row.agreement, planRequested: row.planRequestedAt !== null, planned: row.goal !== null, book: row.book !== null } : null;
     },
+
+    /** Has the campaign run the imported adventure of this name. False, and nothing changes, if there is no campaign or no such adventure. */
+    async useAdventure(name: string): Promise<boolean> {
+      const [adventure] = await db.select({ key: adventures.key }).from(adventures).where(eq(adventures.key, nameKey(storable(name))));
+      if (!adventure) return false;
+      const set = await db.update(campaigns).set({ book: adventure.key }).where(mine(campaigns)).returning({ seq: campaigns.seq });
+      return set.length > 0;
+    },
+
+    /** The sections of the adventure that the campaign runs, the book first. None if it runs none. */
+    bookSections: (): Promise<BookSection[]> =>
+      db
+        .select({
+          file: adventureFiles.hash, role: adventureFiles.role, number: adventureSections.number, title: adventureSections.title, above: adventureSections.above,
+          also: adventureSections.also, page: adventureSections.page, lastPage: adventureSections.lastPage, text: adventureSections.text,
+        })
+        .from(campaigns)
+        .innerJoin(adventures, eq(adventures.key, campaigns.book))
+        .innerJoin(adventureFiles, eq(adventureFiles.adventure, adventures.seq))
+        .innerJoin(adventureSections, eq(adventureSections.file, adventureFiles.seq))
+        .where(mine(campaigns))
+        .orderBy(sql`${adventureFiles.role} <> 'book'`, asc(adventureFiles.path), asc(adventureSections.number)),
 
     /** What has been saved of a plan that is not finished. */
     async planDraft(): Promise<Draft> {

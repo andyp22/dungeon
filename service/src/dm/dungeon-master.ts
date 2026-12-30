@@ -39,6 +39,9 @@ export const MAPS_WANTED = 'If you like, maps for it can be painted first: run /
 const OF_A_NEW_CAMPAIGN = { task: 'the campaign', planning: PLANNING, planned: PLANNED, failed: PLAN_FAILED };
 const OF_THE_NEXT_CHAPTER = { task: 'the next chapter', planning: NEXT_PLANNING, planned: NEXT_PLANNED, failed: NEXT_PLAN_FAILED };
 
+/** Only for a campaign that runs an imported adventure. */
+const BOOK_TOOLS = [{ name: 'search_adventure' }, { name: 'read_adventure' }];
+
 /** A failure in words of the service's own, which can be logged even where an error may quote a secret. */
 class Plain extends Error {}
 
@@ -210,8 +213,9 @@ export function createDungeonMaster({ storeFor, provider, model, planModel = mod
       });
       const executor = createToolExecutor({ turn, store, maps: mapsOf(store), command, signal, timing, earlier: steps, hold, onFatal: fail });
       const built = buildContext({ agreement: campaign?.agreement, plan: saved, planning: campaign?.planRequested, turn, fight, companions, elsewhere, settled, twice, history, notes, npcs, places, summaries, steps });
-      // A tool is paid for only while it can be used: session zero's, the one that asks again for a plan, and those of a plan.
-      const without = (...left: { name: string }[]) => TOOLS.filter(({ name }) => !left.some((tool) => tool.name === name));
+      // A tool is paid for only while it can be used: session zero's, the one that asks again for a plan, those of a plan, and those of an imported adventure.
+      const unused = campaign?.book ? [] : BOOK_TOOLS;
+      const without = (...left: { name: string }[]) => TOOLS.filter(({ name }) => ![...left, ...unused].some((tool) => tool.name === name));
       const startCampaign = { name: 'start_campaign' };
       const planCampaign = { name: 'plan_campaign' };
       const now = saved?.chapters.find(({ ending }) => ending === null);

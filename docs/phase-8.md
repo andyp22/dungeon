@@ -67,7 +67,7 @@ Each step test first. Branch `feat/pdf-import`, one pull request.
 1. Study the files. *Done.*
 2. Text extraction, number repair and sections, on made-up PDFs. *Done.*
 3. Storage, the import command, README. *Done.*
-4. `search_adventure` and `read_adventure`.
+4. `search_adventure` and `read_adventure`. *Done.* Sections of the other documents are attached to the book's by their titles and headings.
 5. Session zero, preparation and play instructions.
 6. Image input for the providers; maps as scenes, including the trial of painting out.
 7. Monsters from the book.

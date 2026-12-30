@@ -130,7 +130,7 @@ lookups.push({
   description: searchMaps.description,
   schema: searchMaps.schema,
   // It reads the library alone.
-  run: async ({ maps }, input) => ({ value: await searchMaps.run({ maps, plan: () => Promise.resolve(null), places: () => Promise.resolve([]) }, input) }),
+  run: async ({ maps }, input) => ({ value: await searchMaps.run({ maps, plan: () => Promise.resolve(null), places: () => Promise.resolve([]), bookSections: () => Promise.resolve([]) }, input) }),
 });
 
 const chapterTools: readonly PlanTool[] = [

@@ -634,13 +634,13 @@ describe('a campaign', () => {
   it('is not there until it is started, and then asks to be planned', async () => {
     expect(await store.campaign()).toBeNull();
     expect(await start('a')).toBe(true);
-    expect(await gameStore(connection.db, GAME).campaign()).toEqual({ agreement, planRequested: true, planned: false });
+    expect(await gameStore(connection.db, GAME).campaign()).toEqual({ agreement, planRequested: true, planned: false, book: false });
   });
 
   it('is the only one: a second changes nothing', async () => {
     await start('a');
     expect(await start('b', { ...agreement, setting: 'Desert' })).toBe(false);
-    expect(await store.campaign()).toEqual({ agreement, planRequested: true, planned: false });
+    expect(await store.campaign()).toEqual({ agreement, planRequested: true, planned: false, book: false });
     expect(await rows('campaigns')).toBe(1);
   });
 
@@ -714,7 +714,7 @@ describe('the plan of a campaign', () => {
     await store.savePlanDraft(id, plan);
     expect(await store.finishPlan(id, plan)).toBe(true);
     expect(await store.finishPlan(id, { ...plan, goal: { ...plan.goal, aim: 'Other' } })).toBe(false);
-    expect(await store.campaign()).toEqual({ agreement, planRequested: false, planned: true });
+    expect(await store.campaign()).toEqual({ agreement, planRequested: false, planned: true, book: false });
     expect(await gameStore(connection.db, GAME).plan()).toEqual({
       goal: plan.goal,
       outline: { truth: 'Truth', opponent: 'Opponent', opponentAim: 'More' },
@@ -761,7 +761,7 @@ describe('the plan of a campaign', () => {
     const { id } = await wanted();
     await store.savePlanDraft(id, plan);
     expect(await store.failPlan(id, 'No plan.')).toBe('No plan.');
-    expect(await store.campaign()).toEqual({ agreement, planRequested: false, planned: false });
+    expect(await store.campaign()).toEqual({ agreement, planRequested: false, planned: false, book: false });
     await store.finishTurn(id);
     expect(await store.openTurn()).toBeNull();
 

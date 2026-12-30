@@ -216,6 +216,8 @@ export const campaigns = pgTable('campaigns', {
   draft: jsonb('draft').$type<Draft>(),
   /** The campaign is planned, and no turn has opened its first scene yet. */
   openingDue: boolean('opening_due').notNull().default(false),
+  /** The `key` of the imported adventure that the campaign runs, if it runs one. All a game reaches of those tables goes by this. */
+  book: text('book'),
   createdAt: createdAt(),
 }, (t) => [unique('campaigns_once').on(t.worldId, t.userId)]);
 

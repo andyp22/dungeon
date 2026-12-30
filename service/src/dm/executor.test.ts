@@ -38,9 +38,39 @@ const json = ({ content }: { content: string }) => JSON.parse(content) as Record
 it('offers the tools of this phase', () => {
   expect(TOOLS.map(({ name }) => name).sort()).toEqual([
     'activate_scene', 'add_gm_note', 'apply_damage', 'complete_chapter', 'create_companion', 'create_map', 'end_combat', 'find_clue', 'grant_reward', 'heal', 'list_compendiums', 'move_token', 'next_turn',
-    'pause_fight', 'plan_campaign', 'rate_encounter', 'read_characters', 'read_compendium', 'read_creature', 'read_encounter', 'read_place', 'read_scene', 'remove_monsters', 'request_roll', 'rest_companion', 'reveal_label', 'reveal_secret_door', 'roll_npc', 'roll_table', 'save_place', 'search_compendium', 'search_maps', 'set_condition',
+    'pause_fight', 'plan_campaign', 'rate_encounter', 'read_adventure', 'read_characters', 'read_compendium', 'read_creature', 'read_encounter', 'read_place', 'read_scene', 'remove_monsters', 'request_roll', 'rest_companion', 'reveal_label', 'reveal_secret_door', 'roll_npc', 'roll_table', 'save_place', 'search_adventure', 'search_compendium', 'search_maps', 'set_condition',
     'spawn_tokens', 'start_campaign', 'start_combat', 'unlock_door', 'update_npc', 'use_item',
   ]);
+});
+
+describe('the imported adventure', () => {
+  const file = 'ab'.repeat(32);
+  const section = { file, role: 'book' as const, number: 4, title: 'The Gate', above: [], also: [], page: 2, lastPage: 2, text: 'A made-up gate.' };
+  const ref = `${file.slice(0, 12)}:4`;
+
+  it('is searched and read from the records, with nothing sent to Foundry and nothing kept', async () => {
+    store.book = [section];
+    const { call } = executor();
+    expect(json(await call('search_adventure', { query: 'gate' }))).toMatchObject({ hits: [{ section: ref, title: 'The Gate' }], total: 1 });
+    expect(json(await call('read_adventure', { section: ref }))).toMatchObject({ text: 'A made-up gate.', page: 1, pages: 1 });
+    expect(foundry.execute).not.toHaveBeenCalled();
+    expect(store.rows).toEqual([]);
+    expect(store.events).toEqual([]);
+  });
+
+  it('is none when the campaign runs none', async () => {
+    const answer = await executor().call('search_adventure', { query: 'gate' });
+    expect(answer.isError).toBe(true);
+    expect(answer.content).toMatch(/no imported adventure/);
+    expect(onFatal).not.toHaveBeenCalled();
+  });
+
+  it.each(['search_adventure', 'read_adventure'])('cannot be named by the model with %s', async (name) => {
+    store.book = [section];
+    const answer = await executor().call(name, { query: 'gate', section: ref, adventure: 'Another' });
+    expect(answer.isError).toBe(true);
+    expect(answer.content).toMatch(/Unrecognized key[^\n]*adventure/);
+  });
 });
 
 describe('a tool call', () => {

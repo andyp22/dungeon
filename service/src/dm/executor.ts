@@ -20,7 +20,7 @@ export interface Table {
   turn: Pick<Turn, 'id' | 'privateTo' | 'fight'>;
   store: Pick<
     GameStore,
-    'runStep' | 'openStep' | 'openSteps' | 'closeStep' | 'dropStep' | 'addRollRequest' | 'rollPosted' | 'rollStatus' | 'spentFor' | 'closeRoll' | 'takeActions' | 'actionsFor' | 'settledInRound' | 'exchanges' | 'plan' | 'places' | 'mapFile' | 'drawnMaps'
+    'runStep' | 'openStep' | 'openSteps' | 'closeStep' | 'dropStep' | 'addRollRequest' | 'rollPosted' | 'rollStatus' | 'spentFor' | 'closeRoll' | 'takeActions' | 'actionsFor' | 'settledInRound' | 'exchanges' | 'plan' | 'places' | 'bookSections' | 'mapFile' | 'drawnMaps'
   >;
   /** The map library, if there is one. */
   maps?: Pick<Maps, 'search' | 'has' | 'rooms' | 'scene'> | undefined;
@@ -216,7 +216,7 @@ export function createToolExecutor({ onFatal, hold, earlier, ...table }: Table &
     onFatal(error);
     return refuse('The turn has ended.');
   };
-  const records = () => ({ plan: () => store.plan(), places: (limit: number) => store.places(limit), maps: table.maps ?? NO_MAPS });
+  const records = () => ({ plan: () => store.plan(), places: (limit: number) => store.places(limit), bookSections: () => store.bookSections(), maps: table.maps ?? NO_MAPS });
   const look: Look = async (name, args) => {
     const answer = await command(`look-${randomUUID()}`, name, args);
     if (answer.ok) return answer.data;

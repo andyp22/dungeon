@@ -1,5 +1,6 @@
 import type { Command, CommandResult, Creature, Fight, MapScene, Place, RollData, RollLacks } from '@dungeon/shared';
 import { vi } from 'vitest';
+import type { BookSection } from '../adventure/reading';
 import { type Maps, MapProblem, type NameFor } from '../maps/library';
 import type { Agreement } from './campaign';
 import type { DoneAction, DrawnMap, Exchange, GameChanges, GameEvent, Npc, KnownPlace, OpenStep, SavedPlan, SettledStep, Step } from '../db/store';
@@ -56,6 +57,9 @@ export function memory() {
     saved: null as SavedPlan | null,
     plan: vi.fn(() => Promise.resolve(store.saved)),
     places: (limit: number) => Promise.resolve(places.slice(-limit)),
+    /** Of the imported adventure that the campaign runs, if it runs one. */
+    book: [] as BookSection[],
+    bookSections: () => Promise.resolve(store.book),
     mapFile: vi.fn((_hash: string, kind: string) => Promise.resolve(`${'0'.repeat(32)}.${kind}`)),
     found: [] as string[],
     drawn: [] as DrawnMap[],

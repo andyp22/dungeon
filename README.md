@@ -134,7 +134,7 @@ To judge the look without playing, `npm run maps:sample` draws made-up dungeons 
 
 ### 10. Import an adventure from PDFs (optional)
 
-This is not finished: the adventure is stored, but the DM cannot read it yet.
+This is not finished: the adventure is stored and the DM has the tools to search and read it, but there is no way yet to choose it for a campaign, so nothing changes in play.
 
 If you have an adventure as PDF files, put them in one folder under `reference/` (not committed) and, with the database up (`npm run db:up`), run:
 

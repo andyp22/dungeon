@@ -4,14 +4,16 @@ import { writeFileSync } from 'node:fs';
 import { join } from 'node:path';
 import { afterAll, afterEach, beforeAll, beforeEach, describe, expect, it, vi } from 'vitest';
 import type { ModuleClient } from '../src/bridge/server';
+import { adventureStore } from '../src/db/adventures';
 import { migrateDatabase } from '../src/db/migrate';
+import { campaigns } from '../src/db/schema';
 import { type GameStore, gameStore } from '../src/db/store';
 import { ENDED_UNTOLD, GAVE_UP, LOST, MAPS_WANTED, NEXT_PLANNED, NEXT_PLANNING, NEXT_PLAN_FAILED, NOTHING_YET, PLANNED, PLANNING as NOTICE, PLAN_FAILED, createDungeonMaster } from '../src/dm/dungeon-master';
 import { type FakeStep, createFakeProvider } from '../src/dm/providers/fake';
 import type { MemoryLimits } from '../src/dm/memory';
 import { ADVENTURE_GOAL, ADVENTURE_PLAN, NEXT_PLAN_PROMPT, NEXT_PLAN_TOOLS, PLAN_PROMPT, PLAN_TOOLS } from '../src/dm/planner';
 import { FROM_ADVENTURE, FROM_PLAN, NO_PLAN, SESSION_ZERO, SYSTEM_PROMPT } from '../src/dm/prompt';
-import type { DmProvider } from '../src/dm/providers/types';
+import type { DmProvider, ToolOutcome } from '../src/dm/providers/types';
 import { openEmptyTestDatabase } from './database';
 import { mapLibrary } from '../src/dm/fakes';
 import { folder, png } from '../src/maps/fixtures';
@@ -131,7 +133,7 @@ beforeAll(async () => {
 });
 afterAll(() => connection.close());
 beforeEach(async () => {
-  await connection.db.execute(sql`truncate turns, player_messages, tool_calls, gm_notes, token_usage, roll_requests, player_actions, events, npcs, summaries, campaigns, chapters, encounters, clues, map_files, map_wishes, drawn_maps`);
+  await connection.db.execute(sql`truncate turns, player_messages, tool_calls, gm_notes, token_usage, roll_requests, player_actions, events, npcs, summaries, campaigns, chapters, encounters, clues, map_files, map_wishes, drawn_maps, adventures cascade`);
   table = fakeTable();
   log.mockClear();
 });
@@ -334,7 +336,7 @@ describe('a world with no campaign', () => {
     for (const request of requests.slice(0, 2)) {
       expect(request.system).toContain(SESSION_ZERO);
       expect(offered(request)).toBe(true);
-      for (const name of ['plan_campaign', ...PLAY_FROM_PLAN]) expect(offered(request, name)).toBe(false);
+      for (const name of ['plan_campaign', 'search_adventure', 'read_adventure', ...PLAY_FROM_PLAN]) expect(offered(request, name)).toBe(false);
     }
     expect(requests[4]?.system).toBe(PLANNED_SYSTEM);
     expect(requests[4] && offered(requests[4])).toBe(false);
@@ -351,7 +353,7 @@ describe('a world with no campaign', () => {
     expect(table.said()).toEqual([['Agreed.'], [NOTICE], [PLANNED], ['The marsh stinks.']]);
     expect(requests[1]?.context).toMatch(/Already done in this turn[\s\S]*start_campaign/);
     expect(requests[1] && offered(requests[1])).toBe(false);
-    expect(await campaign()).toEqual({ agreement, planRequested: false, planned: true });
+    expect(await campaign()).toEqual({ agreement, planRequested: false, planned: true, book: false });
   });
 
   it('chooses a map of the library while it plans, and puts it on the table in play', async () => {
@@ -432,6 +434,57 @@ describe('a world with no campaign', () => {
     expect(requests[1]?.system).toBe(`${PLAN_PROMPT}\n\n${ADVENTURE_PLAN}\n${ADVENTURE_GOAL}`);
     expect(requests[1]?.context).toContain(adventure);
     expect(requests[2]?.system).toBe(`${PLANNED_SYSTEM}\n\n${FROM_ADVENTURE}`);
+  });
+
+  describe('an imported adventure', () => {
+    const file = 'ab'.repeat(32);
+    const section = { title: 'SECRET gate', above: [], also: [], page: 1, lastPage: 1, text: 'SECRET words' };
+    const BOOK_TOOLS = ['search_adventure', 'read_adventure'];
+    const read = [{ tool: 'search_adventure', input: { query: 'gate' } }, { tool: 'read_adventure', input: { section: `${file.slice(0, 12)}:1` } }, { text: 'A gate stands there.' }];
+
+    async function underWay(book: boolean) {
+      await adventureStore(connection.db).replace('Tale', [{ path: 'book.pdf', hash: file, role: 'book', pages: 1, sections: [section] }]);
+      await connection.db.insert(campaigns).values({ ...GAME, agreement });
+      if (book) await store().useAdventure('Tale');
+      const fake = createFakeProvider([read]);
+      /** What the tools answered the model. */
+      const answers: ToolOutcome[] = [];
+      const provider: DmProvider = {
+        name: fake.name,
+        run: (request) => fake.run({
+          ...request,
+          callTool: async (name, input) => {
+            const answer = await request.callTool(name, input);
+            answers.push(answer);
+            return answer;
+          },
+        }),
+      };
+      const { dm } = start(provider);
+      await dm.receive(chat('What is ahead?'), GAME);
+      await posted(1);
+      return { request: fake.requests[0]!, answers: answers.map(({ content, isError }) => ({ isError, content: JSON.parse(content) as unknown })) };
+    }
+
+    it('is read in play by a campaign that runs it, with nothing of it in the chat or the log', async () => {
+      const { request, answers } = await underWay(true);
+      for (const name of BOOK_TOOLS) expect(offered(request, name)).toBe(true);
+      expect(answers).toMatchObject([
+        { isError: false, content: { total: 1, hits: [{ section: `${file.slice(0, 12)}:1`, title: 'SECRET gate' }] } },
+        { isError: false, content: { title: 'SECRET gate', text: 'SECRET words' } },
+      ]);
+      expect(table.said()).toEqual([['A gate stands there.']]);
+      expect(JSON.stringify(table.execute.mock.calls)).not.toContain('SECRET');
+      expect(logged()).not.toContain('SECRET');
+    });
+
+    it('is not offered to a campaign that runs none', async () => {
+      const { request, answers } = await underWay(false);
+      for (const name of BOOK_TOOLS) expect(offered(request, name)).toBe(false);
+      // Called all the same, they give nothing of it.
+      expect(answers.map(({ isError }) => isError)).toEqual([true, true]);
+      expect(JSON.stringify(answers)).not.toContain('SECRET');
+    });
   });
 
   it('then opens the first scene from the plan, without being asked', async () => {

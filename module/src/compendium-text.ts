@@ -1,4 +1,4 @@
-import { ABILITIES, LIMITS, clip, htmlToText } from '@dungeon/shared';
+import { ABILITIES, LIMITS, clip, htmlToText, pagesOf } from '@dungeon/shared';
 
 /** A part of an entry's text, with a heading if it is one of several. */
 export interface Section {
@@ -155,7 +155,7 @@ export function describe(document: FoundryDocument, kind: string, entry: string)
   }
 }
 
-/** Cuts text into pages at the ends of lines, or of words where a line is too long. */
+/** Puts the parts under their headings and cuts them into pages, saying which page each begins on. */
 export function paginate(sections: Section[], size: number): { pages: string[]; contents: { name: string; page: number }[] } {
   let text = '';
   const starts: { name: string; at: number }[] = [];
@@ -167,20 +167,8 @@ export function paginate(sections: Section[], size: number): { pages: string[]; 
     }
     text += section.text;
   }
-  const pages: string[] = [];
-  const ends: number[] = [];
-  for (let start = 0; start < text.length || !pages.length; ) {
-    let end = start + size;
-    if (end < text.length) {
-      const window = text.slice(start, end);
-      const cut = [window.lastIndexOf('\n'), window.lastIndexOf(' ')].find((at) => at > size / 2);
-      if (cut !== undefined) end = start + cut + 1;
-      // Not through the middle of a character.
-      else if (/[\ud800-\udbff]$/.test(window)) end -= 1;
-    }
-    pages.push(text.slice(start, end));
-    ends.push(end);
-    start = end;
-  }
+  const pages = pagesOf(text, size);
+  let end = 0;
+  const ends = pages.map((page) => (end += page.length));
   return { pages, contents: starts.map(({ name, at }) => ({ name, page: ends.findIndex((end) => at < end) + 1 })) };
 }
