@@ -34,6 +34,13 @@ const FAILED: Record<Exclude<Problem, 'no inside'>, string> = {
 /** Whether two pictures can have the same shape. What is not even so need not be read. */
 const isLike = (a: Pick<MapRow, 'width' | 'height'>, b: Pick<MapRow, 'width' | 'height'>) => Math.abs((a.width * b.height) / (a.height * b.width) - 1) < 0.02;
 
+/** Why the walls of a map cannot be made of the answer of another picture, though a person said so. Their word is enough that both are the same map. */
+export function whyNotFrom(map: MapRow, other: MapRow | undefined): string | undefined {
+  if (other?.hash === map.hash) return 'it names itself';
+  if (!other?.floorPlan) return 'that picture has no answer of its own in this adventure';
+  return Math.abs((map.width * other.height) / (map.height * other.width) - 1) > 0.01 + 1e-9 ? 'that map has another shape' : undefined;
+}
+
 type Comparer = (other: MapRow, isBesideGrid?: boolean) => Promise<boolean>;
 
 /** What the maps command knows, and does, that this needs. */
@@ -58,6 +65,8 @@ export interface WallsWork {
   isRefused: (hash: string) => boolean;
   /** Whether a person said that its buildings are seen from the roof, and are solid. */
   isSolid: (hash: string) => boolean;
+  /** The picture whose answer a person wants its walls made of. */
+  givenBy: (hash: string) => string | undefined;
   /** By which a person finds it in the database. */
   numberOf: (hash: string) => number | undefined;
   /** Says from which pixels it is made. */
@@ -93,7 +102,7 @@ const count = (n: number, one: string) => `${n} ${one}${n === 1 ? '' : 's'}`;
 /** In small they can be told apart by what is stored of them. But the edges of one in a PDF can be of another colour. */
 const mayBe = (a: MapRow, b: MapRow) => isLike(a, b) && (a.inPdf !== b.inPdf || alike(a, b));
 
-export function createWalls({ rows, found, plain, comparer, isShown, squares, drawn, versions, isRefused, isSolid, numberOf, pixels, asking, save, link, keepWalls, failed, signal, log }: WallsWork) {
+export function createWalls({ rows, found, plain, comparer, isShown, squares, drawn, versions, isRefused, isSolid, givenBy, numberOf, pixels, asking, save, link, keepWalls, failed, signal, log }: WallsWork) {
   const row = (hash: string) => rows.get(hash)!;
   /** Those that may be the same map as one that was asked about, which this run could not tell. */
   const doubtful = new Set<string>();
@@ -104,19 +113,24 @@ export function createWalls({ rows, found, plain, comparer, isShown, squares, dr
 
   const canHave = (map: MapRow) => found.has(map.hash) && isShown(map) && squares(map)?.use === 'play';
   const isSenseless = ({ floorPlan }: MapRow) => floorPlan !== null && !floorPlan.inside;
-  /** The version with the answer that serves this one, whether or not its picture is there. One that says that there are no rooms may itself be served by a better. */
-  const servedBy = (map: MapRow): MapRow | undefined => {
+  /** The version with the answer that serves this one as far as code can tell, whether or not its picture is there. One that says that there are no rooms may itself be served by a better. Only this may be kept: a person can take back what they said. */
+  const foundFor = (map: MapRow): MapRow | undefined => {
     const by = map.floorPlan ? map : map.planOf === null ? undefined : rows.get(map.planOf);
     if (!by?.floorPlan) return undefined;
     const better = isSenseless(by) && by.planOf !== null ? rows.get(by.planOf) : undefined;
     return better?.floorPlan?.inside ? better : by;
   };
-  /** All that the answer of a version serves. */
-  const servedAlike = (by: MapRow) => [...rows.values()].filter((other) => servedBy(other)?.hash === by.hash);
+  /** What a person said comes first. */
+  const givenTo = (map: MapRow): MapRow | undefined => {
+    const by = rows.get(givenBy(map.hash) ?? '');
+    return whyNotFrom(map, by) === undefined ? by : undefined;
+  };
+  const servedBy = (map: MapRow): MapRow | undefined => givenTo(map) ?? foundFor(map);
+  /** All that the answer of a version serves, or would if a person had not given one another. */
+  const servedAlike = (by: MapRow) => [...rows.values()].filter((other) => servedBy(other)?.hash === by.hash || foundFor(other)?.hash === by.hash);
   /** A person wants it without walls, or another version that the same answer serves. */
   const isWithout = (map: MapRow): boolean => {
-    const by = servedBy(map);
-    return isRefused(map.hash) || (by !== undefined && (refusedAnswers.has(by.hash) || servedAlike(by).some(({ hash }) => isRefused(hash))));
+    return isRefused(map.hash) || [servedBy(map), foundFor(map)].some((by) => by !== undefined && (refusedAnswers.has(by.hash) || servedAlike(by).some(({ hash }) => isRefused(hash))));
   };
   const isInside = (map: MapRow) => versions(map).some(({ description, place }) => INSIDE.test(`${place}. ${description}`));
   const serve = async (hash: string, by: string) => {
@@ -151,7 +165,7 @@ export function createWalls({ rows, found, plain, comparer, isShown, squares, dr
     for (const answered of [...rows.values()].filter(({ hash, floorPlan }) => floorPlan && hash !== version.hash)) {
       if (!isLike(answered, version)) continue;
       // With the other versions that it serves: one of them may be there when it is not, or be more like this one.
-      const family = [answered, ...[...rows.values()].filter((map) => map.hash !== answered.hash && servedBy(map)?.hash === answered.hash)];
+      const family = [answered, ...[...rows.values()].filter((map) => map.hash !== answered.hash && foundFor(map)?.hash === answered.hash)];
       let isMissed = !found.has(answered.hash) && mayBe(answered, version);
       for (const map of family) {
         const picture = found.get(map.hash);
@@ -173,7 +187,7 @@ export function createWalls({ rows, found, plain, comparer, isShown, squares, dr
    */
   async function findBetter(): Promise<void> {
     const answered = [...rows.values()].filter(({ hash, isMap, floorPlan }) => floorPlan && isMap && found.has(hash));
-    for (const map of answered.filter((one) => isSenseless(one) && servedBy(one)?.hash === one.hash)) {
+    for (const map of answered.filter((one) => isSenseless(one) && foundFor(one)?.hash === one.hash)) {
       for (const better of answered.filter((one) => one.floorPlan?.inside && one.floorPlan.rooms.length && mayBe(one, map))) {
         if (signal.aborted) return;
         if ((await compare(found.get(map.hash)!, map.area, better, true)) !== true) continue;
@@ -337,6 +351,10 @@ export function createWalls({ rows, found, plain, comparer, isShown, squares, dr
      */
     async make(): Promise<void> {
       await findBetter();
+      for (const map of rows.values()) {
+        const by = givenTo(map);
+        if (by && !found.has(by.hash) && canHave(map)) log(`Walls: number ${numberOf(map.hash) ?? '?'} is to have those of number ${numberOf(by.hash) ?? '?'}, which is not in this run or cannot be read. Until it is, its walls stay as they are.`);
+      }
       for (const map of [...rows.values()].filter(({ hash, floorPlan }) => floorPlan && found.has(hash))) {
         if (signal.aborted) return;
         try {
@@ -357,9 +375,14 @@ export function createWalls({ rows, found, plain, comparer, isShown, squares, dr
       }
     },
 
-    /** Whether an answer serves a map, and yet its walls are not made for the squares that it has now. */
-    isMissing: (map: MapRow): boolean => {
+    /**
+     * Whether an answer serves a map, and yet its walls are not made for the squares that it has now. If a person gave it that
+     * answer, and it `was` shown without walls in the same squares, it stays so until they can be made.
+     */
+    isMissing: (map: MapRow, was: MapRow['shown']): boolean => {
       const by = servedBy(map);
+      const isAsBefore = was && !was.walls && map.shown && was.columns === map.shown.columns && was.rows === map.shown.rows && was.crop.every((n, i) => n === map.shown!.crop[i]);
+      if (isAsBefore && givenTo(map)) return false;
       return by !== undefined && !unworkable.has(by.hash) && canHave(map) && !isWithout(map) && !map.shown?.walls;
     },
 

@@ -1,6 +1,6 @@
 # Phase 8, step 6b: making a book's maps right to play on
 
-*Approved by the user on 2026-12-30, with the decisions below. Steps 1 to 4 are being built.*
+*Approved by the user on 2026-12-30, with the decisions below. Steps 1 to 4 are built. The maps are gone through in rounds with `npm run maps:review`; round 1 is with the user. Steps 5 and 6 are open, and so is the record of step 7.*
 
 Goal: every map that the DM puts on the table has the right scale, has walls where something blocks the way or the view, or is plainly shown as a picture only. A new book gets there with as little work by hand as possible.
 

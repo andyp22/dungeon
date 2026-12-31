@@ -5,7 +5,7 @@ import { createFakeProvider } from '../dm/providers/fake';
 import type { FloorPlan } from './floor-plan';
 import { NO_MARKS, ROOM_MAP, testFloorPlan, testRooms, testRow } from './test-map';
 import type { MapRow, Squares } from './versions';
-import { createWalls } from './walls-run';
+import { createWalls, whyNotFrom } from './walls-run';
 
 const PLAN: FloorPlan = { inside: false, rooms: [], doors: [] };
 const SHOWN = { file: 'x', columns: 14, rows: 11, feet: 5, crop: [0, 0] as [number, number], use: 'play' as const };
@@ -16,7 +16,7 @@ const map = (hash: string, more: Partial<MapRow> = {}) => testRow(hash, { descri
 const MARKED: Partial<MapRow> = { clean: false, shown: null, marks: [{ ...NO_MARKS, circles: [{ x: 1, y: 1, radius: 1 }] }] };
 
 /** Pictures whose names begin with the same letter are the same map. `broken` cannot be compared with any other. */
-function setUp(maps: MapRow[], { there = maps.map(({ hash }) => hash), pdf = [], broken = [], same = (a, b) => a[0] === b[0], stop = new AbortController(), refused = new Set(), solid = new Set(), squares = () => SHOWN, plain = () => createCanvas(100, 80), numbers = new Map() }: { stop?: AbortController; refused?: Set<string>; solid?: Set<string>; squares?: (row: MapRow) => Squares | undefined; plain?: () => Canvas; numbers?: Map<string, number>; there?: string[]; pdf?: string[]; broken?: string[]; same?: (a: string, b: string, isBesideGrid?: boolean) => boolean } = {}) {
+function setUp(maps: MapRow[], { there = maps.map(({ hash }) => hash), pdf = [], broken = [], same = (a, b) => a[0] === b[0], stop = new AbortController(), refused = new Set(), solid = new Set(), given = new Map(), squares = () => SHOWN, plain = () => createCanvas(100, 80), numbers = new Map() }: { stop?: AbortController; refused?: Set<string>; solid?: Set<string>; given?: Map<string, string>; squares?: (row: MapRow) => Squares | undefined; plain?: () => Canvas; numbers?: Map<string, number>; there?: string[]; pdf?: string[]; broken?: string[]; same?: (a: string, b: string, isBesideGrid?: boolean) => boolean } = {}) {
   const rows = new Map(maps.map((row) => [row.hash, row]));
   const found = new Map([...there.map((hash) => ({ hash })), ...pdf.map((hash) => ({ hash, at: {} }))].map((picture, i) => [picture.hash, { ...picture, number: i + 1, path: 'x' }]));
   const provider: DmProvider = createFakeProvider(Array.from({ length: 9 }, () => [{ tool: 'record_plan', input: PLAN }]));
@@ -43,6 +43,7 @@ function setUp(maps: MapRow[], { there = maps.map(({ hash }) => hash), pdf = [],
     versions: (row) => [row],
     isRefused: (hash) => refused.has(hash),
     isSolid: (hash) => solid.has(hash),
+    givenBy: (hash) => given.get(hash),
     pixels: (row) => row.hash,
     asking: () => ({ provider, model: 'm', signal: new AbortController().signal, recordUsage: () => {} }),
     signal: stop.signal,
@@ -256,6 +257,58 @@ describe('the walls of a map', () => {
     for (const hash of ['b1', 'b2']) expect(of(hash)).toMatchObject({ problem: 'no inside' });
     // The answer that was paid for is kept.
     expect(run.rows.get('a1')).toMatchObject({ floorPlan: PLAN, planOf: 'a2' });
+  });
+
+  describe('that a person gives those of another picture', () => {
+    const other = testFloorPlan([{ box: [4, 4, 8, 9] }]);
+    const maps = () => [map('a1', { ...size, floorPlan: other, shown }), map('a2', { ...size, planOf: 'a1', shown }), map('b1', { ...size, floorPlan: rooms, shown }), map('b2', { ...size, shown })];
+
+    it('are made of that answer, in its own squares, and are its own again without the entry', async () => {
+      const given = new Map([['a1', 'b1']]);
+      const [first, ...rest] = maps();
+      const run = setUp([{ ...first!, shown: { ...shown, columns: 48, rows: 30 } }, ...rest], { plain: drawing, given });
+      const of = await made(run);
+      expect(of('a1')).toMatchObject({ of: 'b1' });
+      expect(right(of('a1'))).toBeCloseTo(24, 0);
+      // Its own answer stays, and still serves its other versions.
+      expect(of('a2')).toMatchObject({ of: 'a1' });
+      expect(run.rows.get('a1')).toMatchObject({ floorPlan: other, planOf: null });
+      given.clear();
+      await made(run);
+      expect(of('a1')).toMatchObject({ of: 'a1' });
+    });
+
+    it('do not make a map that is the same as this one take that answer for good', async () => {
+      const run = setUp([map('b1', { ...size, floorPlan: rooms, shown }), ...maps().slice(0, 1), map('a3', { ...size, shown })], { plain: drawing, given: new Map([['a1', 'b1']]) });
+      await made(run);
+      expect(run.planOf('a3')).toBe('a1');
+    });
+
+    it('are not asked about', async () => {
+      const run = setUp([map('a1'), map('b1', { floorPlan: rooms })], { given: new Map([['a1', 'b1']]) });
+      expect(await run.open()).toEqual([]);
+      expect(run.planOf('a1')).toBeNull();
+    });
+
+    it('are none where a person wants none on any version', async () => {
+      for (const refused of ['a2', 'b2']) expect((await made(setUp(maps(), { plain: drawing, given: new Map([['a1', 'b1']]), refused: new Set([refused]) })))('a1')).toBeUndefined();
+    });
+
+    it('stay what they are while that picture is not in the run, which is said by number', async () => {
+      const walls = { of: 'a1', from: 'x', problem: 'leaks' as const };
+      const run = setUp([map('a1', { ...size, floorPlan: other, shown: { ...shown, walls } }), map('b1', { ...size, floorPlan: rooms })], { there: ['a1'], plain: drawing, given: new Map([['a1', 'b1']]), numbers: new Map([['a1', 7], ['b1', 12]]) });
+      expect((await made(run))('a1')).toEqual(walls);
+      expect(run.log.mock.calls.flat().join()).toMatch(/number 7 .*number 12, .*not in this run/);
+    });
+
+    it('are refused where they cannot be right', () => {
+      const [one, answered] = [map('a1', { width: 1_000, height: 800 }), map('b1', { width: 505, height: 400, floorPlan: rooms })];
+      expect(whyNotFrom(one, answered)).toBeUndefined();
+      expect(whyNotFrom(one, { ...answered, width: 506 })).toMatch(/shape/);
+      expect(whyNotFrom(one, { ...answered, floorPlan: null })).toMatch(/no answer/);
+      expect(whyNotFrom(one, undefined)).toMatch(/no answer/);
+      expect(whyNotFrom({ ...one, floorPlan: rooms }, { ...one, floorPlan: rooms })).toMatch(/itself/);
+    });
   });
 
   it('are said by number where most rooms are closed off, as a person may see that those are roofs', () => {

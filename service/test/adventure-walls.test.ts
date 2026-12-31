@@ -457,6 +457,80 @@ it('leaves a map without walls when the file with corrections says so, and gives
   expect(await stored()).toEqual(before);
 }, 40_000);
 
+describe('a map that a person gives the walls of another picture', () => {
+  const file = () => join(root, 'corrections.json');
+  const give = (hash: string, from: string) => writeFileSync(file(), JSON.stringify({ [hash]: { walls: { from } } }));
+
+  it('has them with what is hidden in them, without asking, until the entry is taken out', async () => {
+    const one = testFloorPlan([{ box: A, label: '1' }], []);
+    put('a.png', testRooms({ rooms: [A], scale: SCALE, lines: true }));
+    await run([says(), clean]);
+    await walls(plans(one));
+    // Larger, and of another colour, so that code does not take it for the same.
+    put('b.png', testRooms({ rooms: [A, B], scale: 2 * SCALE, lines: true, ground: '#b8d8f4' }));
+    await run([says(), clean]);
+    await walls(plans());
+    const before = await stored();
+    const [a, b] = before;
+    expect([wallsOf(a)?.of, wallsOf(b)?.of]).toEqual([a!.hash, b!.hash]);
+
+    give(a!.hash, b!.hash);
+    expect(await run([])).toMatchObject({ code: 0, requests: [] });
+    const [now, other] = await stored();
+    expect(wallsOf(now)).toMatchObject({ of: b!.hash, secrets: [{}], rooms: [{ label: '1' }, { label: '2' }] });
+    expect(Math.max(...wallsOf(now)!.lines.flatMap(([x1, , x2]) => [x1, x2]))).toBeCloseTo(15, 0);
+    expect([now?.floorPlan, other]).toEqual([a?.floorPlan, b]);
+    rmSync(file());
+    expect(await run([])).toMatchObject({ code: 0, requests: [] });
+    expect(await stored()).toEqual(before);
+  }, 60_000);
+
+  it('stays as it is, without walls, while the other picture is not there, but not in other squares', async () => {
+    put('b.png', testRooms({ rooms: [A, B], scale: 2 * SCALE, lines: true, ground: '#b8d8f4' }));
+    await run([says(), clean]);
+    await walls(plans());
+    put('a.png', hall({ rooms: [A] }));
+    await run([says(), clean]);
+    const before = await stored();
+    const [b, a] = before;
+    expect(a).toMatchObject({ floorPlan: null, shown: { columns: 24 } });
+    expect(a?.shown).not.toHaveProperty('walls');
+    rmSync(join(folder, 'b.png'));
+    await run([]);
+    const without = await stored();
+
+    give(a!.hash, b!.hash);
+    const { printed } = await run([]);
+    expect(await stored()).toEqual(without);
+    expect(without[1]).toEqual(a);
+    expect(printed.join()).toMatch(/not in this run/);
+    expect(printed.join()).not.toMatch(/Held back/);
+    writeFileSync(file(), JSON.stringify({ [a!.hash]: { walls: { from: b!.hash }, grid: { size: 1_000 / 48, x: 0, y: 0 } } }));
+    expect((await run([])).printed.join()).toMatch(/Held back/);
+    expect((await stored())[1]?.shown).toBeNull();
+  }, 60_000);
+
+  it('is refused by number before anything is changed, if that cannot be right', async () => {
+    put('a.png', hall());
+    await run([says(), clean]);
+    await walls(plans());
+    const before = await stored();
+    const [row] = before;
+    const number = (await store().numbers(await adventure())).get(row!.hash);
+    for (const [from, why] of [[row!.hash, /itself/], ['ab'.repeat(32), /no answer/]] as const) {
+      give(row!.hash, from);
+      const { code, printed } = await run([]);
+      expect(code).toBe(1);
+      expect(printed.join()).toMatch(why);
+      expect(printed.join()).toContain(`number ${number} `);
+      expect(await stored()).toEqual(before);
+    }
+    // One of another adventure is none of this one's business.
+    give('cd'.repeat(32), 'ab'.repeat(32));
+    expect((await run([])).code).toBe(0);
+  }, 40_000);
+});
+
 describe('buildings that are seen from the roof', () => {
   // Nothing says that there is open ground around them, so it could be a dungeon of which the doors were missed.
   const houses = testFloorPlan([[2, 2, 6, 5], [10, 2, 14, 6], [3, 9, 7, 13], [12, 9, 18, 13]].map((box, i) => ({ box: box as Box, plan: i + 1 })));

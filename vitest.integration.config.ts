@@ -12,5 +12,7 @@ export default defineConfig({
     // All files share one database.
     fileParallelism: false,
     testTimeout: 20_000,
+    // Emptying the database takes long on a busy machine.
+    hookTimeout: 60_000,
   },
 });

@@ -15,8 +15,11 @@ export interface Correction {
   grid?: Grid | undefined;
   /** How many feet a square of it is, in place of what the model read. */
   feet?: number | undefined;
-  /** `false`: the map is shown without walls, whatever a model said of it. `solid`: its buildings are seen from the roof, and nobody goes in. So are its other versions. */
-  walls?: false | 'solid' | undefined;
+  /**
+   * `false`: the map is shown without walls, whatever a model said of it. `solid`: its buildings are seen from the roof, and nobody goes in. So are its other versions.
+   * `from`: it has those of the answer that is stored with that picture, by its hash, as a person knows that both are the same map.
+   */
+  walls?: false | 'solid' | { from: string } | undefined;
 }
 
 /** Smaller ones make more squares than a scene may have. */
@@ -25,14 +28,16 @@ const LEAST_SQUARE = 1_000 / MAP_LIMITS.squares;
 /** Two hundred miles. */
 const MOST_FEET = 1_056_000;
 
+const hashSchema = z.string().regex(/^[a-f0-9]{64}$/);
+
 const correctionSchema = z.strictObject({
   marks: marksSchema.partial().transform(({ circles = [], rects = [], lines = [] }) => ({ circles, rects, lines })).optional(),
   grid: z.strictObject({ size: z.number().min(LEAST_SQUARE), x: z.number().min(0), y: z.number().min(0) }).refine(({ size, x, y }) => x < size && y < size).optional(),
   feet: z.number().min(1).max(MOST_FEET).optional(),
-  walls: z.union([z.literal(false), z.literal('solid')]).optional(),
+  walls: z.union([z.literal(false), z.literal('solid'), z.strictObject({ from: hashSchema })]).optional(),
 }).refine((correction) => Object.values(correction).some((value) => value !== undefined));
 /** By the hash of the picture, as `MapRow` has it. */
-const fileSchema = z.record(z.string().regex(/^[a-f0-9]{64}$/), correctionSchema);
+const fileSchema = z.record(hashSchema, correctionSchema);
 
 /** None if there is no such file. One that is wrong is refused, in words that quote nothing of it. */
 export async function readCorrections(path: string): Promise<ReadonlyMap<string, Correction>> {

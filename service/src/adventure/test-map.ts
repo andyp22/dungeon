@@ -157,6 +157,28 @@ export function testPlan(floor: number, { side = 2_000, wall = 0.004, grid, mark
   return kind === 'png' ? canvas.toBuffer('image/png') : canvas.toBuffer('image/jpeg', 85);
 }
 
+type Wall = [x1: number, y1: number, x2: number, y2: number];
+/** The four walls of a room, in squares. */
+export const testRoom = (x1: number, y1: number, x2: number, y2: number): Wall[] => [[x1, y1, x2, y1], [x1, y2, x2, y2], [x1, y1, x1, y2], [x2, y1, x2, y2]];
+
+/** Thin walls on paper, given in squares and as many pixels `thick`, and with `lines` those of a grid of squares of that size. */
+export function testWalls(square: number, walls: Wall[], { width, height, thick, frame, lines, line = '#222', of = 1, floor }: { width: number; height: number; thick: number; frame?: boolean; lines?: number; line?: string; of?: number; floor?: string }): Canvas {
+  const canvas = createCanvas(width, height);
+  const ctx = canvas.getContext('2d');
+  ctx.fillStyle = '#e8e0cc';
+  ctx.fillRect(0, 0, width, height);
+  if (floor) {
+    ctx.fillStyle = floor;
+    for (let n = 0; n < walls.length; n += 4) ctx.fillRect(walls[n]![0] * square, walls[n]![1] * square, (walls[n]![2] - walls[n]![0]) * square, (walls[n + 1]![3] - walls[n]![1]) * square);
+  }
+  ctx.fillStyle = line;
+  for (let at = 0; lines && at < width; at += lines) for (const [x, y, w, h] of [[at, 0, of, height], [0, at, width, of]] as const) ctx.fillRect(x, y, w, h);
+  ctx.fillStyle = '#222';
+  for (const [x1, y1, x2, y2] of walls) ctx.fillRect(x1 * square, y1 * square, (x2 - x1) * square + thick, (y2 - y1) * square + thick);
+  if (frame) for (const [x, y, w, h] of [[10, 10, width - 20, 6], [10, height - 16, width - 20, 6], [10, 10, 6, height - 20], [width - 16, 10, 6, height - 20]] as const) ctx.fillRect(x, y, w, h);
+  return canvas;
+}
+
 /** A picture that was looked at, and that players may see. */
 export const testRow = (hash: string, more: Partial<MapRow> = {}): MapRow => ({
   hash, inPdf: false, used: true, width: 1_000, height: 800, grid: { size: 72, x: 0, y: 0 }, print: 'AAAA', isMap: true, forPlayers: true, gridDrawn: true, feet: 5,

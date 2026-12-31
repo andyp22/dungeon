@@ -24,7 +24,7 @@ import { pixelHash } from './pdf-pictures';
 import { type Grid, type Look, alike, cut, forModel, lookOf, mapIn, resized, working } from './picture';
 import { sameMap, sameSquares } from './same';
 import { type Found, hashOf, openFolder } from './scan';
-import { createWalls, numbered } from './walls-run';
+import { createWalls, numbered, whyNotFrom } from './walls-run';
 import { CHECKS, type HeldBack, type MapRow, type Shown, type Told, USUAL_SQUARE, drawnOn, isMarked, isOpen, isSized, signs, squaresOf, versionsOf } from './versions';
 
 const USAGE = 'Usage: npm run adventure:maps -- <folder> [name] [--count] [--images-only] [--at-most=<n>] [--walls]';
@@ -148,6 +148,16 @@ export async function runMaps({ argv, env, cwd, pictures, corrections: file, ope
     const asStored = (row: MapRow): MapRow => (postponed.has(row.hash) ? { ...row, shown: postponed.get(row.hash)! } : row);
     /** By which the user finds a map that needs to be looked at. */
     let numbers = await store.numbers(adventure);
+    /** The picture whose answer a person wants the walls of a map made of. */
+    const givenBy = (hash: string) => {
+      const { walls: wanted } = corrections.get(hash) ?? {};
+      return typeof wanted === 'object' ? wanted.from : undefined;
+    };
+    for (const row of rows.values()) {
+      const by = givenBy(row.hash);
+      const why = by === undefined ? undefined : whyNotFrom(row, rows.get(by));
+      if (why) throw nothing(`The file with corrections gives number ${numbers.get(row.hash) ?? '?'} the walls of another picture, but ${why}.`);
+    }
     /** The copies that this adventure had or got. */
     const copies = new Set([...rows.values()].flatMap(({ shown }) => shown?.file ?? []));
     /** Those that are clean, but on which something could not be painted over. No look would find it after this. */
@@ -302,6 +312,7 @@ export async function runMaps({ argv, env, cwd, pictures, corrections: file, ope
       versions: alikes,
       isRefused: (hash) => corrections.get(hash)?.walls === false,
       isSolid: (hash) => corrections.get(hash)?.walls === 'solid',
+      givenBy,
       numberOf: (hash) => numbers.get(hash),
       pixels: ({ hash }) => works.get(hash),
       asking: () => asking(WALLS_PATIENCE_MS),
@@ -457,7 +468,7 @@ export async function runMaps({ argv, env, cwd, pictures, corrections: file, ope
         }
       }
       rows.set(row.hash, { ...row, shown: made });
-      if (made && !made.walls && (row.floorPlan || row.planOf !== null)) {
+      if (made && !made.walls && (row.floorPlan || row.planOf !== null || givenBy(row.hash) !== undefined)) {
         if (!postponed.has(row.hash)) postponed.set(row.hash, shown);
         return;
       }
@@ -567,7 +578,7 @@ export async function runMaps({ argv, env, cwd, pictures, corrections: file, ope
       const row = rows.get(hash)!;
       if (signal.aborted) rows.set(hash, asStored(row));
       else {
-        const isMissing = walls.isMissing(row);
+        const isMissing = walls.isMissing(row, postponed.get(hash)!);
         if (isMissing) unwalled.push(hash);
         const shown = isMissing ? null : row.shown;
         rows.set(hash, { ...row, shown });
