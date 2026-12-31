@@ -4,19 +4,18 @@
  * which answer serves it, so that none is paid for twice. It prints counts only.
  */
 import type { Canvas } from '@napi-rs/canvas';
+import { MAP_LIMITS } from '@dungeon/shared';
 import { Unsaved } from './failure';
 import { type FloorPlan, floorPlanSchema, readFloorPlan } from './floor-plan';
 import { type Asking, QUARTERS } from './look';
 import type { Part } from './paint-out';
 import { alike, forModel } from './picture';
 import { type Found, hashOf } from './scan';
-import { type MapRow, type ShownWalls, isMarked } from './versions';
+import { type Drawn, type MapRow, type ShownWalls, type Squares, isMarked } from './versions';
 import { type Problem, buildWalls, carried } from './walls';
 
 /** To be raised when walls are made in another way, so that all are made again. */
-const MAKING = 6;
-/** Squares of more feet show no single rooms. */
-const MOST_FEET = 20;
+const MAKING = 8;
 /** What the description of a map has if there is an inside to it. */
 const INSIDE = /\b(rooms?|(bed|guard|store|throne|ball|court|tap|common)rooms?|chambers?|halls?|corridors?|dungeons?|keeps?|temples?|caves?|caverns?|tunnels?|houses?|inns?|towers?|buildings?|doors?|interiors?|floors?)\b/i;
 const AT_ONCE = 3;
@@ -29,10 +28,13 @@ const FAILED: Record<Exclude<Problem, 'no inside'>, string> = {
   leaks: 'with walls that let one through',
   doors: 'with doors that lead nowhere',
   'too many': 'with too many walls',
+  hidden: 'with something hidden, so that they cannot be solid',
 };
 
 /** Whether two pictures can have the same shape. What is not even so need not be read. */
 const isLike = (a: Pick<MapRow, 'width' | 'height'>, b: Pick<MapRow, 'width' | 'height'>) => Math.abs((a.width * b.height) / (a.height * b.width) - 1) < 0.02;
+
+type Comparer = (other: MapRow, isBesideGrid?: boolean) => Promise<boolean>;
 
 /** What the maps command knows, and does, that this needs. */
 export interface WallsWork {
@@ -42,16 +44,22 @@ export interface WallsWork {
   found: ReadonlyMap<string, Found>;
   /** A map as it is worked on, before anything is painted over. */
   plain: (picture: Found, area: Part | null) => Promise<Canvas>;
-  /** Tells of others whether they are surely the same map as this one. */
-  comparer: (picture: Found, area: Part | null) => Promise<(other: MapRow) => Promise<boolean>>;
+  /** Tells of others whether they are surely the same map as this one, or but for the lines of a grid that is drawn on one of them. */
+  comparer: (picture: Found, area: Part | null) => Promise<Comparer>;
   /** Whether it is shown to players. */
   isShown: (row: MapRow) => boolean;
-  /** Its squares, and how much of it is cut off, whether or not it is shown. */
-  squares: (row: MapRow) => { columns: number; rows: number; feet: number | null; crop: [number, number] } | undefined;
+  /** The squares that it has or would have in Foundry. None if it cannot be shown. */
+  squares: (row: MapRow) => Squares | undefined;
+  /** Its squares as they are drawn, and how much of it is cut off, whether or not it is shown. */
+  drawn: (row: MapRow) => Drawn;
   /** The other versions that it may have. */
   versions: (row: MapRow) => MapRow[];
   /** Whether a person wants it without walls. */
   isRefused: (hash: string) => boolean;
+  /** Whether a person said that its buildings are seen from the roof, and are solid. */
+  isSolid: (hash: string) => boolean;
+  /** By which a person finds it in the database. */
+  numberOf: (hash: string) => number | undefined;
   /** Says from which pixels it is made. */
   pixels: (row: MapRow) => string | undefined;
   asking: () => Asking;
@@ -77,28 +85,38 @@ interface Place {
   shown: string[];
 }
 
+/** Says by which numbers a person finds maps. It gives nothing away of what is on them. */
+export const numbered = (all: (number | undefined)[]) => `${all.length === 1 ? 'number' : 'numbers'} ${all.map((n) => n ?? '?').join(', ')}`;
+
 const count = (n: number, one: string) => `${n} ${one}${n === 1 ? '' : 's'}`;
 
 /** In small they can be told apart by what is stored of them. But the edges of one in a PDF can be of another colour. */
 const mayBe = (a: MapRow, b: MapRow) => isLike(a, b) && (a.inPdf !== b.inPdf || alike(a, b));
 
-export function createWalls({ rows, found, plain, comparer, isShown, squares, versions, isRefused, pixels, asking, save, link, keepWalls, failed, signal, log }: WallsWork) {
+export function createWalls({ rows, found, plain, comparer, isShown, squares, drawn, versions, isRefused, isSolid, numberOf, pixels, asking, save, link, keepWalls, failed, signal, log }: WallsWork) {
   const row = (hash: string) => rows.get(hash)!;
   /** Those that may be the same map as one that was asked about, which this run could not tell. */
   const doubtful = new Set<string>();
+  /** Those that are too large to be worked on in their own squares, so that their answer gives no walls. */
+  const unworkable = new Set<string>();
   /** Those with an answer that a picture is the same map as which has no row and is to have no walls. */
   const refusedAnswers = new Set<string>();
 
-  const canHave = (map: MapRow) => {
-    const feet = isShown(map) ? squares(map)?.feet : undefined;
-    return found.has(map.hash) && feet !== undefined && feet !== null && feet <= MOST_FEET;
+  const canHave = (map: MapRow) => found.has(map.hash) && isShown(map) && squares(map)?.use === 'play';
+  const isSenseless = ({ floorPlan }: MapRow) => floorPlan !== null && !floorPlan.inside;
+  /** The version with the answer that serves this one, whether or not its picture is there. One that says that there are no rooms may itself be served by a better. */
+  const servedBy = (map: MapRow): MapRow | undefined => {
+    const by = map.floorPlan ? map : map.planOf === null ? undefined : rows.get(map.planOf);
+    if (!by?.floorPlan) return undefined;
+    const better = isSenseless(by) && by.planOf !== null ? rows.get(by.planOf) : undefined;
+    return better?.floorPlan?.inside ? better : by;
   };
-  /** The version with the answer that serves this one, whether or not its picture is there. */
-  const servedBy = ({ hash, floorPlan, planOf }: MapRow): MapRow | undefined => (floorPlan ? row(hash) : planOf !== null && rows.get(planOf)?.floorPlan ? row(planOf) : undefined);
+  /** All that the answer of a version serves. */
+  const servedAlike = (by: MapRow) => [...rows.values()].filter((other) => servedBy(other)?.hash === by.hash);
   /** A person wants it without walls, or another version that the same answer serves. */
   const isWithout = (map: MapRow): boolean => {
     const by = servedBy(map);
-    return isRefused(map.hash) || (by !== undefined && (refusedAnswers.has(by.hash) || [...rows.values()].some((other) => isRefused(other.hash) && servedBy(other)?.hash === by.hash)));
+    return isRefused(map.hash) || (by !== undefined && (refusedAnswers.has(by.hash) || servedAlike(by).some(({ hash }) => isRefused(hash))));
   };
   const isInside = (map: MapRow) => versions(map).some(({ description, place }) => INSIDE.test(`${place}. ${description}`));
   const serve = async (hash: string, by: string) => {
@@ -106,9 +124,9 @@ export function createWalls({ rows, found, plain, comparer, isShown, squares, ve
   };
 
   /** By their picture. Null for one that cannot be read, which is said once. */
-  const comparers = new Map<string, Promise<((other: MapRow) => Promise<boolean>) | null>>();
+  const comparers = new Map<string, Promise<Comparer | null>>();
   /** Whether a picture is surely the same map as a version. If it cannot be told, which of the two is to blame. */
-  async function compare(picture: Found, area: Part | null, other: MapRow): Promise<boolean | 'picture' | 'other'> {
+  async function compare(picture: Found, area: Part | null, other: MapRow, isBesideGrid = false): Promise<boolean | 'picture' | 'other'> {
     let made = comparers.get(picture.hash);
     if (!made) {
       made = comparer(picture, area).catch((error: unknown) => {
@@ -120,7 +138,7 @@ export function createWalls({ rows, found, plain, comparer, isShown, squares, ve
     const isSame = await made;
     if (!isSame) return 'picture';
     try {
-      return await isSame(other);
+      return await isSame(other, isBesideGrid);
     } catch (error) {
       failed(found.get(other.hash)!, error);
       return 'other';
@@ -149,6 +167,22 @@ export function createWalls({ rows, found, plain, comparer, isShown, squares, ve
     if (isDoubtful) doubtful.add(version.hash);
   }
 
+  /**
+   * Finds an answer with rooms for each that says that there are none, if both are of the same map. A model that sees a
+   * grid can take a building for ground. Floors of one house are not mixed up by this, as each of those has rooms.
+   */
+  async function findBetter(): Promise<void> {
+    const answered = [...rows.values()].filter(({ hash, isMap, floorPlan }) => floorPlan && isMap && found.has(hash));
+    for (const map of answered.filter((one) => isSenseless(one) && servedBy(one)?.hash === one.hash)) {
+      for (const better of answered.filter((one) => one.floorPlan?.inside && one.floorPlan.rooms.length && mayBe(one, map))) {
+        if (signal.aborted) return;
+        if ((await compare(found.get(map.hash)!, map.area, better, true)) !== true) continue;
+        await serve(map.hash, better.hash);
+        break;
+      }
+    }
+  }
+
   /** Finds the answers that serve a picture without a row. Nothing can keep that, so it is found out each time. */
   async function refuseAnswersOf(picture: Found): Promise<void> {
     for (const map of [...rows.values()]) {
@@ -161,7 +195,7 @@ export function createWalls({ rows, found, plain, comparer, isShown, squares, ve
   /** Finds which answer serves each map, and if `isAsking`, gives those that none does and that are to be asked about. */
   async function places(isAsking: boolean): Promise<Place[]> {
     const known = [...rows.values()].filter(({ hash, used, isMap }) => used && isMap && found.has(hash));
-    const unserved = known.filter((map) => (canHave(map) || isRefused(map.hash)) && !servedBy(map)).map(({ hash }) => hash);
+    const unserved = known.filter((map) => (canHave(map) || isRefused(map.hash) || isSolid(map.hash)) && !servedBy(map)).map(({ hash }) => hash);
     for (const hash of unserved) {
       if (signal.aborted) return [];
       await findAnswer(row(hash));
@@ -218,23 +252,26 @@ export function createWalls({ rows, found, plain, comparer, isShown, squares, ve
     return open;
   }
 
+  /** A person says that the buildings are solid, of any version. */
+  const areSolid = (map: MapRow) => servedAlike(map).some(({ hash }) => isSolid(hash));
+
   /** What the walls of a version depend on. */
   function from(map: MapRow, version: MapRow): string {
-    const own = squares(map);
-    const { columns, rows: down, crop } = squares(version) ?? {};
-    return hashOf(Buffer.from(JSON.stringify([MAKING, map.hash, pixels(map), map.floorPlan && ordered(map.floorPlan), own?.columns, own?.crop, version.hash, pixels(version), columns, down, crop])));
+    const own = drawn(map);
+    const { columns, rows: down, crop } = version.shown ?? {};
+    return hashOf(Buffer.from(JSON.stringify([MAKING, map.hash, pixels(map), map.floorPlan && ordered(map.floorPlan), own.columns, own.crop, version.hash, pixels(version), columns, down, crop, ...(areSolid(map) ? ['solid'] : [])])));
   }
 
   /** Makes the walls of one map and gives those of its versions that need them. */
   async function build(map: MapRow, served: MapRow[]): Promise<void> {
     const stale = served.filter((version) => version.shown && version.shown.walls?.from !== from(map, version));
     if (!stale.length || !map.floorPlan) return;
-    const own = squares(map);
-    // Of a map that is itself too large for a scene.
-    if (!own) return;
+    // They are made in the squares that are drawn, as its walls and doors are in proportion to those.
+    const own = drawn(map);
+    if (Math.max(own.columns, own.rows) > MAP_LIMITS.squares) return void unworkable.add(map.hash);
     const size = (map.width - own.crop[0]) / own.columns;
     const canvas = await plain(found.get(map.hash)!, map.area);
-    const built = buildWalls(canvas, floorPlanSchema.parse(map.floorPlan), size);
+    const built = buildWalls(canvas, floorPlanSchema.parse(map.floorPlan), size, areSolid(map));
     for (const version of stale) {
       const { columns, rows: down, crop: [left, top] } = version.shown!;
       const theirs = (version.width - left) / columns;
@@ -299,6 +336,7 @@ export function createWalls({ rows, found, plain, comparer, isShown, squares, ve
      * stopped does not know enough to do either.
      */
     async make(): Promise<void> {
+      await findBetter();
       for (const map of [...rows.values()].filter(({ hash, floorPlan }) => floorPlan && found.has(hash))) {
         if (signal.aborted) return;
         try {
@@ -319,12 +357,19 @@ export function createWalls({ rows, found, plain, comparer, isShown, squares, ve
       }
     },
 
+    /** Whether an answer serves a map, and yet its walls are not made for the squares that it has now. */
+    isMissing: (map: MapRow): boolean => {
+      const by = servedBy(map);
+      return by !== undefined && !unworkable.has(by.hash) && canHave(map) && !isWithout(map) && !map.shown?.walls;
+    },
+
     /** Says how it went, if anything was ever asked. */
     report(): void {
       const made = [...rows.values()].flatMap(({ used, clean, shown }) => (used && clean && shown?.walls) || []);
       const without = [...rows.values()].filter((map) => map.used && map.clean && map.shown && isWithout(map)).length;
       if (!made.length && !without) return;
       const all = made.flatMap((walls) => ('problem' in walls ? [walls.problem] : []));
+      const solid = made.filter((walls) => 'solid' in walls).length;
       const unmarked = made.filter((walls) => 'ways' in walls && walls.ways?.length).length;
       const problems = all.filter((problem) => problem !== 'no inside');
       const senseless = all.length - problems.length;
@@ -335,10 +380,13 @@ export function createWalls({ rows, found, plain, comparer, isShown, squares, ve
       log([
         `Walls and doors: ${count(made.length - all.length, 'map')} can be shown with them.`,
         ...(unmarked ? [`On ${unmarked} of them the DM is told of ways that the map does not show.`] : []),
+        ...(solid ? [`${solid} of them ${solid === 1 ? 'has' : 'have'} buildings that are solid.`] : []),
         ...(problems.length ? [`${problems.length} failed the check and ${problems.length === 1 ? 'is' : 'are'} shown without (${why.join(', ')}).`] : []),
         ...(senseless ? [`${senseless} ${senseless === 1 ? 'has' : 'have'} no place for them.`] : []),
         ...(without ? [`${without} ${without === 1 ? 'is' : 'are'} shown without by hand.`] : []),
       ].join(' '));
+      const closed = [...rows.values()].filter(({ used, clean, shown }) => used && clean && shown?.walls && 'problem' in shown.walls && shown.walls.problem === 'cut off');
+      if (closed.length) log(`Those with most rooms closed off may be buildings that are seen from the roof: ${numbered(closed.map(({ hash }) => numberOf(hash)))}. The README says how to make them solid.`);
     },
   };
 }

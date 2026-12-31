@@ -1,6 +1,6 @@
 # Phase 8: checking adventures from PDFs by hand
 
-Phase 8 is done for now, with parts left for later. This list covers only the walls and doors on the maps of an imported book (step 6a). The rest is added when it is built.
+Phase 8 is done for now, with parts left for later. This list covers only the maps of an imported book: their walls and doors (step 6a), their scale and what they are for (steps 1 to 4 of phase-8-maps.md). The rest is added when it is built.
 
 **First check, 2026-12-30:** section 1 passed on a map with walls. Another map of the book had the wrong scale and no walls. The cause is known and maps are to be gone through later ([phase-8.md](../docs/phase-8.md), step 6b).
 
@@ -47,7 +47,21 @@ Do these as your Player user.
 
 ## 5. A map without walls
 
-- [ ] Open country and some villages have no walls. All of such a map should be in sight, as before.
+- [ ] Open country has no walls, nor have villages, unless somebody said by hand that their buildings are solid. All of such a map should be in sight, as before.
+
+## 6. The scale of the maps, and maps to look at
+
+Added with steps 1 to 4 of [phase-8-maps.md](../docs/phase-8-maps.md). Before you begin, close Foundry and run `npm run module:install -- E:/Foundry/UserData` again, as the module and the service speak a newer protocol. Then set `GM_PROVIDER=fake` in the terminal and run `npm run adventure:maps -- <folder>` with the folder of the adventure: it asks the model nothing. Let it run to its end, without `--images-only`: until then the DM is not offered maps that an earlier version stored, and after a run that was stopped some can still have their old scale. Close that terminal afterwards, start Foundry and run `npm start` in a new one. A new world is best. In one where the DM has shown maps of the book before, first delete those scenes as Game Master (right-click the scene in the sidebar, Delete): they keep the scale they were made with, which may have been guessed, and the DM can still show them by name. They are called `Map` and six letters or digits.
+
+- [ ] The end of that run may say `Held back:` with numbers. Those maps are not shown until somebody gives their squares: no scale is guessed any more, so there can be more of them than before. Note the numbers.
+- [ ] For lines that only code found it also says what it measured, such as `number 12: "grid": {...}`. Whoever checks the maps looks whether those are the squares of that map, and if so copies that part into `data/adventure-corrections.json` ("Correcting a map by hand" in the README) and runs the command again. The map should then no longer be held back. The picture can hold spoilers: leave this step out if you do not want to see it.
+- [ ] Ask for a map of an inside as in section 1. A door should be about one square wide and your token should fit into a corridor, also if the squares drawn on the map are larger than those of Foundry.
+- [ ] Measure with the ruler along one side of a drawn square. It should give what the map says a square is (5, 10, 15 or 20 feet).
+- [ ] Ask as a private note: `/w [Dungeon Master] For a test, show me the map of the region that players may see.` You should see all of it, without a grid of Foundry over it and with no token on it.
+- [ ] While that map is shown, ask the DM to put your character on it. It should not do that, and should tell you why or take another map.
+- [ ] While it is shown, start a fight that needs no map, such as with one bandit on the road. The DM should be able to run it, with nobody on the picture.
+- [ ] Buildings are solid only on maps for which somebody wrote `"walls": "solid"` in the file with corrections. If the DM shows one of those, a village or a castle from above, its buildings should stop your token and your sight like solid blocks. There should be no door in them to click on.
+- [ ] Say that you go into one of those buildings. The DM should show another map for the inside, or play it without a map.
 
 ## Not expected to work
 

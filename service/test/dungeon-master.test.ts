@@ -510,7 +510,7 @@ describe('a world with no campaign', () => {
       const [open, secret] = ['1'.repeat(64), '2'.repeat(64)];
       const adventures = adventureStore(connection.db);
       await adventures.replace('Tale', [{ path: 'book.pdf', hash: file, role: 'book', pages: 1, sections: [section] }]);
-      const picture = (hash: string, clean: boolean) => testRow(hash, { clean, place: 'SECRET mill', description: 'SECRET river', shown: { file: `${hash}.png`, columns: 20, rows: 10, feet: 10, crop: [0, 0] } });
+      const picture = (hash: string, clean: boolean) => testRow(hash, { clean, place: 'SECRET mill', description: 'SECRET river', shown: { file: `${hash}.png`, columns: 20, rows: 10, feet: 10, crop: [0, 0], use: 'play' } });
       const adventure = (await adventures.find('Tale')) ?? 0;
       await adventures.saveMap(adventure, picture(open, true));
       await adventures.saveMap(adventure, picture(secret, false));
@@ -539,7 +539,7 @@ describe('a world with no campaign', () => {
       const adventures = adventureStore(connection.db);
       await adventures.replace('Tale', [{ path: 'book.pdf', hash: file, role: 'book', pages: 1, sections: [section] }]);
       const walls = { of: 'x', from: 'x', lines: [[1, 1, 9, 1], [9, 1, 9, 5]] as [number, number, number, number][], doors: [], secrets: [{ open: [[9, 1, 9, 2]] as [number, number, number, number][], add: [], door: [9.5, 1, 9.5, 2] as [number, number, number, number] }], rooms: [{ label: '7', at: { col: 3, row: 2 } }] };
-      await adventures.saveMap((await adventures.find('Tale')) ?? 0, testRow('1'.repeat(64), { clean: true, shown: { file: `${'1'.repeat(64)}.png`, columns: 20, rows: 10, feet: 10, crop: [0, 0], walls } }));
+      await adventures.saveMap((await adventures.find('Tale')) ?? 0, testRow('1'.repeat(64), { clean: true, shown: { file: `${'1'.repeat(64)}.png`, columns: 20, rows: 10, feet: 10, crop: [0, 0], use: 'play', walls } }));
       await connection.db.insert(campaigns).values({ ...GAME, agreement, book: 'tale' });
       const maps = createMaps({ folder: folder(), bookFolder: folder({ [`${'1'.repeat(64)}.png`]: png(1_440, 720) }), foundryData: folder({ 'Data/keep': '' }) });
       const find = { tool: 'reveal_secret_door', input: { door: '' } };

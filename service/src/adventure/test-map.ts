@@ -33,7 +33,8 @@ function random(seed: number) {
   return () => (state = (state * 48_271) % 2_147_483_647) / 2_147_483_647;
 }
 
-export function testMap({ width = 1_000, height = 800, seed = 1, grid, from = 0, thick = 1, line = 'rgba(0, 0, 0, 0.45)', painted, black = [], mark, tiles }: Omit<MadeUp, 'jpeg'> = {}, kind: 'png' | 'jpg' | 'webp' = 'png'): Buffer {
+/** Such a map before it is saved, which takes longer than all the rest. */
+export function testDrawing({ width = 1_000, height = 800, seed = 1, grid, from = 0, thick = 1, line = 'rgba(0, 0, 0, 0.45)', painted, black = [], mark, tiles }: Omit<MadeUp, 'jpeg'> = {}): Canvas {
   const canvas = createCanvas(width, height);
   const ctx = canvas.getContext('2d');
   // Drawn as large as the picture, so that one of another size shows the same.
@@ -49,10 +50,17 @@ export function testMap({ width = 1_000, height = 800, seed = 1, grid, from = 0,
   ctx.setTransform(1, 0, 0, 1, 0, 0);
   if (painted) {
     const image = ctx.createImageData(width, height);
+    const { data } = image;
+    // Worked out once each, as there are millions of pixels.
+    const [across, along] = [Array.from({ length: width }, (_, x) => Math.sin(x / 90 + seed)), Array.from({ length: width + 2 * height }, (_, n) => 25 * Math.sin(n / 31))];
     for (let y = 0, at = 0; y < height; y++) {
+      const down = Math.cos(y / 70);
       for (let x = 0; x < width; x++, at += 4) {
-        const shade = 130 + 45 * Math.sin(x / 90 + seed) * Math.cos(y / 70) + 25 * Math.sin((x + 2 * y) / 31) + 50 * (next() - 0.5);
-        image.data.set([shade + 15, shade, shade - 25, 255], at);
+        const shade = 130 + 45 * across[x]! * down + along[x + 2 * y]! + 50 * (next() - 0.5);
+        data[at] = shade + 15;
+        data[at + 1] = shade;
+        data[at + 2] = shade - 25;
+        data[at + 3] = 255;
       }
     }
     ctx.putImageData(image, 0, 0);
@@ -74,16 +82,18 @@ export function testMap({ width = 1_000, height = 800, seed = 1, grid, from = 0,
     ctx.font = 'bold 40px sans-serif';
     ctx.fillText(mark, width / 2, height / 2);
   }
+  return canvas;
+}
+
+export function testMap(made: Omit<MadeUp, 'jpeg'> = {}, kind: 'png' | 'jpg' | 'webp' = 'png'): Buffer {
+  const canvas = testDrawing(made);
   return kind === 'png' ? canvas.toBuffer('image/png') : kind === 'jpg' ? canvas.toBuffer('image/jpeg', 85) : canvas.toBuffer('image/webp', 85);
 }
 
 /** The same, saved as a JPEG in between, so that it has the blocks of one. */
 export async function testScan({ jpeg = 60, ...made }: MadeUp): Promise<Canvas> {
-  const image = await loadImage(testMap(made));
-  const canvas = createCanvas(image.width, image.height);
-  const ctx = canvas.getContext('2d');
-  ctx.drawImage(image, 0, 0);
-  ctx.drawImage(await loadImage(canvas.toBuffer('image/jpeg', jpeg)), 0, 0);
+  const canvas = testDrawing(made);
+  canvas.getContext('2d').drawImage(await loadImage(canvas.toBuffer('image/jpeg', jpeg)), 0, 0);
   return canvas;
 }
 
@@ -158,8 +168,8 @@ export const NO_MARKS: Marks = { circles: [], rects: [], lines: [] };
 export const ROOM_MAP = { size: 40, columns: 24, rows: 15 };
 type Box = [left: number, top: number, right: number, bottom: number];
 
-/** Light rooms in dark rock, given in squares, with doors drawn as brown lines. All may be larger, with the same on it. */
-export function testRooms({ rooms = [], doors = [], scale = 1, rock = '#2a2622', ground = '#d8ceb4', letter }: { rooms?: Box[]; doors?: Box[]; scale?: number; rock?: string; ground?: string; letter?: [string, number, number] }) {
+/** Light rooms in dark rock, given in squares, with doors drawn as brown lines, and with `lines` the squares. All may be larger, with the same on it. */
+export function testRooms({ rooms = [], doors = [], scale = 1, rock = '#2a2622', ground = '#d8ceb4', letter, lines }: { rooms?: Box[]; doors?: Box[]; scale?: number; lines?: boolean; rock?: string; ground?: string; letter?: [string, number, number] }) {
   const { size, columns, rows } = ROOM_MAP;
   const canvas = createCanvas(columns * size * scale, rows * size * scale);
   const ctx = canvas.getContext('2d');
@@ -175,6 +185,11 @@ export function testRooms({ rooms = [], doors = [], scale = 1, rock = '#2a2622',
     ctx.moveTo(x1, y1);
     ctx.lineTo(x2, y2);
     ctx.stroke();
+  }
+  if (lines) {
+    ctx.fillStyle = 'rgba(0,0,0,0.5)';
+    for (let x = 0; x < columns; x++) ctx.fillRect(x, 0, 2 / size / scale, rows);
+    for (let y = 0; y < rows; y++) ctx.fillRect(0, y, columns, 2 / size / scale);
   }
   if (letter) {
     ctx.fillStyle = '#a00';

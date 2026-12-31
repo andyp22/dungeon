@@ -246,6 +246,8 @@ export const commands = {
         labels: z.array(z.strictObject({ id: foundryIdSchema, text: title, at: placeSchema, shown: z.boolean() })).max(LIMITS.creatures).optional(),
         /** The file of the picture, if the scene was made of a map. */
         map: mapFileSchema.nullable(),
+        /** It is only to look at: it has no squares, and nobody stands or fights on it. */
+        picture: z.literal(true).optional(),
         /** Those nobody has found, each at a square that touches it. For the DM alone. */
         secretDoors: z.array(z.strictObject({ id: foundryIdSchema, at: placeSchema })).max(LIMITS.creatures),
         /** Those that are locked and not secret. */
@@ -271,7 +273,8 @@ export const commands = {
    */
   activate_scene: {
     args: z.union([z.strictObject({ sceneId: foundryIdSchema }), z.strictObject({ entry: z.string().max(LIMITS.name) }), z.strictObject({ map: mapSceneSchema })]),
-    data: z.strictObject({ id: foundryIdSchema, name: title }),
+    /** `picture`: it is only to look at. */
+    data: z.strictObject({ id: foundryIdSchema, name: title, picture: z.literal(true).optional() }),
   },
   /**
    * Makes a secret door an ordinary one, which players see and can open. One that is ordinary already stays so.

@@ -145,6 +145,14 @@ export function readFight(): Fight | null {
   return parsed.success ? parsed.data : null;
 }
 
+/** A map without a scale. It is only to look at. */
+export const isPicture = (scene: FoundryScene | null) => scene !== null && flagOf(scene, 'picture') === true;
+
+/** Nobody can stand, move or fight where nothing says how far it is. */
+export function forPlay(scene: FoundryScene | null) {
+  if (isPicture(scene)) throw new Rejection('This map is only to look at: it has no squares, so nobody stands, moves or fights on it. Show another map, or draw one');
+}
+
 /** Everyone a command can name: the party, the tokens on the scene, who else is in the fight, and who waits for one without a map or is left from it. */
 export function readScene(): CommandData<'read_scene'> {
   const scene = activeScene();
@@ -170,7 +178,7 @@ export function readScene(): CommandData<'read_scene'> {
   const creatures = readable.slice(0, LIMITS.creatures);
   const map = scene && (mapFileSchema.safeParse(flagOf(scene, 'map')).data ?? null);
   return {
-    scene: scene && { id: scene.id, map: map ?? null, ...(map && { doors: doorPlaces(scene) }), name: named(scene.name), columns: squares(scene).columns, rows: squares(scene).rows, perSquare: scene.grid.distance, units: unitsOf(scene), ...(scene.grid.isHexagonal && { hexes: lie(scene) }), secretDoors: doorsThat(scene, ({ door }) => door === SECRET_DOOR), lockedDoors: doorsThat(scene, ({ door, ds }) => door === DOOR && ds === LOCKED) },
+    scene: scene && { id: scene.id, map: map ?? null, ...(isPicture(scene) && { picture: true as const }), ...(map && { doors: doorPlaces(scene) }), name: named(scene.name), columns: squares(scene).columns, rows: squares(scene).rows, perSquare: scene.grid.distance, units: unitsOf(scene), ...(scene.grid.isHexagonal && { hexes: lie(scene) }), secretDoors: doorsThat(scene, ({ door }) => door === SECRET_DOOR), lockedDoors: doorsThat(scene, ({ door, ds }) => door === DOOR && ds === LOCKED) },
     scenes: [...game.scenes].slice(0, LIMITS.creatures).map(({ id, name }) => ({ id, name: named(name) })),
     creatures,
     leftOut: everyone.size - creatures.length,

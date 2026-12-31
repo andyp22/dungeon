@@ -155,3 +155,16 @@ Built and run with `adventure:maps --walls`, with `claude-opus-5-6`. 43 maps wer
 - **Result:** 40 of the 83 maps that can be shown have walls and doors. 18 of them have ways that only the DM is told of. 4 are open places with houses seen from the roof and fail the check, 2 have no use for walls, and the ragged cave has its walls turned off by hand.
 - **Looked at by the build session** as overlays of the painted copies: every new map once, at about 650 pixels, and one larger. Small faults can have been missed. One outdoor map (four versions) has a wall over open ground near an edge, because its outline stops there.
 - **Not tried yet:** any of it in Foundry.
+
+## Trial of large scenes (step 6b)
+
+Run with `spikes/phase8/large-scene.ts` in Foundry 13.351 with `dnd5e` 5.2.5, on a Ryzen 7 2700X with a GTX 1660 Ti. Each scene has squares of 50 pixels, 200 walls and a made-up picture of 4000 pixels on its long side. The times are from one run, so the smaller differences say nothing.
+
+| Squares | Made and drawn for the DM | Ready for the player | Drawn once more | Sight worked out | Middle and slowest frame while panning |
+|---|---|---|---|---|---|
+| 100 x 100, first | 755 ms | 940 ms | 180 ms | 0.6 ms | 16.7 and 20.6 ms |
+| 230 x 300 | 511 ms | 2,097 ms | 136 ms | 0.5 ms | 16.7 and 24.7 ms |
+| 320 x 320 | 515 ms | 895 ms | 155 ms | 0.4 ms | 16.7 and 19.1 ms |
+| 100 x 100, again | 468 ms | 2,473 ms | 167 ms | 0.5 ms | 16.6 and 18.7 ms |
+
+A scene of 320 squares on a side is as quick as one of 100, so the limit went from 200 to 320 and no further. Nothing larger was tried, nor a slower PC.

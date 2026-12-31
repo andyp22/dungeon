@@ -86,7 +86,7 @@ export interface DungeonMasterOptions {
   planModel?: string;
   execute: Bridge['execute'];
   /** The map library. Without one there are no maps to show. */
-  maps?: (Pick<Maps, 'search' | 'has' | 'rooms' | 'scale' | 'scene'> & Partial<Pick<MapLibrary, 'forGame' | 'known'>>) | undefined;
+  maps?: (Pick<Maps, 'search' | 'has' | 'rooms' | 'about' | 'scene'> & Partial<Pick<MapLibrary, 'forGame' | 'known'>>) | undefined;
   /** Gets no chat, notes or narration: the user is a player too. */
   log: (message: string) => void;
   timing?: typeof TIMING;

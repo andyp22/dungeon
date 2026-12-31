@@ -43,13 +43,13 @@ type Box = [number, number, number, number];
 const [A, B]: [Box, Box] = [[2, 2, 8, 8], [9, 2, 15, 8]];
 const GAP: Box = [7.9, 4.5, 9.1, 5.5];
 const DOOR: Box = [8.5, 4.5, 8.5, 5.5];
-/** Squares of 72 pixels, as those of a map without lines are taken to be. */
+/** Squares of 72 pixels, which are drawn. */
 const SCALE = 1.8;
 const S: [string, number, number] = ['S', 8.35, 4.2];
-const hall = (more: Parameters<typeof testRooms>[0] = {}) => testRooms({ rooms: [A, B], scale: SCALE, ...more });
+const hall = (more: Parameters<typeof testRooms>[0] = {}) => testRooms({ rooms: [A, B], scale: SCALE, lines: true, ...more });
 const put = (name: string, canvas: Canvas) => writeFileSync(join(folder, name), canvas.toBuffer('image/png'));
 
-const SAID = { isMap: true, area: null, playersMaySee: true, gridDrawn: false, feetPerSquare: 5, place: 'SECRET place', description: 'Two halls', marks: NO_MARKS };
+const SAID = { isMap: true, area: null, playersMaySee: true, gridDrawn: true, feetPerSquare: 5, place: 'SECRET place', description: 'Two halls', marks: NO_MARKS };
 const says = (more: object = {}): FakeStep[] => [{ tool: 'record_picture', input: { ...SAID, ...more } }];
 const clean: FakeStep[] = [{ tool: 'record_check', input: { playersMaySee: true, marks: [] } }];
 const marked = { playersMaySee: false, marks: { ...NO_MARKS, circles: [{ x: 355, y: 270, radius: 15 }] } };
@@ -95,13 +95,13 @@ async function change(row: MapRow, more: object) {
   await store().saveWalls(await adventure(), row.hash, { ...row.shown!.walls!, ...more }, row.shown!);
 }
 
-/** A database that does something when a row is saved, the `at`th time. */
-function whenSaving(act: () => void, at = 1) {
+/** A database that does something when a row is saved, the `at`th time, or from then on. */
+function whenSaving(act: () => void, at = 1, isLasting = false) {
   let saved = 0;
   const db = new Proxy(connection.db, {
     get(target, key) {
       const value: unknown = Reflect.get(target, key, target);
-      if (key === 'insert' && ++saved === at) act();
+      if ((key === 'insert' || key === 'update') && ++saved >= at && (saved === at || isLasting)) act();
       return typeof value === 'function' ? (value.bind(target) as unknown) : value;
     },
   });
@@ -188,7 +188,7 @@ describe('asking where the walls of the maps are', () => {
   });
 
   it('asks about each floor of a house, which look alike in small', async () => {
-    for (const floor of [1, 2]) writeFileSync(join(folder, `${floor}.png`), testPlan(floor));
+    for (const floor of [1, 2]) writeFileSync(join(folder, `${floor}.png`), testPlan(floor, { grid: 72 }));
     await run([says({ description: 'A house' }), says({ description: 'Upstairs' }), clean, clean]);
     expect((await walls(plans(NO_PLAN), plans(NO_PLAN))).requests).toHaveLength(2);
     expect(await stored()).toMatchObject([{ floorPlan: NO_PLAN }, { floorPlan: NO_PLAN }]);
@@ -296,7 +296,8 @@ describe('an answer that was paid for', () => {
     rmSync(join(folder, 'b.png'));
     await connection.db.execute(sql`update adventure_maps set shown = null where hash = ${a!.hash}`);
     expect((await walls(plans())).requests).toEqual([]);
-    expect((await stored())[0]?.shown).not.toHaveProperty('walls');
+    // It had walls, so it is not shown without.
+    expect((await stored())[0]?.shown).toBeNull();
     // It is there again, and serves both.
     put('b.png', hall({ letter: S }));
     expect(await run([])).toMatchObject({ code: 0, requests: [] });
@@ -353,6 +354,48 @@ describe('an answer that was paid for', () => {
       expect(await stored()).toEqual(before);
     }
   }, 40_000);
+
+  it.each([['is stopped', false], ['fails', true]])('serves a map in its old squares or in its new ones, also when the run %s at any save', async (_case, isFailing) => {
+    const before = await answered();
+    // Half as large as they are drawn.
+    writeFileSync(join(root, 'corrections.json'), JSON.stringify(Object.fromEntries(before.map(({ hash }) => [hash, { grid: { size: 1_000 / 48, x: 0, y: 0 } }]))));
+    const between = [];
+    for (let at = 1; ; at++) {
+      const stop = new AbortController();
+      const { db, done } = whenSaving(() => {
+        if (isFailing) throw new Error('SECRET');
+        stop.abort();
+      }, at, isFailing);
+      await run([], { signal: stop.signal, open: () => Promise.resolve({ db, close: () => Promise.resolve() }) });
+      if (!done()) break;
+      between.push((await stored())[0]?.shown);
+      expect(readdirSync(join(root, 'kept'))).toContain(between.at(-1)?.file);
+    }
+    const now = (await stored())[0]?.shown;
+    expect(now).toMatchObject({ columns: 48, walls: { rooms: [{}, {}] } });
+    expect(between.length).toBeGreaterThan(2);
+    for (const shown of between) expect([before[0]?.shown, now]).toContainEqual(shown);
+  }, 60_000);
+
+  it('holds a map back whose squares are others now while the walls for them cannot be made', async () => {
+    const [a, b] = await answered();
+    rmSync(join(folder, 'b.png'));
+    const file = join(root, 'corrections.json');
+    writeFileSync(file, JSON.stringify({ [a!.hash]: { grid: { size: 1_000 / 48, x: 0, y: 0 } } }));
+    const { printed } = await run([]);
+    const number = (await store().numbers(await adventure())).get(a!.hash);
+    expect(printed).toContain(`Held back: 1 map whose walls could not be made for its squares as they are now (number ${number}). That needs the picture that was asked about, or "walls": false (see the README).`);
+    expect((await stored())[0]?.shown).toBeNull();
+    put('b.png', hall({ letter: S }));
+    await run([]);
+    expect(wallsOf((await stored())[0])).toMatchObject({ of: b!.hash });
+    // Or a person wants it without.
+    rmSync(join(folder, 'b.png'));
+    writeFileSync(file, JSON.stringify({ [a!.hash]: { walls: false } }));
+    await run([]);
+    expect((await stored())[0]?.shown).toMatchObject({ columns: 24 });
+    expect((await stored())[0]?.shown).not.toHaveProperty('walls');
+  }, 60_000);
 
   it('is asked for by one run at a time', async () => {
     put('a.png', hall());
@@ -414,6 +457,41 @@ it('leaves a map without walls when the file with corrections says so, and gives
   expect(await stored()).toEqual(before);
 }, 40_000);
 
+describe('buildings that are seen from the roof', () => {
+  // Nothing says that there is open ground around them, so it could be a dungeon of which the doors were missed.
+  const houses = testFloorPlan([[2, 2, 6, 5], [10, 2, 14, 6], [3, 9, 7, 13], [12, 9, 18, 13]].map((box, i) => ({ box: box as Box, plan: i + 1 })));
+  const village = () => testRooms({ rooms: [[2, 2, 6, 5], [10, 2, 14, 6], [3, 9, 7, 13], [12, 9, 18, 13]], scale: SCALE, lines: true, rock: '#7a8a5a', ground: '#4a2a1a' });
+
+  it('are solid once a person says so, without asking again, and are named by number before', async () => {
+    put('a.png', village());
+    await run([says(), clean]);
+    const { printed } = await walls(plans(houses));
+    const [row] = await stored();
+    expect(problemOf(row)).toBe('cut off');
+    const number = (await store().numbers(await adventure())).get(row!.hash);
+    expect(printed.join('\n')).toContain(`seen from the roof: number ${number}.`);
+    writeFileSync(join(root, 'corrections.json'), JSON.stringify({ [row!.hash]: { walls: 'solid' } }));
+    const { requests, printed: after } = await run([]);
+    expect(requests).toEqual([]);
+    expect(after).toContain('Walls and doors: 1 map can be shown with them. 1 of them has buildings that are solid.');
+    expect(wallsOf((await stored())[0])).toMatchObject({ solid: true, doors: [], secrets: [] });
+  });
+});
+
+it('gives a map the walls of the same without a grid, when a model saw no rooms on the one with it', async () => {
+  put('a.png', hall({ rooms: [A, B, GAP] }));
+  await run([says(), clean]);
+  await walls(plans(NO_PLAN));
+  expect(problemOf((await stored())[0])).toBe('no inside');
+  put('b.png', hall({ rooms: [A, B, GAP], lines: false }));
+  await run([says({ gridDrawn: false }), clean]);
+  await walls(plans());
+  const rows = await stored();
+  expect(rows.map(wallsOf).filter(Boolean)).toHaveLength(2);
+  // What was paid for stays.
+  expect(rows.map(({ floorPlan }) => floorPlan?.inside)).toEqual([false, true]);
+}, 40_000);
+
 describe('the count', () => {
   it('has the maps whose copy is only made when the run begins, as that asks about them', async () => {
     put('a.png', hall());
@@ -435,7 +513,7 @@ describe('the count', () => {
     await run([says(), clean]);
     const [row] = await stored();
     // More squares than a scene can have.
-    writeFileSync(join(root, 'corrections.json'), JSON.stringify({ [row!.hash]: { grid: { size: 4, x: 0, y: 0 } } }));
+    writeFileSync(join(root, 'corrections.json'), JSON.stringify({ [row!.hash]: { feet: 10, grid: { size: 4, x: 0, y: 0 } } }));
     expect((await run([], { flags: ['--walls', '--count'] })).printed.join()).toMatch(/Walls: 0 maps to be asked about/);
     expect((await walls(plans())).requests).toEqual([]);
   });

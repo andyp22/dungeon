@@ -1,6 +1,6 @@
 import type { MapScene } from '@dungeon/shared';
 import { afterEach, describe, expect, it, vi } from 'vitest';
-import { findCreature } from './creatures';
+import { findCreature, readScene } from './creatures';
 import { DM, addToken, compendiumDocument, companionFlags, hexMap, makeActor, makeScene, stubWorld } from './fake-world';
 import { Rejection } from './rejection';
 import { activateScene, createCompanion, moveToken, readSceneWithLabels, revealDoor, revealLabel, spawn, unlockDoor } from './scenes';
@@ -455,6 +455,32 @@ describe('a map from the library', () => {
     expect(canvas.scene?.id).toBe(shown.id);
     // The user's own scene is left as it was.
     expect(inn).toMatchObject({ name: 'Inn', flags: {} });
+  });
+
+  it('that is only to look at has no grid, and says of itself that it is that', async () => {
+    const { create } = stubWorld();
+    served();
+    const { id } = await activateScene({ map: { ...map, walls: [], lights: [], lit: true, picture: true } }, from(GOBLIN));
+    // Also when it is shown again by its own name.
+    expect(await activateScene({ sceneId: id }, from(GOBLIN))).toMatchObject({ id, picture: true });
+    // Nobody measures on it in feet.
+    expect(create.scene.mock.calls[0]?.[0]).toMatchObject({ grid: { type: 0, size: 100, distance: 1, units: '' }, tokenVision: false, flags: { 'claude-dungeon-master': { map: file, picture: true } } });
+    expect(readScene().scene).toMatchObject({ map: file, picture: true });
+    stubWorld({ scenes: [makeScene()] });
+    expect(readScene().scene).not.toHaveProperty('picture');
+  });
+
+  it('that is only to look at takes nobody on it, whatever else is asked', async () => {
+    const actor = makeActor({ type: 'character', hasPlayerOwner: true, name: 'Tordek' });
+    const scene = makeScene({ flags: { 'claude-dungeon-master': { map: file, picture: true } } });
+    stubWorld({ actors: [actor], scenes: [scene] });
+    const token = addToken(as(scene), { actorId: actor.id, actorLink: true });
+    await expect(spawn('c1', { entry: 'e', count: 1, disposition: 'hostile', onMap: true }, from(GOBLIN))).rejects.toThrow(/only to look at/);
+    await expect(moveToken({ creatureId: actor.id, path: [{ col: 3, row: 3 }] })).rejects.toThrow(/only to look at/);
+    expect(scene.createEmbeddedDocuments).not.toHaveBeenCalled();
+    expect(token.move).not.toHaveBeenCalled();
+    // Who is not on the map can still come in.
+    expect((await spawn('c2', { entry: 'e', count: 1, disposition: 'hostile', onMap: false }, from(GOBLIN))).creatures).toHaveLength(1);
   });
 
   it('has squares of as many feet as the map says, and its lights reach as many squares', async () => {

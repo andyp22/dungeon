@@ -31,9 +31,11 @@ export interface Built {
   rooms: { label: string | null; outdoors: boolean; outline: Point[]; part: number | null }[];
   /** There are secret doors, whether or not a way through each could be made: a part may be one that players must find. */
   hides: boolean;
+  /** The buildings that nobody can go into, as they are seen from the roof. Not there if the map shows its rooms. */
+  solid?: Point[][];
 }
 /** Why walls cannot be used. It says nothing of the map. */
-export type Problem = 'no inside' | 'no rooms' | 'misplaced' | 'cut off' | 'leaks' | 'doors' | 'too many';
+export type Problem = 'no inside' | 'no rooms' | 'misplaced' | 'cut off' | 'leaks' | 'doors' | 'too many' | 'hidden';
 
 /** The cells of the raster along the side of a square. All lengths below are in cells, unless they say otherwise. */
 const CELLS = 12;
@@ -732,16 +734,36 @@ function waysBetween(floor: Floor, rooms: Room[], parts: (number | null)[], line
   return ways.sort((p, q) => p.far - q.far);
 }
 
-/** `size` is how many pixels of the picture a square is. */
-export function buildWalls(canvas: Canvas, plan: FloorPlan, size: number): Built | { problem: Problem } {
+const inSquares = ([x, y]: Point): Point => [x / CELLS, y / CELLS];
+
+/** Walls all round what was given as rooms, and nothing in them. Without open ground in the answer all of the map is that. */
+function blocksOf(rooms: Room[], width: number, height: number): Built {
+  const [houses, grounds] = [false, true].map((outdoors) => rooms.filter((room) => room.outdoors === outdoors)) as [Room[], Room[]];
+  const floor = new Floor(width, height);
+  floor.fill(houses);
+  join(floor, houses, []);
+  const open = grounds.length ? grounds : [{ label: null, given: [[0, 0], [width, 0], [width, height], [0, height]] as Point[] }];
+  return {
+    lines: around(floor).map((line) => line.map((value) => value / CELLS) as Line),
+    doors: [], secrets: [], ways: [], hides: false,
+    rooms: open.map(({ label, given }) => ({ label, outdoors: true, outline: given.map(inSquares), part: 1 })),
+    solid: houses.map(({ given }) => given.map(inSquares)),
+  };
+}
+
+/** `size` is how many pixels of the picture a square is. `asSolid`: a person says that its buildings are seen from the roof. */
+export function buildWalls(canvas: Canvas, plan: FloorPlan, size: number, asSolid = false): Built | { problem: Problem } {
   if (!plan.inside) return { problem: 'no inside' };
-  if (!plan.rooms.length) return { problem: 'no rooms' };
+  if (!plan.rooms.length || (asSolid && plan.rooms.every(({ outdoors }) => outdoors))) return { problem: 'no rooms' };
+  // A block where players see nothing would tell of it.
+  if (asSolid && plan.doors.some(({ kind }) => kind === 'secret')) return { problem: 'hidden' };
   const shades = shadesOf(canvas, size);
   const { width, height, grey } = shades;
   const place = ({ x, y }: { x: number; y: number }): Point => [(x * canvas.width * CELLS) / size / 1_000, (y * canvas.height * CELLS) / size / 1_000];
 
   const outlines = plan.rooms.map(({ outline, ...room }, number) => ({ ...room, number, given: outline.map(place) }));
   if (!isPlaced(outlines, shades)) return { problem: 'misplaced' };
+  if (asSolid) return blocksOf(outlines.map((room) => ({ ...room, points: room.given })), width, height);
 
   let lost = 0;
   const doors: Door[] = [];
@@ -833,7 +855,7 @@ export function buildWalls(canvas: Canvas, plan: FloorPlan, size: number): Built
     doors: placed.map(({ kind, c }) => ({ kind, c: squares(c) })),
     secrets: secrets.map(hidden),
     ways: ways.map((way) => ({ ...hidden(way), rooms: way.rooms })),
-    rooms: rooms.map(({ label, outdoors, points }, i) => ({ label, outdoors, outline: points.map(([x, y]): Point => [x / CELLS, y / CELLS]), part: shut[i]! })),
+    rooms: rooms.map(({ label, outdoors, points }, i) => ({ label, outdoors, outline: points.map(inSquares), part: shut[i]! })),
     hides: plan.doors.some(({ kind }) => kind === 'secret'),
   };
 }
@@ -850,6 +872,8 @@ export interface Carried {
   rooms: { label: string; at: Square }[];
   /** Where to begin. Not there if that could be a place that players must find. */
   start?: Square;
+  /** Its buildings are seen from the roof, and nobody can go into them. */
+  solid?: true;
 }
 
 /** How a version lies on the one that the walls were made of. */
@@ -901,7 +925,7 @@ function startOf(rooms: Built['rooms'], ways: Built['ways'], hides: boolean, see
     .sort((a, b) => Number(b.room.outdoors) - Number(a.room.outdoors) || b.area - a.area)[0]?.at;
 }
 
-export function carried({ lines, doors, secrets, ways, rooms, hides }: Built, onto: Onto): Carried {
+export function carried({ lines, doors, secrets, ways, rooms, hides, solid }: Built, onto: Onto): Carried {
   // A thousandth of a square is less than a pixel. The same place stays the same.
   const round = (value: number) => Math.round(value * 1_000) / 1_000;
   const place = ([x, y]: Point): Point => [round(x * onto.across - onto.left), round(y * onto.down - onto.top)];
@@ -920,7 +944,7 @@ export function carried({ lines, doors, secrets, ways, rooms, hides }: Built, on
   };
   const labelOf = (room: Built['rooms'][number]) => room.label?.trim();
   const outlines = rooms.map(({ outline }) => outline.map(place));
-  const houses = outlines.filter((_, i) => !rooms[i]!.outdoors);
+  const houses = [...outlines.filter((_, i) => !rooms[i]!.outdoors), ...(solid ?? []).map((outline) => outline.map(place))];
   const seen = rooms.flatMap((room, i) => {
     const points = outlines[i]!;
     const at = squareIn(points, room.outdoors ? houses : [], onto);
@@ -937,5 +961,6 @@ export function carried({ lines, doors, secrets, ways, rooms, hides }: Built, on
       return label ? [{ label, at }] : [];
     }),
     ...(start && { start }),
+    ...(solid && { solid: true as const }),
   };
 }

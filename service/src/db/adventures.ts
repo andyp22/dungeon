@@ -22,6 +22,8 @@ const AT_ONCE = 1_000;
 /** Postgres refuses a NUL, and in `jsonb` half of a pair of surrogates. */
 const storable = (text: string) => text.replaceAll('\u0000', '').toWellFormed();
 
+const storableWalls = (walls: ShownWalls): ShownWalls => ('rooms' in walls ? { ...walls, rooms: walls.rooms.map((room) => ({ ...room, label: storable(room.label) })) } : walls);
+
 /** What is there stays when a map is saved again. */
 const KEPT = {
   floorPlan: sql`coalesce(excluded.floor_plan, ${adventureMaps.floorPlan})`,
@@ -92,6 +94,12 @@ export function adventureStore(db: Database) {
       });
     },
 
+    /** The number of each in the database, by its hash. It says nothing of what is on a map, so it can be shown to the user. */
+    async numbers(adventure: number): Promise<Map<string, number>> {
+      const rows = await db.select({ hash: adventureMaps.hash, seq: adventureMaps.seq }).from(adventureMaps).where(eq(adventureMaps.adventure, adventure));
+      return new Map(rows.map(({ hash, seq }) => [hash, seq]));
+    },
+
     /** The names of the copies for players that any adventure has. */
     async copies(): Promise<Set<string>> {
       const rows = await db.select({ shown: adventureMaps.shown }).from(adventureMaps).where(isNotNull(adventureMaps.shown));
@@ -108,9 +116,14 @@ export function adventureStore(db: Database) {
       await db.insert(adventureMaps).values({ adventure, hash, ...about }).onConflictDoUpdate({ target: [adventureMaps.adventure, adventureMaps.hash], set: { ...about, ...KEPT } });
     },
 
+    /** Shows a map as it is given, with its squares and its walls at once, so that nobody ever gets the one without the other. */
+    async saveShown(adventure: number, hash: string, shown: Shown | null): Promise<void> {
+      await db.update(adventureMaps).set({ shown: shown && { ...shown, ...(shown.walls && { walls: storableWalls(shown.walls) }) } }).where(and(eq(adventureMaps.adventure, adventure), eq(adventureMaps.hash, hash)));
+    },
+
     /** Gives a map walls, or takes them away, if it is still shown in those squares. */
     async saveWalls(adventure: number, hash: string, walls: ShownWalls | null, { columns, rows }: Pick<Shown, 'columns' | 'rows'>): Promise<void> {
-      const clean = walls && 'rooms' in walls ? { ...walls, rooms: walls.rooms.map((room) => ({ ...room, label: storable(room.label) })) } : walls;
+      const clean = walls && storableWalls(walls);
       const { shown } = adventureMaps;
       await db
         .update(adventureMaps)

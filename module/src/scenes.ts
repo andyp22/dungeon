@@ -1,5 +1,5 @@
 import { type CommandArgs, type CommandData, LIMITS, MAPS_FOLDER, MODULE_ID, type MapScene, type Square, squareSchema, wallPlaceSchema, withoutGaps } from '@dungeon/shared';
-import { CLOSED, DOOR, LOCKED, SECRET_DOOR, activeScene, besideWall, findCreature, flagOf, inParty, named, placeOf, readScene, squares, startedCombat, tokenCreatureId, unitsOf } from './creatures';
+import { CLOSED, DOOR, LOCKED, SECRET_DOOR, activeScene, besideWall, findCreature, flagOf, forPlay, inParty, isPicture, named, placeOf, readScene, squares, startedCombat, tokenCreatureId, unitsOf } from './creatures';
 import type { Library } from './library';
 import { Rejection } from './rejection';
 import { withoutSecrets } from './sheets';
@@ -50,7 +50,7 @@ function lighting({ globalLight, ...environment }: { globalLight?: { enabled?: b
  * The scene of a map, made when it is first shown and found again by the random name of its picture.
  * Nothing that players are sent of it says what it is.
  */
-async function sceneOfMap({ file, width, height, gridSize, feet = USUAL_FEET, walls, lights, lit, start }: MapScene): Promise<FoundryScene> {
+async function sceneOfMap({ file, width, height, gridSize, feet = USUAL_FEET, walls, lights, lit, picture, start }: MapScene): Promise<FoundryScene> {
   const made = [...game.scenes].find((scene) => flagOf(scene, 'map') === file);
   if (made) return made;
   const src = `${MAPS_FOLDER}/${file}`;
@@ -66,12 +66,13 @@ async function sceneOfMap({ file, width, height, gridSize, feet = USUAL_FEET, wa
     // So that the places of walls and lights are those in the picture.
     padding: 0,
     background: { src },
-    grid: { type: 1, size: gridSize, distance: feet, units: 'ft' },
-    tokenVision: true,
+    grid: picture ? { type: 0, size: gridSize, distance: 1, units: '' } : { type: 1, size: gridSize, distance: feet, units: 'ft' },
+    // With it, players would see nothing where they have no token.
+    tokenVision: !picture,
     environment: { globalLight: { enabled: lit } },
     walls: walls.map(({ c, kind }) => ({ c, ...WALLS[kind] })),
     lights: lights.map(({ x, y, range, color, alpha }) => ({ x, y, config: { dim: range * feet, bright: (range * feet) / 2, color, alpha } })),
-    flags: { [MODULE_ID]: { map: file, ...(start && { start }) } },
+    flags: { [MODULE_ID]: { map: file, ...(picture && { picture }), ...(start && { start }) } },
   });
   if (!scene) throw new Error('Foundry did not make the scene');
   return scene;
@@ -105,7 +106,7 @@ export async function activateScene(args: CommandArgs<'activate_scene'>, library
   const scene = await sceneFor(args, library);
   if (!scene.active) await scene.activate();
   await drawn(scene);
-  return { id: scene.id, name: named(scene.name) };
+  return { id: scene.id, name: named(scene.name), ...(isPicture(scene) && { picture: true as const }) };
 }
 
 type Drawing = { _id: string; x: number; y: number; text?: string; hidden?: boolean; shape?: { width?: number | null; height?: number | null } };
@@ -284,6 +285,7 @@ export async function spawn(
   if (actorsMade.length && !onMap) return listed(actorsMade);
 
   const scene = onMap ? shownScene() : null;
+  forPlay(scene);
   if (scene) await drawn(scene);
 
   let actor: FoundryActor;
@@ -371,6 +373,7 @@ export async function moveToken({ creatureId, path }: CommandArgs<'move_token'>)
   const { token, actor, name } = findCreature(creatureId);
   if (!token) throw new Rejection(`${name} has no token on the map`);
   const scene = token.parent;
+  forPlay(scene);
   const size = spaceOf(token);
   const from = placeOf(token);
   const to = path.at(-1) ?? from;

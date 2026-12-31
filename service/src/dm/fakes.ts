@@ -26,7 +26,7 @@ export function mapLibrary() {
     search: vi.fn<Maps['search']>(() => Promise.resolve({ maps: [{ map: 'cellar.dd2vtt', squares: '4 x 2', walls: true }], total: 1, pages: 1 })),
     rooms: vi.fn<Maps['rooms']>(() => Promise.resolve(undefined)),
     known: vi.fn<Maps['known']>(() => Promise.resolve(undefined)),
-    scale: vi.fn<Maps['scale']>(() => Promise.resolve(undefined)),
+    about: vi.fn<Maps['about']>(() => Promise.resolve({})),
     has: vi.fn((id: string) => Promise.resolve(id === 'cellar.dd2vtt')),
     scene: vi.fn(async (id: string, nameFor: NameFor) => {
       if (id !== 'cellar.dd2vtt') throw new MapProblem('There is no map with that id. Find one with search_maps');
@@ -153,7 +153,7 @@ export function memory() {
 export function module() {
   const applied = new Map<string, unknown>();
   const creatures: Creature[] = [TORDEK, MIALEE, MIRA, ...GOBLINS];
-  const state = { fight: null as Fight | null, scene: { id: SCENE, name: 'Cave', columns: 20, rows: 15, perSquare: 5, units: 'ft', map: null as string | null, secretDoors: [] as { id: string; at: Place }[], lockedDoors: [] as { id: string; at: Place }[], doors: undefined as [number, number, number, number][] | undefined, labels: undefined as { id: string; text: string; at: Place; shown: boolean }[] | undefined, hexes: undefined as string | undefined } };
+  const state = { fight: null as Fight | null, scene: { id: SCENE, name: 'Cave', columns: 20, rows: 15, perSquare: 5, units: 'ft', map: null as string | null, picture: undefined as true | undefined, secretDoors: [] as { id: string; at: Place }[], lockedDoors: [] as { id: string; at: Place }[], doors: undefined as [number, number, number, number][] | undefined, labels: undefined as { id: string; text: string; at: Place; shown: boolean }[] | undefined, hexes: undefined as string | undefined } };
   const answers: Record<string, (args: never) => unknown> = {
     read_characters: () => ({ characters: [], leftOut: 0 }),
     read_scene: () => ({ scene: state.scene, scenes: [{ id: SCENE, name: 'Cave' }], creatures, leftOut: 0, fight: state.fight }),

@@ -32,8 +32,8 @@ export interface Acting {
   mapRooms: Maps['rooms'];
   /** What only the DM may know of the scene of a map of the book, by its file. */
   mapKnown: Maps['known'];
-  /** How many feet a square of a map is, or that nobody knows, where the map says so. */
-  mapScale: Maps['scale'];
+  /** What the DM has to know of a map to use it. */
+  aboutMap: Maps['about'];
 }
 
 export type Asked = {
@@ -48,7 +48,7 @@ export type Asked = {
 export type Look = <Name extends CommandName>(name: Name, args: CommandArgs<Name>) => Promise<CommandData<Name>>;
 
 /** What a tool may read of the records, all of the same game, and of the map library. */
-export type Records = Pick<GameStore, 'plan' | 'places' | 'bookSections'> & { maps: Pick<Maps, 'search' | 'has' | 'rooms'> & Partial<Pick<Maps, 'known'>> };
+export type Records = Pick<GameStore, 'plan' | 'places' | 'bookSections'> & { maps: Pick<Maps, 'search' | 'has' | 'rooms' | 'about'> & Partial<Pick<Maps, 'known'>> };
 
 /** The fields that name creatures, one or a list, and who may be named. They are found before the tool runs. */
 type Refs = Record<string, 'any' | 'party' | 'player'>;

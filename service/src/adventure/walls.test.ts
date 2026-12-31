@@ -440,6 +440,55 @@ describe('the check of the walls', () => {
   });
 });
 
+describe('buildings that are seen from the roof', () => {
+  const ground = { box: [0, 0, 24, 15] as Box, outdoors: true, label: 'g' };
+  // Each is a plan of its own, as they stand apart from each other.
+  const houses = ([[2, 2, 6, 5], [10, 2, 14, 6], [3, 9, 7, 13], [12, 9, 18, 13]] as Box[]).map((box, i) => ({ box, plan: i + 2, label: `${i + 1}` }));
+  const drawn = { rock: '#7a8a5a', ground: '#4a2a1a', rooms: houses.map(({ box }) => box) };
+  const middle = ([left, top, right, bottom]: Box): [number, number] => [(left + right) / 2, (top + bottom) / 2];
+  const asSolid = (plan: FloorPlan) => buildWalls(testRooms(drawn), plan, ROOM_MAP.size, true);
+
+  it('are solid blocks when a person says so, and nobody begins in one', () => {
+    const built = asSolid(testFloorPlan([ground, ...houses])) as Built;
+    for (const { box } of houses) {
+      expect(isWalled(built.lines, box, 0.2)).toBe(true);
+      expect(reaches(built.lines, [22, 7], middle(box))).toBe(false);
+    }
+    expect(built).toMatchObject({ doors: [], secrets: [], ways: [], hides: false, rooms: [{ label: 'g' }] });
+    const over = carried(built, { across: 1, down: 1, left: 0, top: 0, columns: 24, rows: 15 });
+    expect(over).toMatchObject({ solid: true, rooms: [{ label: 'g' }] });
+    const { col, row } = over.start!;
+    expect(houses.some(({ box: [left, top, right, bottom] }) => col >= left && col < right && row >= top && row < bottom)).toBe(false);
+  });
+
+  it('are one block where two parts of one touch', () => {
+    const { lines } = buildWalls(testRooms({ ...drawn, rooms: [...drawn.rooms, [6, 3, 8, 5]] }), testFloorPlan([ground, ...houses, { box: [6, 3, 8, 5], plan: 2 }]), ROOM_MAP.size, true) as Built;
+    expect(lines.some(([a, b, c, d]) => Math.abs(a - 6) < 0.2 && Math.abs(c - 6) < 0.2 && Math.min(b, d) > 2.8 && Math.max(b, d) < 5.2 && Math.abs(d - b) > 1.5)).toBe(false);
+  });
+
+  // It may be a dungeon of which doors or passages were missed.
+  it.each<[string, Parameters<typeof testFloorPlan>]>([
+    ['stand in open ground', [[ground, ...houses]]],
+    ['stand in nothing that the answer has', [houses]],
+  ])('are never taken for solid by code, also where they %s', (_case, plan) => {
+    expect(buildWalls(testRooms(drawn), testFloorPlan(...plan), ROOM_MAP.size)).toEqual({ problem: 'cut off' });
+  });
+
+  it('are solid when a person says so, whatever else the answer has', () => {
+    const built = asSolid(testFloorPlan(houses, [{ c: [3.5, 5, 4.5, 5] }])) as Built;
+    for (const { box } of houses) expect(isWalled(built.lines, box, 0.2)).toBe(true);
+    expect(built).toMatchObject({ doors: [], secrets: [], ways: [], rooms: [{ label: null, outdoors: true }] });
+    expect(carried(built, { across: 1, down: 1, left: 0, top: 0, columns: 24, rows: 15 }).start).toBeDefined();
+  });
+
+  it('are never made where something is hidden, nor where they are not drawn', () => {
+    expect(asSolid(testFloorPlan(houses, [{ c: [3.5, 5, 4.5, 5], kind: 'secret' }]))).toEqual({ problem: 'hidden' });
+    expect(asSolid(testFloorPlan(houses.map((house) => ({ ...house, box: house.box.map((n) => n + 1.4) as Box }))))).toEqual({ problem: 'misplaced' });
+    expect(asSolid(testFloorPlan([ground]))).toEqual({ problem: 'no rooms' });
+    expect(asSolid({ inside: false, rooms: [], doors: [] })).toEqual({ problem: 'no inside' });
+  });
+});
+
 describe('walls that are carried over to another version', () => {
   type Room = Built['rooms'][number];
   const room = (label: string | null, [left, top, right, bottom]: Box, more: Partial<Room> = {}): Room => ({ label, outdoors: false, part: 1, outline: [[left, top], [right, top], [right, bottom], [left, bottom]], ...more });

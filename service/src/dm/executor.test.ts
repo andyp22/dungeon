@@ -950,6 +950,12 @@ describe('the tools of a planned campaign', () => {
     expect(maps.has).toHaveBeenCalledWith('cellar.dd2vtt');
   });
 
+  it('give no id of a map that is only to look at, though it was chosen before that was known', async () => {
+    store.saved = plan();
+    maps.about.mockResolvedValue({ lookOnly: 'only to look at' });
+    expect(json(await executor().call('read_encounter', { name: 'Cellar' }))).not.toHaveProperty('mapId');
+  });
+
   it.each(['Gate', 'Bridge'])('refuse %s, which is not an encounter of this chapter, and name those that are', async (name) => {
     store.saved = plan();
     const { content, isError } = await executor().call('read_encounter', { name });
@@ -1004,6 +1010,12 @@ describe('a map from the library', () => {
     expect(store.events).toEqual([{ kind: 'scene', data: { scene: 'Map 000000' }, secret: { map: 'cellar.dd2vtt' }, hidden: false }]);
     // What the model is told of a step again holds no walls.
     expect(JSON.stringify(store.rows.map(({ input }) => input))).not.toContain('walls');
+  });
+
+  it('says what the DM has to know to use it', async () => {
+    const about = { scale: '5 feet a square', lookOnly: 'only to look at', buildings: 'solid blocks' };
+    maps.about.mockResolvedValueOnce(about);
+    expect(json(await executor().call(...show))).toEqual({ shown: 'Map 000000', map: 'cellar.dd2vtt', ...about });
   });
 
   it('is shown once when the turn is tried again', async () => {

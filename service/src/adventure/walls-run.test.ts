@@ -1,20 +1,22 @@
-import { createCanvas } from '@napi-rs/canvas';
+import { type Canvas, createCanvas } from '@napi-rs/canvas';
 import { describe, expect, it, vi } from 'vitest';
 import type { DmProvider } from '../dm/providers/types';
 import { createFakeProvider } from '../dm/providers/fake';
 import type { FloorPlan } from './floor-plan';
-import { NO_MARKS, testRow } from './test-map';
-import type { MapRow } from './versions';
+import { NO_MARKS, ROOM_MAP, testFloorPlan, testRooms, testRow } from './test-map';
+import type { MapRow, Squares } from './versions';
 import { createWalls } from './walls-run';
 
 const PLAN: FloorPlan = { inside: false, rooms: [], doors: [] };
-const SHOWN = { file: 'x', columns: 14, rows: 11, feet: 5, crop: [0, 0] as [number, number] };
+const SHOWN = { file: 'x', columns: 14, rows: 11, feet: 5, crop: [0, 0] as [number, number], use: 'play' as const };
+/** Of the picture that `testRooms` makes. */
+const DRAWN = { columns: ROOM_MAP.columns, rows: ROOM_MAP.rows, crop: [0, 0] as [number, number] };
 /** A map that players may see, with rooms on it. */
 const map = (hash: string, more: Partial<MapRow> = {}) => testRow(hash, { description: 'Rooms', print: 'ADJkljJk', clean: true, shown: SHOWN, ...more });
 const MARKED: Partial<MapRow> = { clean: false, shown: null, marks: [{ ...NO_MARKS, circles: [{ x: 1, y: 1, radius: 1 }] }] };
 
 /** Pictures whose names begin with the same letter are the same map. `broken` cannot be compared with any other. */
-function setUp(maps: MapRow[], { there = maps.map(({ hash }) => hash), pdf = [], broken = [], same = (a, b) => a[0] === b[0], stop = new AbortController(), refused = new Set() }: { stop?: AbortController; refused?: Set<string>;  there?: string[]; pdf?: string[]; broken?: string[]; same?: (a: string, b: string) => boolean } = {}) {
+function setUp(maps: MapRow[], { there = maps.map(({ hash }) => hash), pdf = [], broken = [], same = (a, b) => a[0] === b[0], stop = new AbortController(), refused = new Set(), solid = new Set(), squares = () => SHOWN, plain = () => createCanvas(100, 80), numbers = new Map() }: { stop?: AbortController; refused?: Set<string>; solid?: Set<string>; squares?: (row: MapRow) => Squares | undefined; plain?: () => Canvas; numbers?: Map<string, number>; there?: string[]; pdf?: string[]; broken?: string[]; same?: (a: string, b: string, isBesideGrid?: boolean) => boolean } = {}) {
   const rows = new Map(maps.map((row) => [row.hash, row]));
   const found = new Map([...there.map((hash) => ({ hash })), ...pdf.map((hash) => ({ hash, at: {} }))].map((picture, i) => [picture.hash, { ...picture, number: i + 1, path: 'x' }]));
   const provider: DmProvider = createFakeProvider(Array.from({ length: 9 }, () => [{ tool: 'record_plan', input: PLAN }]));
@@ -32,12 +34,15 @@ function setUp(maps: MapRow[], { there = maps.map(({ hash }) => hash), pdf = [],
       else delete shown.walls;
       return keep({ ...row, shown });
     },
-    plain: () => Promise.resolve(createCanvas(100, 80)),
-    comparer: (picture) => (broken.includes(picture.hash) ? Promise.reject(new Error('x')) : Promise.resolve((other) => (broken.includes(other.hash) ? Promise.reject(new Error('x')) : Promise.resolve(same(picture.hash, other.hash))))),
+    plain: () => Promise.resolve(plain()),
+    comparer: (picture) => (broken.includes(picture.hash) ? Promise.reject(new Error('x')) : Promise.resolve((other, isBesideGrid) => (broken.includes(other.hash) ? Promise.reject(new Error('x')) : Promise.resolve(same(picture.hash, other.hash, isBesideGrid))))),
     isShown: (row) => row.used && row.isMap && row.clean && row.shown !== null,
-    squares: () => SHOWN,
+    squares,
+    drawn: () => DRAWN,
+    numberOf: (hash) => numbers.get(hash),
     versions: (row) => [row],
     isRefused: (hash) => refused.has(hash),
+    isSolid: (hash) => solid.has(hash),
     pixels: (row) => row.hash,
     asking: () => ({ provider, model: 'm', signal: new AbortController().signal, recordUsage: () => {} }),
     signal: stop.signal,
@@ -199,5 +204,64 @@ describe('the walls that are there', () => {
     await run.walls.make();
     expect(run.rows.get('a1')?.shown).toEqual(SHOWN);
     expect(run.rows.get('b1')?.shown?.walls).toMatchObject({ of: 'b2', problem: 'no inside' });
+  });
+});
+
+describe('the walls of a map', () => {
+  const size = { width: ROOM_MAP.columns * ROOM_MAP.size, height: ROOM_MAP.rows * ROOM_MAP.size };
+  const shown = { ...SHOWN, columns: ROOM_MAP.columns, rows: ROOM_MAP.rows };
+  const room: [number, number, number, number] = [4, 4, 12, 9];
+  const drawing = () => testRooms({ rooms: [room], rock: '#7a8a5a', ground: '#4a2a1a' });
+  const rooms = testFloorPlan([{ box: room }]);
+  const made = async (run: ReturnType<typeof setUp>) => {
+    await run.walls.places(false);
+    await run.walls.make();
+    return (hash: string) => run.rows.get(hash)?.shown?.walls;
+  };
+  /** The furthest to the right that a wall goes. */
+  const right = (walls: ReturnType<Awaited<ReturnType<typeof made>>>) => Math.max(...(walls && 'lines' in walls ? walls.lines.flatMap(([a, , c]) => [a, c]) : []));
+
+  it('are in the squares it has in Foundry, though they are made in those that are drawn', async () => {
+    const maps = [map('a1', { ...size, floorPlan: rooms, shown }), map('a2', { ...size, shown: { ...shown, columns: 48, rows: 30 } })];
+    const of = await made(setUp(maps, { plain: drawing, squares: (row) => ({ ...row.shown!, use: 'play' }) }));
+    expect(right(of('a1'))).toBeCloseTo(12, 0);
+    expect(right(of('a2'))).toBeCloseTo(24, 0);
+  });
+
+  it('are not made of one that is only to look at, and go when it becomes that', async () => {
+    const walls = { of: 'a1', from: 'x', problem: 'leaks' as const };
+    const run = setUp([map('a1', { ...size, floorPlan: rooms, shown: { ...shown, walls } })], { plain: drawing, squares: () => ({ ...shown, use: 'picture' }) });
+    expect((await made(run))('a1')).toBeUndefined();
+    expect(await setUp([map('a1')], { squares: () => ({ ...SHOWN, use: 'picture' }) }).open()).toEqual([]);
+  });
+
+  it('are solid blocks where a person says so of any version, and are made again when that changes', async () => {
+    const solid = new Set<string>();
+    const run = setUp([map('a1', { ...size, floorPlan: rooms, shown }), map('a2', { ...size, ...MARKED })], { plain: drawing, solid });
+    expect((await made(run))('a1')).not.toHaveProperty('solid');
+    solid.add('a2');
+    expect((await made(run))('a1')).toMatchObject({ solid: true });
+    run.walls.report();
+    expect(run.log.mock.calls.at(-1)?.[0]).toMatch(/1 of them has buildings that are solid\./);
+    solid.clear();
+    expect((await made(run))('a1')).not.toHaveProperty('solid');
+  });
+
+  it('are those of an answer with rooms, when the one it has says that there are none and the maps differ by a grid only', async () => {
+    const same = (a: string, b: string, isBesideGrid?: boolean) => a === b || (isBesideGrid === true && a[0] === b[0]);
+    const maps = [map('a1', { ...size, floorPlan: PLAN, shown }), map('a2', { ...size, floorPlan: rooms, shown }), map('a3', { ...size, planOf: 'a1', shown }), map('b1', { ...size, floorPlan: PLAN, shown }), map('b2', { ...size, floorPlan: PLAN, shown })];
+    const run = setUp(maps, { plain: drawing, same });
+    const of = await made(run);
+    for (const hash of ['a1', 'a2', 'a3']) expect(of(hash)).toMatchObject({ of: 'a2', lines: expect.any(Array) as unknown });
+    for (const hash of ['b1', 'b2']) expect(of(hash)).toMatchObject({ problem: 'no inside' });
+    // The answer that was paid for is kept.
+    expect(run.rows.get('a1')).toMatchObject({ floorPlan: PLAN, planOf: 'a2' });
+  });
+
+  it('are said by number where most rooms are closed off, as a person may see that those are roofs', () => {
+    const walls = { of: 'a1', from: 'x', problem: 'cut off' as const };
+    const run = setUp([map('a1', { floorPlan: rooms, shown: { ...shown, walls } }), map('b1', { floorPlan: rooms, shown: { ...shown, walls } })], { numbers: new Map([['a1', 7], ['b1', 12]]) });
+    run.walls.report();
+    expect(run.log.mock.calls.flat().join('\n')).toMatch(/2 with most rooms closed off[^]*numbers 7, 12/);
   });
 });

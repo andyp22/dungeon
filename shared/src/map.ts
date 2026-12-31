@@ -1,7 +1,7 @@
 import { z } from 'zod';
 
-/** The largest map that is made into a scene. */
-export const MAP_LIMITS = { squares: 200, walls: 20_000, lights: 500, minGrid: 50, maxGrid: 300 } as const;
+/** The largest map that is made into a scene. One of 320 squares on a side is as quick in Foundry 13.351 as one of 100 (`spikes/phase8/large-scene.ts`). */
+export const MAP_LIMITS = { squares: 320, walls: 20_000, lights: 500, minGrid: 50, maxGrid: 300 } as const;
 
 /** Under this folder of Foundry's `Data` the service puts the pictures, and nowhere else. */
 export const MAPS_FOLDER = 'assets/claude-dungeon-master/maps';
@@ -39,6 +39,8 @@ export const mapSceneSchema = z.strictObject({
   })).max(MAP_LIMITS.lights),
   /** All of it can be seen without a light, as far as walls let one see. */
   lit: z.boolean(),
+  /** It is only to look at: it has no squares, and nobody stands or fights on it. */
+  picture: z.literal(true).optional(),
   /** The square by which creatures are put on it when no place is given. */
   start: z.strictObject({ col: z.int().min(0).max(MAP_LIMITS.squares), row: z.int().min(0).max(MAP_LIMITS.squares) }).optional(),
 });

@@ -495,6 +495,47 @@ describe('the scene', () => {
     expect(foundry.sent('unlock_door')).toHaveLength(1);
   });
 
+  describe('that is only to look at', () => {
+    beforeEach(() => Object.assign(foundry.state.scene, { picture: true }));
+
+    it.each<[string, string, object]>([
+      ['creatures', 'spawn_tokens', { entry: 'Compendium.a.b.Actor.c' }],
+      ['one of the party', 'spawn_tokens', { character: 'Mira' }],
+      ['moves', 'move_token', { character: 'Goblin 1', path: [{ col: 4, row: 0 }] }],
+      ['a fight with anyone who stands on it', 'start_combat', { fighters: ['Tordek', 'Goblin 1'] }],
+    ])('takes no %s, and nothing is asked of Foundry or the players', async (_case, name, input) => {
+      const { content, isError } = await executor().call(name, input);
+      expect(isError).toBe(true);
+      expect(content).toMatch(/only to look at.*another map/);
+      expect(foundry.sent('spawn').length + foundry.sent('move_token').length + foundry.sent('start_combat').length + foundry.sent('post_roll_request').length).toBe(0);
+      expect(store.rows).toEqual([]);
+    });
+
+    it('takes creatures that are not on the map', async () => {
+      foundry.answers.spawn = () => ({ creatures: [{ id: GOBLIN.id, name: 'Goblin 1', at: null }] });
+      expect((await executor().call('spawn_tokens', { entry: 'Compendium.a.b.Actor.c', on_map: false })).isError).toBe(false);
+    });
+
+    it('does not keep those from a fight who are not on it', async () => {
+      foundry.answers.read_scene = () => ({ scene: foundry.state.scene, scenes: [], creatures: [{ ...TORDEK, at: null }, { ...MIRA, at: null }, GOBLIN], leftOut: 0, fight: null });
+      foundry.answers.start_combat = () => ({ fight: fight(MIRA) });
+      store.status.result = [{ ...D20, total: 17 }];
+      expect((await executor().call('start_combat', { fighters: ['Tordek', 'Mira'] })).isError).toBe(false);
+      expect(foundry.sent('start_combat')).toHaveLength(1);
+    });
+
+    it('is said when it is shown again by its name', async () => {
+      foundry.answers.activate_scene = () => ({ id: SCENE, name: 'Cave', picture: true });
+      expect(json(await executor().call('activate_scene', { scene: 'Cave' }))).toEqual({ shown: 'Cave', lookOnly: expect.stringMatching(/only to look at/) as string });
+    });
+
+    it('is read as that, without squares', async () => {
+      const { scene } = json(await executor().call('read_scene', {})) as { scene: object };
+      expect(scene).toMatchObject({ name: 'Cave', lookOnly: expect.stringMatching(/only to look at/) as string });
+      for (const field of ['columns', 'rows', 'perSquare', 'units', 'picture']) expect(scene).not.toHaveProperty(field);
+    });
+  });
+
   it('gets creatures once, however a later attempt splits them', async () => {
     foundry.answers.spawn = () => ({ creatures: [{ id: GOBLIN.id, name: 'Goblin 1', at: { col: 3, row: 3 } }] });
     const spawn = (changes: object = {}) => ['spawn_tokens', { entry: 'Compendium.a.b.Actor.c', count: 2, at: { col: 3, row: 3 }, ...changes }] as const;

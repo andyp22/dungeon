@@ -20,19 +20,28 @@ const MAX_ID = 200;
 const EXPORTS = ['.dd2vtt', '.uvtt'];
 const PICTURES = ['.png', '.jpg', '.jpeg', '.webp'];
 
-const UNKNOWN_SCALE = 'unknown: the squares are a guess, so go by where things are on it and not by distances';
+const LOOK_ONLY = 'This map is only to look at: nobody can be put on it, move or fight there. For that take another map, or draw one';
+const SOLID = 'solid blocks that are seen from the roof, and nobody goes in. For the inside show another map, if there is one, or draw it';
 
 /** A map as the DM is told of it. */
 export interface MapHit extends Described {
   /** By which it is named: the path of its file in the folder. */
   map: string;
-  squares: string;
+  /** Not there if it is only to look at. */
+  squares?: string;
   walls: boolean;
   /** How many feet a square is, where it is not the usual 5 or not known. */
   scale?: string;
   /** Its squares are on the picture already. */
   gridDrawn?: true;
+  /** That it has no scale for play, if that is so. */
+  lookOnly?: string;
+  /** What the buildings on it are, where nobody can go in. */
+  buildings?: string;
 }
+
+/** What the DM has to know of a map to use it. */
+export type AboutMap = Pick<MapHit, 'scale' | 'lookOnly' | 'buildings'>;
 
 export interface MapCheck {
   usable: number;
@@ -73,6 +82,8 @@ interface Sized {
   columns: number;
   rows: number;
   feet?: number | undefined;
+  /** It is only to look at. */
+  picture?: boolean | undefined;
   /** What makes the picture anew if it cannot be used. */
   remedy: string;
   /** Of a map of the book that has walls: by what it is known, and the walls. */
@@ -86,8 +97,8 @@ export interface Maps {
   rooms(map: string): Promise<RoomsSummary | undefined>;
   /** Where the secret doors and the numbered rooms of a scene are, by the file of its picture, if it is of a map of the book that has walls. */
   known(file: string): Promise<KnownOfMap | undefined>;
-  /** How many feet a square is, or that nobody knows, where a map says so. */
-  scale(id: string): Promise<string | undefined>;
+  /** How many feet a square is, whether it is only to look at, and what its buildings are, as far as there is something to say. */
+  about(id: string): Promise<AboutMap>;
   /** Copies the picture into Foundry's data folder and gives what its scene is made of. Throws `MapProblem`. */
   scene(id: string, nameFor: NameFor): Promise<MapScene>;
   check(): Promise<MapCheck>;
@@ -259,17 +270,23 @@ export function createMaps({ folder, paintedFolder, bookFolder, foundryData, log
     const found = [];
     // Foundry draws a grid of its own, so those without one come first.
     const maps = [...(await source())].sort((a, b) => Number(a.gridDrawn) - Number(b.gridDrawn));
-    for (const { hash, place, description, gridDrawn, shown: { file, columns, rows, feet, walls } } of maps) {
+    for (const { hash, place, description, gridDrawn, shown: { file, columns, rows, feet, drawn, use, walls } } of maps) {
+      // One of an earlier version does not say what it is for, and its scale may be a guess. The next run of the command tells.
+      if (!use) continue;
+      const isPicture = use === 'picture';
       // Those of an earlier version have no `secrets`, and would tell of their secret doors.
-      const made = walls && 'lines' in walls && 'secrets' in walls ? walls : undefined;
+      const made = !isPicture && walls && 'lines' in walls && 'secrets' in walls ? walls : undefined;
       // Only a name that the command gave is made into a path.
       const path = join(bookFolder, file);
       if (!/^[a-f0-9]{64}\.(png|jpg|webp)$/.test(file) || !(await stat(path).catch(() => null))?.isFile()) continue;
       const hit = {
-        map: bookId(hash), description: [place, description].filter(Boolean).join('. '), tags: ['book'], squares: `${Math.round(columns)} x ${Math.round(rows)}`, walls: made !== undefined,
-        scale: feet === null ? UNKNOWN_SCALE : `${feet} feet a square`, ...(gridDrawn && { gridDrawn }),
+        map: bookId(hash), description: [place, description].filter(Boolean).join('. '), tags: ['book'], walls: made !== undefined, ...(gridDrawn && { gridDrawn }),
+        ...(isPicture
+          ? { lookOnly: LOOK_ONLY, ...(feet !== null && { scale: `the squares drawn on it are ${feet} feet` }) }
+          : { squares: `${Math.round(columns)} x ${Math.round(rows)}`, scale: `${feet} feet a square${gridDrawn && drawn && feet ? `. Those drawn on it are ${drawn} feet, so each is ${drawn / feet} x ${drawn / feet} of them` : ''}` }),
+        ...(made?.solid && { buildings: SOLID }),
       };
-      found.push({ path, columns, rows, ...(feet !== null && { feet }), hit, remedy: 'npm run adventure:maps makes it anew', ...(made && { book: { hash, walls: made } }) });
+      found.push({ path, columns, rows, ...(isPicture ? { picture: true } : feet !== null && { feet }), hit, remedy: 'npm run adventure:maps makes it anew', ...(made && { book: { hash, walls: made } }) });
     }
     return found;
   }
@@ -341,8 +358,9 @@ export function createMaps({ folder, paintedFolder, bookFolder, foundryData, log
         return !!map && (await map.usable());
       },
 
-      async scale(id) {
-        return (await bookMaps(book)).find(({ hit }) => hit.map === id)?.hit.scale;
+      async about(id) {
+        const { scale, lookOnly, buildings } = (await bookMaps(book)).find(({ hit }) => hit.map === id)?.hit ?? {};
+        return { ...(scale && { scale }), ...(lookOnly && { lookOnly }), ...(buildings && { buildings }) };
       },
 
       async scene(id, nameFor) {
@@ -385,7 +403,7 @@ export const NO_MAPS: Maps = {
   has: () => Promise.resolve(false),
   rooms: () => Promise.resolve(undefined),
   known: () => Promise.resolve(undefined),
-  scale: () => Promise.resolve(undefined),
+  about: () => Promise.resolve({}),
   scene: () => Promise.reject(new MapProblem('There is no map library')),
   check: () => Promise.resolve({ usable: 0, problems: [] }),
 };

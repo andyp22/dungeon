@@ -34,6 +34,17 @@ describe('the corrections made by hand', () => {
     expect(await readCorrections(path)).toEqual(new Map([[HASH, { walls: false }]]));
   });
 
+  it('can give squares as small as a scene may have them, as those that were measured are said', async () => {
+    writeFileSync(path, JSON.stringify({ [HASH]: { grid: { size: 3.125, x: 0, y: 0 } } }));
+    expect(await readCorrections(path)).toEqual(new Map([[HASH, { grid: { size: 3.125, x: 0, y: 0 } }]]));
+  });
+
+  it('can say how many feet a square is, or that the buildings are solid', async () => {
+    const other = 'b2'.repeat(32);
+    writeFileSync(path, JSON.stringify({ [HASH]: { feet: 10 }, [other]: { walls: 'solid', feet: 5_280 } }));
+    expect(await readCorrections(path)).toEqual(new Map<string, object>([[HASH, { feet: 10 }], [other, { walls: 'solid', feet: 5_280 }]]));
+  });
+
   it('can say that nothing is to be painted over', async () => {
     writeFileSync(path, JSON.stringify({ [HASH]: { marks: {} } }));
     expect(await readCorrections(path)).toEqual(new Map([[HASH, { marks: { circles: [], rects: [], lines: [] } }]]));
@@ -46,12 +57,15 @@ describe('the corrections made by hand', () => {
     ['does not have the right form', { [HASH.toUpperCase()]: { grid } }],
     ['does not have the right form', { [HASH]: {} }],
     ['does not have the right form', { [HASH]: { walls: true } }],
+    ['does not have the right form', { [HASH]: { walls: 'SECRET' } }],
+    ['does not have the right form', { [HASH]: { feet: 0 } }],
+    ['does not have the right form', { [HASH]: { feet: '10' } }],
     ['does not have the right form', { [HASH]: { grid, SECRET: 1 } }],
     ['does not have the right form', { [HASH]: { marks: { SECRET: [] } } }],
     ['does not have the right form', { [HASH]: { marks: { circles: [{ x: 'SECRET', y: 1, radius: 1 }] } } }],
     ['does not have the right form', { [HASH]: { grid: { size: 36, x: 0 } } }],
     ['does not have the right form', { [HASH]: { grid: { size: 0, x: 0, y: 0 } } }],
-    ['does not have the right form', { [HASH]: { grid: { size: 3.65, x: 0, y: 0 } } }],
+    ['does not have the right form', { [HASH]: { grid: { size: 3, x: 0, y: 0 } } }],
     ['does not have the right form', { [HASH]: { grid: { size: 36, x: 36, y: 0 } } }],
     ['does not have the right form', { [HASH]: { grid: { size: 36, x: 0, y: -1 } } }],
   ])('are refused when the file %s, without a word of it: %j', async (why, content) => {

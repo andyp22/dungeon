@@ -23,7 +23,7 @@ export interface Table {
     'runStep' | 'openStep' | 'openSteps' | 'closeStep' | 'dropStep' | 'addRollRequest' | 'rollPosted' | 'rollStatus' | 'spentFor' | 'closeRoll' | 'takeActions' | 'actionsFor' | 'settledInRound' | 'exchanges' | 'plan' | 'places' | 'bookSections' | 'mapFile' | 'drawnMaps'
   >;
   /** The map library, if there is one. */
-  maps?: (Pick<Maps, 'search' | 'has' | 'rooms' | 'scale' | 'scene'> & Partial<Pick<Maps, 'known'>>) | undefined;
+  maps?: (Pick<Maps, 'search' | 'has' | 'rooms' | 'about' | 'scene'> & Partial<Pick<Maps, 'known'>>) | undefined;
   command: RunCommand;
   /** Ends a wait for a player. What is unfinished then goes on when the turn is played again. */
   signal: AbortSignal;
@@ -111,7 +111,7 @@ async function perform({ turn, store, maps = NO_MAPS, command, signal, timing }:
   let outcome: Outcome;
   try {
     if (!tool) throw new Uncertain('This cannot be finished any more');
-    outcome = await tool.run({ id, privateTo: turn.privateTo, change, ask, mapScene, mapRooms: (map) => maps.rooms(map), mapKnown: async (file) => maps.known?.(file), mapScale: (map) => maps.scale(map) }, input);
+    outcome = await tool.run({ id, privateTo: turn.privateTo, change, ask, mapScene, mapRooms: (map) => maps.rooms(map), mapKnown: async (file) => maps.known?.(file), aboutMap: (map) => maps.about(map) }, input);
   } catch (error) {
     if (error instanceof Refused) await store.dropStep(turn.id, seq);
     if (!(error instanceof Uncertain)) throw error;

@@ -70,10 +70,11 @@ beforeEach(() => {
   onFatal.mockClear();
 });
 
+const maps = mapLibrary();
 const executor = (party = partyOf(PARTY), plan?: SavedPlan, book = false) => createPlanExecutor({
   plan,
   book,
-  maps: mapLibrary(),
+  maps,
   turnId: 't',
   store,
   command: createCommander({ execute: foundry.execute, game: { worldId: 'w', userId: 'u' }, signal: new AbortController().signal, timing: { retryMs: 1, maxRetryMs: 1 }, log: () => {} }),
@@ -559,7 +560,16 @@ describe('the maps of the library', () => {
     expect(draft.encounters).toEqual([]);
   });
 
+  it('refuses an encounter on a map that is only to look at', async () => {
+    maps.about.mockResolvedValueOnce({ lookOnly: 'only to look at' });
+    const { content, isError } = await executor().call('save_encounter', { ...RATS, mapId: 'cellar.dd2vtt' });
+    expect(isError).toBe(true);
+    expect(content).toMatch(/not saved[^\n]*only to look at/i);
+    expect(draft.encounters).toEqual([]);
+  });
+
   it.each([PLAN_PROMPT, NEXT_PLAN_PROMPT])('are told of in the instructions', (prompt) => {
+    expect(prompt).toMatch(/search_maps[^\n]*lookOnly/);
     expect(prompt).toMatch(/search_maps.*mapId/s);
   });
 
