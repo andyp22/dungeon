@@ -69,18 +69,30 @@ The maps are checked in rounds in a Foundry world of their own, first by the bui
 
 **Round 1: maps 34, 7, 27, 33, 23, 22, 5, 12, 18 and 1.** Found by the build session: 34 has no walls yet and is blurred when you zoom in, as the picture is small. On 5 the character begins on the edge of the large dark shape, which has no walls.
 
-- [ ] Before you open the world of round 1: it has no passwords, and Foundry can ask your router to open its port to the internet. Start Foundry and stay on the setup screen. Open Configure Settings (the cogs), switch off UPnP, save, and let Foundry restart. You can switch it on again afterwards. If you forward the port in your router by hand, stop that for as long as this world is open.
-- [ ] Open the world "Maps to check (disposable)". Join as Checker, without a password, and press the space bar if the game is paused. Click on a scene at the top, "Map 34" and so on, and then on the character "Tester" to see what it sees.
-- [ ] On every map: does Tester have a sensible size next to doors, beds, tables and houses?
-- [ ] Do the squares of Foundry lie on those drawn on the map, in the middle and near the edges? Up to half a square off near an edge is known.
-- [ ] Walk along walls, into rooms and round the houses. Do walls stop you where they are drawn, and are there no walls where there should be none?
-- [ ] Click on the doors. Do they open, and can you walk through?
-- [ ] Is anything readable or drawn that only the DM should see, such as numbers of rooms or a letter on a wall?
-- [ ] On 27 and 33 the houses are solid. That is meant.
-- [ ] Some ways that are drawn may be shut: the DM knows of those and opens them in play. Note them only if you would never have thought of going through there, or if most of a map is cut off.
-- [ ] Say for each map "good", or its number and what is wrong and where, such as "23, door left below does not open". A map that is wrong is held back until it is right.
+- [x] Before you open the world of round 1: it has no passwords, and Foundry can ask your router to open its port to the internet. Start Foundry and stay on the setup screen. Open Configure Settings (the cogs), switch off UPnP, save, and let Foundry restart. You can switch it on again afterwards. If you forward the port in your router by hand, stop that for as long as this world is open.
+- [x] Open the world "Maps to check (disposable)". Join as Checker, without a password, and press the space bar if the game is paused. Click on a scene at the top, "Map 34" and so on, and then on the character "Tester" to see what it sees.
+- [x] On every map: does Tester have a sensible size next to doors, beds, tables and houses?
+- [x] Do the squares of Foundry lie on those drawn on the map, in the middle and near the edges? Up to half a square off near an edge is known.
+- [x] Walk along walls, into rooms and round the houses. Do walls stop you where they are drawn, and are there no walls where there should be none?
+- [x] Click on the doors. Do they open, and can you walk through?
+- [x] Is anything readable or drawn that only the DM should see, such as numbers of rooms or a letter on a wall?
+- [x] On 27 and 33 the houses are solid. That is meant.
+- [x] Some ways that are drawn may be shut: the DM knows of those and opens them in play. Note them only if you would never have thought of going through there, or if most of a map is cut off.
+- [x] Say for each map "good", or its number and what is wrong and where, such as "23, door left below does not open". A map that is wrong is held back until it is right.
 
 When you are done, close Foundry. The next round takes the place of this world. `npm run maps:review -- --remove` takes it away for good.
+
+### Feedback
+- Map 34: It is the correct scale but the image becomes blurry and unrecognizable. Not sure this map was meant to be used for moving around on.
+- Map 7: Good
+- Map 27: Buildings that you can't enter should be visible through the walls by using terrain walls. Wall placement is good.
+- Map 33: Buildings that you can't enter should be visible through the walls by using terrain walls. Wall placement is good.
+- Map 23: Inside the building walls were placed correctly but like 27, some things should be visible through the walls and one area in the top left of the map had a ladder going up to it but was completely blocked
+- Map 22: The scake was correct but the walls needed work. There were some areas that looked like they should have been accessible but weren't, some pillars could be walked through and like a couple other maps there were things that should have been visible even if they weren't accessible. The map grid that was part of the image was visible and was 4 times bigger than the grid squares.
+- Map 5: Buildings that you can't enter should be visible through the walls by using terrain walls. Wall placement is mostly good.
+- Map 12: There should have been a secret door leading back to caves that wasn't placed. Hallway walls were good. Scale was good.
+- Map 18: Good
+- Map 1: Good
 
 ## Not expected to work
 
