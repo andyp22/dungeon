@@ -4,7 +4,8 @@ import { join } from 'node:path';
 import { draw, dungeonSchema, layOut, summarise, toScene } from '@dungeon/mapgen';
 import { mapSceneSchema } from '@dungeon/shared';
 import { describe, expect, it, vi } from 'vitest';
-import type { BookMap } from '../db/store';
+import { type BookMap, bookId } from '../db/store';
+import { type Prepared, knownOf } from '../prepare/prepared';
 import { folder, jpeg, jpegExif, png, pngChunk, uvtt } from './fixtures';
 import { MapProblem, createMaps, describeCheck } from './library';
 
@@ -338,8 +339,8 @@ describe('painted maps', () => {
 
 describe('the maps of the book that a game runs', () => {
   const FILE = `${'b'.repeat(64)}.png`;
-  const MILL: BookMap = { hash: 'a'.repeat(64), place: 'The old mill', description: 'A mill by a river', gridDrawn: false, shown: { use: 'play', file: FILE, columns: 30, rows: 14.6, feet: 5, crop: [0, 0] } };
-  const mill = (shown: Partial<BookMap['shown']>): BookMap => ({ ...MILL, shown: { ...MILL.shown, ...shown } });
+  const MILL: BookMap = { hash: 'a'.repeat(64), place: 'The old mill', description: 'A mill by a river', gridDrawn: false, shown: { use: 'play', file: FILE, columns: 30, rows: 14.6, feet: 5, crop: [0, 0] }, prepared: null };
+  const mill = (shown: Partial<NonNullable<BookMap['shown']>>): BookMap => ({ ...MILL, shown: { ...MILL.shown!, ...shown } });
   const ID = `book:${'a'.repeat(16)}`;
   const picture = png(1_440, 700, [pngChunk('tEXt', 'note\0the old mill')]);
   const library = ({ maps = [MILL], files = { [FILE]: picture }, data, own, log }: { maps?: BookMap[]; files?: Record<string, Buffer>; data?: string; own?: Record<string, object | Buffer>; log?: (line: string) => void } = {}) =>
@@ -356,7 +357,7 @@ describe('the maps of the book that a game runs', () => {
     expect(await maps.search('', 1)).toEqual({
       total: 2, pages: 1,
       maps: [
-        { map: ID, description: 'The old mill. A mill by a river', tags: ['book'], squares: '30 x 15', walls: false, scale: '5 feet a square' },
+        { map: ID, description: 'The old mill. A mill by a river', tags: ['book'], walls: false, lookOnly: expect.stringMatching(/only to look at/) as string },
         { map: 'ford.png', description: SIDECAR.description, tags: SIDECAR.tags, squares: '20 x 10', walls: false },
       ],
     });
@@ -368,7 +369,7 @@ describe('the maps of the book that a game runs', () => {
     const data = foundry();
     const scene = await library({ data }).scene(ID, names());
     // Foundry takes no square under 50 pixels, so the picture is shown a little larger.
-    expect(mapSceneSchema.parse(scene)).toEqual({ file: '00000000000000000000000000000001.png', width: 1_500, height: 730, gridSize: 50, feet: 5, walls: [], lights: [], lit: true });
+    expect(mapSceneSchema.parse(scene)).toEqual({ file: '00000000000000000000000000000001.png', width: 1_500, height: 730, gridSize: 50, picture: true, walls: [], lights: [], lit: true });
     expect(copies(data)).toEqual([scene.file]);
     expect(readFileSync(join(data, 'Data', 'assets', 'claude-dungeon-master', 'maps', scene.file))).toEqual(png(1_440, 700));
   });
@@ -379,21 +380,14 @@ describe('the maps of the book that a game runs', () => {
     expect(found.map(({ map, gridDrawn }) => [map, gridDrawn])).toEqual([[ID, undefined], [`book:${'c'.repeat(16)}`, true]]);
   });
 
-  it('for play say how large their squares are, and how those that are drawn lie in them', async () => {
-    const hall = library({ maps: [{ ...mill({ columns: 60, rows: 29.2, drawn: 10, use: 'play' }), gridDrawn: true }], data: foundry() });
-    expect((await hall.search('', 1)).maps[0]).toMatchObject({ squares: '60 x 29', scale: '5 feet a square. Those drawn on it are 10 feet, so each is 2 x 2 of them' });
-    expect(await hall.about(ID)).toEqual({ scale: '5 feet a square. Those drawn on it are 10 feet, so each is 2 x 2 of them' });
-    expect(await hall.scene(ID, names())).toMatchObject({ feet: 5 });
-    // Where none are drawn there is nothing to say of them.
-    expect(await library({ maps: [mill({ drawn: 10, use: 'play' })] }).about(ID)).toEqual({ scale: '5 feet a square' });
-    expect(await hall.about('other')).toEqual({});
-  });
-
-  it.each<[string, Partial<BookMap['shown']>, string | undefined]>([
-    ['nobody knows the scale', { feet: null, use: 'picture' }, undefined],
-    ['its squares are too large for that', { feet: 100, use: 'picture' }, 'the squares drawn on it are 100 feet'],
-  ])('are only to look at when %s, and say so', async (_case, shown, scale) => {
-    const region = library({ maps: [mill(shown)], data: foundry() });
+  it.each<[string, Partial<NonNullable<BookMap['shown']>>, boolean, string | undefined]>([
+    ['nobody knows the scale', { feet: null, use: 'picture' }, false, undefined],
+    ['its squares are too large for play', { feet: 100, use: 'picture' }, true, 'the squares drawn on it are 100 feet'],
+    ['it has squares for play, but nobody prepared it', { use: 'play' }, true, 'the squares drawn on it are 5 feet'],
+    ['each of its squares would be several', { use: 'play', drawn: 10 }, true, 'the squares drawn on it are 10 feet'],
+    ['it is for play and none are drawn on it', { use: 'play' }, false, undefined],
+  ])('are only to look at when %s, and say so', async (_case, shown, gridDrawn, scale) => {
+    const region = library({ maps: [{ ...mill(shown), gridDrawn }], data: foundry() });
     const { maps: [hit] } = await region.search('', 1);
     expect(hit).toMatchObject({ map: ID, lookOnly: expect.stringMatching(/only to look at/) as string });
     expect(hit?.scale).toBe(scale);
@@ -424,61 +418,104 @@ describe('the maps of the book that a game runs', () => {
     expect(await maps.search('', 1)).toMatchObject({ total: 0 });
   });
 
-  describe('with walls', () => {
-    const WALLS = {
-      of: 'a'.repeat(64), from: 'x', start: { col: 4, row: 3 }, rooms: [{ label: '7', at: { col: 2, row: 2 } }],
-      lines: [[1, 1, 9, 1], [9, 1, 9, 5]] as [number, number, number, number][],
-      secrets: [{ open: [[9, 4, 9, 5]] as [number, number, number, number][], add: [], door: [9.5, 4, 9.5, 5] as [number, number, number, number] }],
-      doors: [{ c: [1, 1, 1, 2] as [number, number, number, number], kind: 'locked' as const }],
+  describe('that the user prepared', () => {
+    const DRAWN_ON = `${'d'.repeat(64)}.png`;
+    const PREPARED: Prepared = {
+      file: DRAWN_ON, also: ['c'.repeat(64)],
+      scene: {
+        width: 1_500, height: 700, gridSize: 50, feet: 5, darkness: 0.5, lit: false,
+        walls: [{ c: [50, 50, 450, 50], move: 20, sight: 10, light: 10, sound: 0 }, { c: [450, 50, 450, 250], move: 20, sight: 20, light: 20, sound: 20, door: 'locked' }],
+        lights: [{ x: 75, y: 75, config: { dim: 20, bright: 10 } }],
+      },
+      known: {
+        secretDoors: [{ open: [[100, 50, 150, 50]], add: [], door: [100, 50, 150, 50], at: { col: 2, row: 1 }, locked: true }],
+        map: { columns: 30, rows: 14, rooms: [{ label: 'TRAITOR 7', middle: { col: 2, row: 2 }, squares: [31, 8] }], ways: [], start: { col: 4, row: 3 } },
+        book: { file: 'e'.repeat(64), from: 3, to: 4 },
+      },
     };
+    const files = { [FILE]: picture, [DRAWN_ON]: png(1_450, 700) };
+    const prepared = (more: Partial<BookMap> = {}): BookMap => ({ ...MILL, prepared: PREPARED, ...more });
+    const ALSO: BookMap = { ...MILL, hash: 'c'.repeat(64) };
 
-    it('say so, and are scenes with them that begin in a room', async () => {
-      const maps = library({ maps: [mill({ walls: WALLS })], data: foundry() });
-      expect((await maps.search('', 1)).maps[0]).toMatchObject({ map: ID, walls: true });
-      const scene = await maps.scene(ID, names());
-      // The picture is 48 pixels a square, and Foundry takes none under 50.
-      expect(mapSceneSchema.parse(scene)).toMatchObject({
-        gridSize: 50, lit: true, start: { col: 4, row: 3 },
-        walls: [{ c: [50, 50, 50, 100], kind: 'locked' }, { c: [50, 50, 450, 50], kind: 'wall' }, { c: [450, 50, 450, 250], kind: 'wall' }],
-      });
+    it('are the ones for play, before the others', async () => {
+      const other = { ...MILL, hash: 'f'.repeat(64) };
+      const maps = library({ maps: [other, prepared({ gridDrawn: true })], files });
+      expect((await maps.search('', 1)).maps).toEqual([
+        { map: ID, description: 'The old mill. A mill by a river', tags: ['book'], squares: '30 x 14', walls: true, scale: '5 feet a square', gridDrawn: true },
+        expect.objectContaining({ map: `book:${'f'.repeat(16)}`, walls: false, lookOnly: expect.any(String) as string }),
+      ]);
+      expect(await maps.about(ID)).toEqual({ scale: '5 feet a square' });
+      expect(await maps.has(ID)).toBe(true);
     });
 
-    it('keep in the service which of them are secret doors, with the name of the copy', async () => {
+    it('say how the squares that are drawn lie in theirs, if that is known of this very picture', async () => {
+      const scale = async (file: string) => (await library({ maps: [prepared({ gridDrawn: true, shown: { ...mill({ drawn: 10 }).shown!, file } })], files }).about(ID)).scale;
+      expect(await scale(DRAWN_ON)).toBe('5 feet a square. Those drawn on it are 10 feet, so each is 2 x 2 of them');
+      expect(await scale(FILE)).toBe('5 feet a square');
+    });
+
+    it('are shown as they were drawn, on the picture that was drawn on, with nothing in it that only the DM may know', async () => {
+      const data = foundry();
       const nameFor = vi.fn(names());
-      const scene = await library({ maps: [mill({ walls: WALLS })], data: foundry() }).scene(ID, nameFor);
-      expect(JSON.stringify(scene)).not.toMatch(/secret|"7"|label/);
-      expect(nameFor).toHaveBeenCalledWith(expect.any(String), 'png', { map: MILL.hash, known: { secretDoors: [{ open: [[450, 200, 450, 250]], add: [], door: [475, 200, 475, 250], at: { col: 9, row: 4 } }], unmarkedWays: [], rooms: [{ label: '7', middle: { col: 2, row: 2 } }] } });
+      const scene = await library({ maps: [prepared()], files, data }).scene(ID, nameFor);
+      expect(mapSceneSchema.parse(scene)).toEqual({ file: '00000000000000000000000000000001.png', ...PREPARED.scene, start: { col: 4, row: 3 } });
+      expect(readFileSync(join(data, 'Data', 'assets', 'claude-dungeon-master', 'maps', scene.file))).toEqual(png(1_450, 700));
+      expect(JSON.stringify(scene)).not.toMatch(/TRAITOR|label|secret|eeee|100,50/i);
+      expect(nameFor).toHaveBeenCalledWith(expect.any(String), 'png', { map: MILL.hash, known: knownOf(PREPARED) });
     });
 
-    it('of solid buildings say that nobody goes in, and that another map shows the inside', async () => {
-      const maps = library({ maps: [mill({ walls: { ...WALLS, secrets: [], solid: true } })] });
-      expect(await maps.about(ID)).toMatchObject({ buildings: expect.stringMatching(/solid.*another map/) as string });
-      expect((await maps.search('', 1)).maps[0]).toMatchObject({ walls: true, buildings: expect.stringMatching(/solid/) as string });
-      expect(await library({ maps: [mill({ walls: WALLS })] }).about(ID)).not.toHaveProperty('buildings');
+    it('are a new scene if what was drawn changed, and the same one if only what the DM knows did', async () => {
+      const nameFor = names();
+      const file = async (more: Partial<Prepared>) => (await library({ maps: [prepared({ prepared: { ...PREPARED, ...more } })], files, data: foundry() }).scene(ID, nameFor)).file;
+      const first = await file({});
+      expect(await file({ known: { ...PREPARED.known, map: { ...PREPARED.known.map, rooms: [] }, book: { file: 'x', from: 1, to: 1 } } })).toBe(first);
+      expect(await file({ scene: { ...PREPARED.scene, walls: [] } })).not.toBe(first);
     });
 
-    it('made by an earlier version, which tell of their secret doors, are not used', async () => {
-      const earlier: Partial<typeof WALLS> = { ...WALLS };
-      delete earlier.secrets;
-      const maps = library({ maps: [mill({ walls: earlier as typeof WALLS })], data: foundry() });
-      expect((await maps.search('', 1)).maps[0]).toMatchObject({ walls: false });
-      expect(await maps.scene(ID, names())).toMatchObject({ walls: [] });
+    it('are not shown if there is more in the scene than a map has', async () => {
+      const scene = { ...PREPARED.scene, labels: ['TRAITOR'] };
+      const maps = library({ maps: [prepared({ prepared: { ...PREPARED, scene } })], files, data: foundry() });
+      expect(await maps.has(ID)).toBe(false);
+      await expect(maps.scene(ID, names())).rejects.toThrow(MapProblem);
+      await expect(maps.scene(ID, names())).rejects.not.toThrow(/TRAITOR/);
     });
 
-    it('that failed the check are shown without, as before', async () => {
-      const nameFor = vi.fn(names());
-      const maps = library({ maps: [mill({ walls: { of: 'x', from: 'x', problem: 'leaks' } })], data: foundry() });
-      expect((await maps.search('', 1)).maps[0]).toMatchObject({ walls: false });
-      expect(await maps.scene(ID, nameFor)).toMatchObject({ walls: [] });
-      expect(nameFor.mock.calls[0]).toHaveLength(2);
+    it.each<[string, BookMap['shown']]>([
+      ['nothing', null], ['another picture', mill({ file: `${'9'.repeat(64)}.png` }).shown], ['one without squares', mill({ use: 'picture', feet: null }).shown], ['one of an earlier version', mill({ use: undefined }).shown],
+    ])('stay so when %s is shown of them now', async (_what, shown) => {
+      const maps = library({ maps: [prepared({ shown })], files });
+      expect((await maps.search('', 1)).maps).toMatchObject([{ map: ID, walls: true }]);
+      expect(await maps.about(ID)).not.toHaveProperty('lookOnly');
     });
 
-    it('are known by the file of their scene to the game that made it, and to no other', async () => {
-      const known = { secretDoors: [], rooms: [{ label: '7', middle: { col: 2, row: 2 } }] };
-      const maps = createMaps({ folder: folder() });
-      expect(await maps.forGame({ known: (file) => Promise.resolve(file === FILE ? known : undefined) }).known(FILE)).toEqual(known);
-      expect(await maps.known(FILE)).toBeUndefined();
+    it('stand for the other versions of them, which are not offered', async () => {
+      const maps = library({ maps: [ALSO, prepared()], files });
+      expect((await maps.search('', 1)).maps.map(({ map }) => map)).toEqual([ID]);
+      expect(await maps.has(bookId(ALSO.hash))).toBe(false);
+      // The user drew on that one too.
+      expect((await library({ maps: [{ ...ALSO, prepared: { ...PREPARED, also: [MILL.hash] } }, prepared()], files }).search('', 1)).total).toBe(2);
     });
+
+    it('are only to look at without the picture that was drawn on, and so are their other versions', async () => {
+      const maps = library({ maps: [ALSO, prepared()] });
+      expect((await maps.search('', 1)).maps).toMatchObject([{ lookOnly: expect.any(String) as string }, { lookOnly: expect.any(String) as string }]);
+      expect((await library({ maps: [prepared({ shown: null })] }).search('', 1)).maps).toEqual([]);
+    });
+  });
+
+  it('are never for play for walls that the service once made', async () => {
+    const walls = { of: 'x', from: 'x', lines: [[1, 1, 9, 1]] as [number, number, number, number][], doors: [], secrets: [], rooms: [], solid: true as const };
+    const maps = library({ maps: [mill({ walls })], data: foundry() });
+    expect((await maps.search('', 1)).maps).toMatchObject([{ walls: false, lookOnly: expect.any(String) as string }]);
+    expect(await maps.about(ID)).not.toHaveProperty('buildings');
+    expect(await maps.scene(ID, names())).toMatchObject({ picture: true, walls: [] });
+  });
+
+  it('are known by the file of their scene to the game that made it, and to no other', async () => {
+    const known = { secretDoors: [], rooms: [{ label: '7', middle: { col: 2, row: 2 } }] };
+    const maps = createMaps({ folder: folder() });
+    expect(await maps.forGame({ known: (file) => Promise.resolve(file === FILE ? known : undefined) }).known(FILE)).toEqual(known);
+    expect(await maps.known(FILE)).toBeUndefined();
   });
 
   it('are those of the game alone: the library without them has none', async () => {

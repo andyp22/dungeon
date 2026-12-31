@@ -13,6 +13,7 @@ import { adventureStore } from '../src/db/adventures';
 import { migrateDatabase } from '../src/db/migrate';
 import { gameStore } from '../src/db/store';
 import type { KnownOfMap } from '../src/maps/book-walls';
+import { type Prepared, knownOf } from '../src/prepare/prepared';
 import { openEmptyTestDatabase } from './database';
 
 let connection: Awaited<ReturnType<typeof openEmptyTestDatabase>>;
@@ -27,7 +28,18 @@ beforeEach(async () => {
 
 const section = (title: string, more: Partial<Section> = {}): Section => ({ title, above: [], also: [], page: 1, lastPage: 1, text: `About ${title}.`, ...more });
 const file = (path: string, hash: string, sections: Section[], role: AdventureFile['role'] = 'document'): AdventureFile => ({ path, hash, role, pages: sections.length, sections });
+const PREPARED: Prepared = {
+  file: `${'e'.repeat(64)}.webp`, also: ['m9'],
+  scene: { width: 500, height: 400, gridSize: 50, feet: 5, walls: [{ c: [0, 50, 100, 50], move: 20, sight: 20, light: 20, sound: 20 }], lights: [], lit: true },
+  known: {
+    secretDoors: [{ open: [[50, 50, 100, 50]], add: [], door: [50, 50, 100, 50], at: { col: 1, row: 1 }, locked: true }],
+    map: { columns: 10, rows: 8, rooms: [{ label: '1', middle: { col: 1, row: 0 }, squares: [0, 10] }], ways: [], start: { col: 2, row: 2 } },
+    book: { file: 'h1', from: 3, to: 4 },
+  },
+};
 const SHOWN = { file: `${'f'.repeat(64)}.webp`, columns: 12.5, rows: 10, feet: 10, crop: [3, 0] as [number, number] };
+/** The picture that was drawn on. */
+const DRAWN_ON = { ...SHOWN, file: PREPARED.file };
 const store = () => adventureStore(connection.db);
 const rows = async (query: ReturnType<typeof sql>) => [...(await connection.db.execute(query))];
 const stored = () =>
@@ -213,7 +225,7 @@ describe('the adventure of a game', () => {
     expect(await maps()).toEqual([]);
     await startCampaign('Tale');
     await startCampaign('Saga', others[0]);
-    expect(await game().bookMaps()).toEqual(['m1', 'm3'].map((hash) => ({ hash, place: 'A mill', description: 'By a river', gridDrawn: true, shown: SHOWN })));
+    expect(await game().bookMaps()).toEqual(['m1', 'm3'].map((hash) => ({ hash, place: 'A mill', description: 'By a river', gridDrawn: true, shown: SHOWN, prepared: null })));
     expect(await maps(others[0])).toEqual(['m2']);
     expect(await maps(others[1])).toEqual([]);
   });
@@ -243,6 +255,108 @@ describe('the adventure of a game', () => {
     const floorPlan = { inside: true, rooms: [{ outline: [{ x: 1, y: 2.5 }], outdoors: false, label: '1\0', plan: 1 }, { outline: [], outdoors: true, label: null, plan: 2 }], doors: [] };
     await store().saveMap(tale, map('m1', { floorPlan }));
     expect(await store().maps(tale)).toMatchObject([{ floorPlan: { ...floorPlan, rooms: [{ label: '1' }, { label: null }] } }]);
+  });
+
+  describe('with a map that the user prepared', () => {
+    const tale = async () => (await store().find('Tale'))!;
+    const kept = async () => (await store().prepared(await tale())).get('m1');
+    beforeEach(async () => {
+      await store().saveMap(await tale(), map('m1', { shown: DRAWN_ON, clean: true }));
+      expect(await store().savePrepared(await tale(), 'm1', PREPARED)).toBe(true);
+    });
+
+    it('is not taken when its picture is another now, or has not passed its check, and what was kept stays', async () => {
+      const other = { ...PREPARED, also: [] };
+      await store().saveShown(await tale(), 'm1', SHOWN);
+      expect(await store().savePrepared(await tale(), 'm1', other)).toBe(false);
+      await store().saveShown(await tale(), 'm1', null);
+      expect(await store().savePrepared(await tale(), 'm1', other)).toBe(false);
+      await store().saveMap(await tale(), map('m1', { shown: DRAWN_ON, clean: false }));
+      expect(await store().savePrepared(await tale(), 'm1', other)).toBe(false);
+      expect(await kept()).toEqual(PREPARED);
+      await store().saveMap(await tale(), map('m1', { shown: DRAWN_ON, clean: true }));
+      expect(await store().savePrepared(await tale(), 'm1', other)).toBe(true);
+    });
+
+    it('gives it as it was kept, and it is no longer there once another takes its place', async () => {
+      expect([...(await store().prepared(await tale()))]).toEqual([['m1', PREPARED]]);
+      expect((await store().prepared((await store().find('Saga'))!)).size).toBe(0);
+      await store().savePrepared(await tale(), 'm1', { ...PREPARED, also: [], known: { ...PREPARED.known, map: { ...PREPARED.known.map, rooms: [{ ...PREPARED.known.map.rooms[0]!, label: '2\0' }] } } });
+      expect(await kept()).toMatchObject({ also: [], known: { map: { rooms: [{ label: '2' }] } } });
+    });
+
+    it('is not kept for a picture that is not there, or work would be lost unsaid', async () => {
+      await expect(store().savePrepared(await tale(), 'none', PREPARED)).rejects.toThrow(/no such map/);
+    });
+
+    it('keeps it whatever else is saved of the picture, and when the book is imported again', async () => {
+      const [before] = await store().maps(await tale());
+      expect(before).not.toHaveProperty('prepared');
+      const better = { ...PREPARED, also: [] };
+      await store().savePrepared(await tale(), 'm1', better);
+      await store().saveMap(await tale(), before!);
+      await store().saveShown(await tale(), 'm1', { ...SHOWN, file: `${'d'.repeat(64)}.webp` });
+      await store().saveWalls(await tale(), 'm1', { of: 'x', from: 'y', problem: 'leaks' }, SHOWN);
+      await store().saveShown(await tale(), 'm1', null);
+      await store().replace('Tale', [file('book.pdf', 'h9', [section('Anew')], 'book')]);
+      expect(await kept()).toEqual(better);
+    });
+
+    it('keeps its picture, though another is shown now', async () => {
+      await store().saveShown(await tale(), 'm1', SHOWN);
+      expect(await store().copies()).toEqual(new Set([SHOWN.file, PREPARED.file]));
+      await store().saveShown(await tale(), 'm1', null);
+      expect(await store().copies()).toEqual(new Set([PREPARED.file]));
+    });
+
+    it('offers it though its picture is not shown any more, as long as players may see it', async () => {
+      await startCampaign('Tale');
+      const offered = async () => (await game().bookMaps()).map(({ hash, shown, prepared }) => ({ hash, shown, prepared }));
+      expect(await offered()).toEqual([{ hash: 'm1', shown: DRAWN_ON, prepared: PREPARED }]);
+      await store().saveShown(await tale(), 'm1', null);
+      expect(await offered()).toEqual([{ hash: 'm1', shown: null, prepared: PREPARED }]);
+      for (const not of [{ clean: false }, { used: false }, { isMap: false }]) {
+        await store().saveMap(await tale(), map('m1', { clean: true, ...not }));
+        expect(await offered()).toEqual([]);
+      }
+    });
+
+    it.each([
+      ['by a look', { marks: [{ circles: [], rects: [{ x: 1, y: 2, width: 3, height: 4 }], lines: [] }, { circles: [], rects: [], lines: [] }] }],
+      ['by hand', { byHand: { circles: [], rects: [{ x: 1, y: 2, width: 3, height: 4 }], lines: [] } }],
+    ] as unknown as [string, Partial<Parameters<typeof map>[1]>][])('never offers the picture that was drawn on once a mark was found on it %s, until it is prepared on the new one', async (_how, found) => {
+      await startCampaign('Tale');
+      const files = async () => (await game().bookMaps()).map(({ shown, prepared }) => [shown?.file, prepared?.file]);
+      const painted = { ...SHOWN, file: `${'d'.repeat(64)}.webp` };
+      expect(await files()).toEqual([[PREPARED.file, PREPARED.file]]);
+      await store().saveMap(await tale(), map('m1', { ...found, shown: DRAWN_ON, clean: false }));
+      expect(await files()).toEqual([]);
+      await store().saveMap(await tale(), map('m1', { ...found, shown: painted, clean: true }));
+      expect(await files()).toEqual([[painted.file, undefined]]);
+      await store().saveShown(await tale(), 'm1', null);
+      expect(await files()).toEqual([]);
+      // What was drawn is still there to be taken anew.
+      expect(await kept()).toEqual(PREPARED);
+      await store().saveShown(await tale(), 'm1', painted);
+      await store().savePrepared(await tale(), 'm1', { ...PREPARED, file: painted.file });
+      expect(await files()).toEqual([[painted.file, painted.file]]);
+    });
+
+    it('tells the DM at once of rooms, pages and secret doors that were put right, but only on the scene that they are of', async () => {
+      const labelled = (label: string, more: object = {}): Prepared => ({ ...PREPARED, known: { ...PREPARED.known, map: { ...PREPARED.known.map, rooms: [{ ...PREPARED.known.map.rooms[0]!, label }] }, book: { file: 'h1', from: 5, to: 6 } }, ...more });
+      await startCampaign('Tale');
+      const stored = async () => knownOf((await kept())!);
+      const scene = await game().mapFile('scene', 'webp', { map: 'm1', known: await stored() });
+      expect(await game().mapKnown(scene)).toMatchObject({ secretDoors: [{ locked: true }], rooms: [{ label: '1', middle: { col: 1, row: 0 } }], prepared: { gridSize: 50, map: PREPARED.known.map, book: { from: 3 } } });
+      await store().savePrepared(await tale(), 'm1', labelled('2'));
+      expect(await game().mapKnown(scene)).toMatchObject({ rooms: [{ label: '2' }], prepared: { book: { from: 5 } } });
+      expect(await game({ worldId: 'w', userId: 'other' }).mapKnown(scene)).toBeUndefined();
+      // Other walls are another scene, and the one on the table stays as it was.
+      await store().savePrepared(await tale(), 'm1', labelled('3', { scene: { ...PREPARED.scene, walls: [] } }));
+      expect(await game().mapKnown(scene)).toMatchObject({ rooms: [{ label: '1' }] });
+      const next = await game().mapFile('scene of the other walls', 'webp', { map: 'm1', known: await stored() });
+      expect(await game().mapKnown(next)).toMatchObject({ rooms: [{ label: '3' }] });
+    });
   });
 
   it('stays when it is imported again', async () => {

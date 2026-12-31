@@ -12,6 +12,7 @@ import { ENDED_UNTOLD, GAVE_UP, LOST, MAPS_WANTED, NEXT_PLANNED, NEXT_PLANNING, 
 import { type FakeStep, createFakeProvider } from '../src/dm/providers/fake';
 import type { MemoryLimits } from '../src/dm/memory';
 import { ADVENTURE_GOAL, ADVENTURE_PLAN, BOOK_PLAN, BOOK_PLAN_TOOLS, NEXT_PLAN_PROMPT, NEXT_PLAN_TOOLS, PLAN_PROMPT, PLAN_TOOLS } from '../src/dm/planner';
+import type { Prepared } from '../src/prepare/prepared';
 import { FROM_ADVENTURE, FROM_BOOK, FROM_PLAN, NO_PLAN, SESSION_ZERO, SYSTEM_PROMPT } from '../src/dm/prompt';
 import type { DmProvider } from '../src/dm/providers/types';
 import { openEmptyTestDatabase } from './database';
@@ -526,38 +527,52 @@ describe('a world with no campaign', () => {
       await dm.receive(chat('On to the mill'), GAME);
       await posted(1);
       expect(answers).toMatchObject([
-        { isError: false, content: { total: 1, maps: [{ map: `book:${'1'.repeat(16)}`, tags: ['book'], squares: '20 x 10', scale: '10 feet a square' }] } },
+        { isError: false, content: { total: 1, maps: [{ map: `book:${'1'.repeat(16)}`, tags: ['book'], walls: false, lookOnly: expect.any(String) as string }] } },
         { isError: true },
-        { isError: false, content: { map: `book:${'1'.repeat(16)}`, scale: '10 feet a square' } },
+        { isError: false, content: { map: `book:${'1'.repeat(16)}`, lookOnly: expect.any(String) as string } },
       ]);
-      expect(table.applied.filter(({ name }) => name === 'activate_scene').map(({ args }) => args)).toMatchObject([{ map: { width: 1_440, height: 720, gridSize: 72, feet: 10 } }]);
+      expect(table.applied.filter(({ name }) => name === 'activate_scene').map(({ args }) => args)).toMatchObject([{ map: { width: 1_440, height: 720, picture: true } }]);
       expect(JSON.stringify(table.execute.mock.calls)).not.toMatch(/SECRET|1{16}/);
       expect(logged()).not.toContain('SECRET');
     });
 
-    it('has its secret doors kept from Foundry until one is found, on a map with walls', async () => {
+    it('has the rooms, pages and secret doors of a map that the user prepared kept from Foundry, until a door is found', async () => {
+      const hash = '1'.repeat(64);
       const adventures = adventureStore(connection.db);
-      await adventures.replace('Tale', [{ path: 'book.pdf', hash: file, role: 'book', pages: 1, sections: [section] }]);
-      const walls = { of: 'x', from: 'x', lines: [[1, 1, 9, 1], [9, 1, 9, 5]] as [number, number, number, number][], doors: [], secrets: [{ open: [[9, 1, 9, 2]] as [number, number, number, number][], add: [], door: [9.5, 1, 9.5, 2] as [number, number, number, number] }], rooms: [{ label: '7', at: { col: 3, row: 2 } }] };
-      await adventures.saveMap((await adventures.find('Tale')) ?? 0, testRow('1'.repeat(64), { clean: true, shown: { file: `${'1'.repeat(64)}.png`, columns: 20, rows: 10, feet: 10, crop: [0, 0], use: 'play', walls } }));
+      await adventures.replace('Tale', [{ path: 'book.pdf', hash: file, role: 'book', pages: 1, sections: [{ ...section, text: '7. SECRET Hall\nBare.' }] }]);
+      const adventure = (await adventures.find('Tale')) ?? 0;
+      await adventures.saveMap(adventure, testRow(hash, { clean: true, shown: { file: `${hash}.png`, columns: 20, rows: 10, feet: 5, crop: [0, 0], use: 'play' } }));
+      const [door, normal]: [[number, number, number, number], object] = [[684, 72, 684, 144], { move: 20, sight: 20, light: 20, sound: 20 }];
+      await adventures.savePrepared(adventure, hash, {
+        file: `${hash}.png`, also: [],
+        scene: { width: 1_440, height: 720, gridSize: 72, feet: 5, walls: [{ c: [684, 0, 684, 720], ...normal }] as Prepared['scene']['walls'], lights: [], lit: true },
+        known: {
+          secretDoors: [{ open: [door], add: [], door, at: { col: 9, row: 1 }, locked: true }],
+          map: { columns: 20, rows: 10, start: { col: 2, row: 2 }, rooms: [{ label: '7', middle: { col: 3, row: 2 }, squares: [0, 9, 20, 9] }, { label: 'SECRET den', middle: { col: 12, row: 2 }, squares: [10, 10, 30, 10] }], ways: [{ between: ['7', 'SECRET den'], by: 'secret', at: { col: 8, row: 1 } }] },
+          book: { file, from: section.page, to: section.lastPage },
+        },
+      });
       await connection.db.insert(campaigns).values({ ...GAME, agreement, book: 'tale' });
-      const maps = createMaps({ folder: folder(), bookFolder: folder({ [`${'1'.repeat(64)}.png`]: png(1_440, 720) }), foundryData: folder({ 'Data/keep': '' }) });
+      const maps = createMaps({ folder: folder(), bookFolder: folder({ [`${hash}.png`]: png(1_440, 720) }), foundryData: folder({ 'Data/keep': '' }) });
       const find = { tool: 'reveal_secret_door', input: { door: '' } };
       const read = { tool: 'read_scene', input: {} };
       const { provider, answers } = listening([[{ tool: 'activate_scene', input: { map: `book:${'1'.repeat(16)}` } }, read, { text: 'A hall.' }], [find, read, { text: 'A door!' }]]);
       const { dm } = start(provider, { maps });
       await dm.receive(chat('In we go'), GAME);
       await posted(1);
-      const [, seen] = answers as { content: { scene: { secretDoors: { id: string; at: object }[]; rooms: object[] } } }[];
-      expect(seen?.content.scene).toMatchObject({ secretDoors: [{ at: { col: 9, row: 1 } }], rooms: [{ label: '7', middle: { col: 3, row: 2 } }] });
-      expect(table.applied.find(({ name }) => name === 'activate_scene')?.args).toMatchObject({ map: { walls: [{ kind: 'wall' }, { kind: 'wall' }] } });
-      expect(JSON.stringify(table.execute.mock.calls)).not.toMatch(/secret|"7"|684/i);
+      type Seen = { content: { scene: { secretDoors: { id: string; at: object }[] } } };
+      const [shown, seen] = answers as unknown as [Seen, Seen];
+      const rooms = (by: string) => [{ label: '7', middle: { col: 3, row: 2 }, read: { section: `${file.slice(0, 12)}:1` }, leadsTo: [{ room: 'SECRET den', by }] }, { label: 'SECRET den' }];
+      expect(shown.content).toMatchObject({ rooms: rooms('secret') });
+      expect(seen.content.scene).toMatchObject({ secretDoors: [{ at: { col: 9, row: 1 } }], rooms: rooms('secret') });
+      expect(table.applied.find(({ name }) => name === 'activate_scene')?.args).toMatchObject({ map: { start: { col: 2, row: 2 }, walls: [{ c: [684, 0, 684, 720] }] } });
+      expect(JSON.stringify(table.execute.mock.calls)).not.toMatch(new RegExp(`secret|"7"|684,144|${file.slice(0, 12)}|book`, 'i'));
 
-      find.input.door = seen?.content.scene.secretDoors[0]?.id ?? '';
+      find.input.door = seen.content.scene.secretDoors[0]?.id ?? '';
       await dm.receive(chat('I search the wall'), GAME);
       await posted(2);
-      expect(answers.slice(2)).toMatchObject([{ isError: false }, { isError: false, content: { scene: { secretDoors: [] } } }]);
-      expect(table.applied.filter(({ name }) => name === 'reveal_door').map(({ args }) => args)).toEqual([{ sceneId: 'scene00000000001', open: [[648, 72, 648, 144]], add: [], door: [684, 72, 684, 144] }]);
+      expect(answers.slice(2)).toMatchObject([{ isError: false }, { isError: false, content: { scene: { secretDoors: [], rooms: rooms('door') } } }]);
+      expect(table.applied.filter(({ name }) => name === 'reveal_door').map(({ args }) => args)).toEqual([{ sceneId: 'scene00000000001', open: [door], add: [], door, locked: true }]);
       expect(logged()).not.toMatch(/secret/i);
     });
 

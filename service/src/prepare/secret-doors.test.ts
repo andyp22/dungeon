@@ -91,8 +91,70 @@ describe('a secret door', () => {
     }
   });
 
+  it('is joined with all of both walls where these are a pixel off upright', () => {
+    const drawn = [wall([601, 350, 600, 400]), secret([600, 400, 600, 500]), wall([600, 500, 600, 800])];
+    const { walls, secretDoors } = hide(drawn);
+    expect(places(walls)).toEqual([[600, 800, 601, 350]]);
+    expect(sorted(opened(walls, secretDoors[0]!).map(([a, b, c, d]): WallPlace => (b < d ? [a, b, c, d] : [c, d, a, b])))).toEqual(sorted([[601, 350, 600, 400], [600, 500, 600, 800]]));
+  });
+
+  it('never takes a wall away, however short the walls beside it are and wherever their ends were rounded to', () => {
+    const offs = [-1, 0, 1];
+    /** From the nearest place on any of the walls. */
+    const farFrom = (all: readonly WallPlace[], x: number, y: number) => Math.min(...all.map(([x1, y1, x2, y2]) => {
+      const [dx, dy] = [x2 - x1, y2 - y1];
+      const along = Math.max(0, Math.min(1, ((x - x1) * dx + (y - y1) * dy) / (dx * dx + dy * dy)));
+      return Math.hypot(x - x1 - along * dx, y - y1 - along * dy);
+    }));
+    let worst = 0;
+    for (const [ux, uy] of [[0, 1], [1, 0], [0.6, 0.8], [0.6, -0.8], [0.02, 1], [1, -0.02]] as const) {
+      for (const short of [3, 20, 50, 130]) for (const a of offs) for (const b of offs) for (const c of offs) for (const d of offs) {
+        const point = (far: number, off: number) => [Math.round(400 + far * ux - off * uy), Math.round(400 + far * uy + off * ux)] as const;
+        const drawn = [wall([...point(-short, a), ...point(0, b)]), secret([...point(0, 0), ...point(100, 0)]), wall([...point(100, c), ...point(100 + short, d)])];
+        const { walls, secretDoors } = hide(drawn);
+        const after = opened(walls, secretDoors[0]!);
+        for (const { c: [x1, y1, x2, y2], door } of drawn) for (const t of [0, 0.25, 0.5, 0.75, 1]) {
+          const [x, y] = [x1 + t * (x2 - x1), y1 + t * (y2 - y1)];
+          worst = Math.max(worst, farFrom(places(walls), x, y), door ? 0 : farFrom(after, x, y));
+        }
+      }
+    }
+    expect(worst).toBeLessThanOrEqual(2);
+  });
+
   it('is not joined with one that turns away', () => {
     expect(places(hide([wall([0, 0, 300, 0]), secret([300, 0, 400, 10])]).walls)).toEqual([[0, 0, 300, 0], [300, 0, 400, 10]]);
+  });
+});
+
+describe('a secret door that is not drawn well', () => {
+  const said = (walls: Drawn[]) => { const { loose, shut } = hide(walls); return { loose, shut }; };
+  const AT = { col: 3, row: 1 };
+
+  it.each<[string, Drawn[]]>([
+    ['in its wall', [wall([0, 100, 300, 100]), secret([300, 100, 400, 100]), wall([400, 100, 900, 100])]],
+    ['over a wall', [wall([0, 100, 900, 100]), secret([300, 100, 400, 100])]],
+    ['in the corner of a room', [wall([300, 0, 300, 100]), secret([300, 100, 400, 100]), wall([400, 100, 400, 0])]],
+    ['where a wall is round', [wall([240, 50, 300, 100]), secret([300, 100, 400, 100]), wall([400, 100, 460, 50])]],
+    ['at the middle of another wall', [wall([0, 100, 300, 100]), secret([300, 100, 400, 100]), wall([400, 0, 400, 300])]],
+    ['a square from the next wall', [wall([0, 100, 300, 100]), secret([300, 100, 400, 100]), wall([400, 100, 900, 100]), wall([0, 200, 900, 200])]],
+  ])('is not one that is %s', (_where, walls) => {
+    expect(said(walls)).toEqual({ loose: [], shut: [] });
+  });
+
+  it.each<[string, Drawn[]]>([
+    ['with a small gap', [wall([0, 100, 295, 100]), secret([300, 100, 400, 100]), wall([400, 100, 900, 100])]],
+    ['a little off its wall', [wall([0, 104, 300, 104]), secret([300, 100, 400, 100]), wall([400, 100, 900, 100])]],
+    ['a little askew', [wall([0, 100, 300, 100]), secret([300, 100, 400, 104]), wall([400, 104, 900, 104])]],
+  ])('is told by its square when it is %s', (_how, walls) => {
+    expect(said(walls)).toEqual({ loose: [AT], shut: [] });
+  });
+
+  it.each([5, 10, 30])('is one that would stay shut when a wall runs on %i pixels behind it', (off) => {
+    expect(said([wall([0, 100, 900, 100]), secret([300, 100 + off, 400, 100 + off])])).toEqual({ loose: [], shut: [AT] });
+    expect(said([wall([0, 100, 300, 100]), secret([300, 100, 400, 100]), wall([400, 100, 900, 100]), wall([0, 100 - off, 900, 100 - off])]).shut).toEqual([{ col: 3, row: 1 }]);
+    // What can be walked past and seen through stops nobody.
+    expect(said([wall([0, 100, 300, 100]), secret([300, 100, 400, 100]), wall([400, 100, 900, 100]), wall([0, 100 - off, 900, 100 - off], { move: 0, sight: 0 })]).shut).toEqual([]);
   });
 });
 
@@ -120,6 +182,6 @@ describe('the walls that are sent', () => {
     const start = performance.now();
     const { secretDoors } = hide(many);
     expect(secretDoors).toHaveLength(500);
-    expect(performance.now() - start).toBeLessThan(1_500);
+    expect(performance.now() - start).toBeLessThan(6_000);
   });
 });

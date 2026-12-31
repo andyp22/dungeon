@@ -34,6 +34,10 @@ export interface Acting {
   mapKnown: Maps['known'];
   /** What the DM has to know of a map to use it. */
   aboutMap: Maps['about'];
+  /** Asks Foundry for something and changes nothing. */
+  look: Look;
+  /** The sections of the imported adventure of this game, as they are now. */
+  bookSections: GameStore['bookSections'];
 }
 
 export type Asked = {

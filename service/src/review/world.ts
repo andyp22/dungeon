@@ -11,11 +11,11 @@ import { createSignIn } from '../keeper/sign-in';
 import { type Folders, createWorld, startServer } from './foundry';
 import { type Made, lookAtAll } from './review';
 import { REVIEW_GAME, REVIEW_WORLD, type ReviewWorld } from './run';
+import { launch, shutWorld, visit, wait } from './session';
 
 const CHECKER = 'Checker';
 const PLAYER = 'Player';
 const TESTER = 'Tester';
-const LOAD_MS = 180_000;
 const DRAW_MS = 120_000;
 /** Until lights, fog and pictures have settled after a scene was drawn. */
 const SETTLE_MS = 1_500;
@@ -74,44 +74,6 @@ interface InPage {
   };
   User: Making;
   Actor: Making;
-}
-
-const wait = (ms: number) => new Promise((resolve) => setTimeout(resolve, ms));
-const graphics = process.platform === 'win32' ? ['--enable-gpu', '--use-angle=d3d11', '--ignore-gpu-blocklist'] : [];
-
-async function launch(): Promise<Browser> {
-  // The browser is inside node_modules, and Playwright reads this when it is loaded.
-  process.env.PLAYWRIGHT_BROWSERS_PATH = '0';
-  const { chromium } = await import('playwright');
-  try {
-    return await chromium.launch({ channel: 'chromium', args: graphics, handleSIGINT: false, handleSIGTERM: false, handleSIGHUP: false });
-  } catch (error) {
-    if (!String(error).includes("Executable doesn't exist")) throw error;
-    throw new Error('The browser is not installed. Run: npm run browser:install', { cause: error });
-  }
-}
-
-/** Signs in with a new browser profile, as somebody does who opens the world for the first time. */
-async function visit(browser: Browser, url: string, user: string, password: string): Promise<{ page: Page; errors: string[] }> {
-  const context = await browser.newContext({ viewport: { width: 1600, height: 900 } });
-  // `tsx` wraps functions that have a name in this, also those that are sent to the page.
-  await context.addInitScript('globalThis.__name = (made) => made');
-  const page = await context.newPage();
-  const errors: string[] = [];
-  page.on('pageerror', (error) => errors.push(error.message));
-  page.on('console', (message) => {
-    if (message.type() === 'error') errors.push(message.text());
-  });
-  await page.goto(`${url}/join`);
-  await page.locator('select[name="userid"]').selectOption({ label: user });
-  await page.locator('input[name="password"]').fill(password);
-  const [answer] = await Promise.all([
-    page.waitForResponse((response) => response.request().method() === 'POST' && new URL(response.url()).pathname.endsWith('/join')),
-    page.locator('button[name="join"]').click(),
-  ]);
-  if (!answer.ok()) throw new Error(`Foundry refused to sign in ${user}.`);
-  await page.waitForFunction(() => (globalThis as unknown as InPage).game?.ready === true, null, { timeout: LOAD_MS });
-  return { page, errors };
 }
 
 /** As the Game Master that a new world has: the users, the character and the settings. */
@@ -227,12 +189,7 @@ export async function openReviewWorld(folders: Folders, signal?: AbortSignal): P
           await disconnect();
           if (given === undefined) return await close();
           const { page } = await visit(visitors, url, CHECKER, given);
-          await page.request.post(`${url}/setup`, { data: { shutdown: true }, maxRedirects: 0 });
-          for (let i = 0; i < 20; i++) {
-            const { active } = (await fetch(`${url}/api/status`).then((response) => response.json())) as { active: boolean };
-            if (!active) break;
-            await wait(500);
-          }
+          await shutWorld(page, url);
         } catch {
           // Then it is ended below.
         }

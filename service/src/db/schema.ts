@@ -15,6 +15,7 @@ import type { Agreement } from '../dm/campaign';
 import type { ChapterDetail, Draft, Goal, Monster, Outline, PaintShape } from '../dm/plan';
 import type { AskedRoll } from '../dm/rolls';
 import type { KnownOfMap } from '../maps/book-walls';
+import type { Prepared } from '../prepare/prepared';
 import { bigint, boolean, doublePrecision, foreignKey, index, integer, jsonb, pgTable, text, timestamp, unique, uniqueIndex, uuid } from 'drizzle-orm/pg-core';
 
 export type TurnKind = 'play' | 'recap' | 'plan';
@@ -451,10 +452,17 @@ export const adventureMaps = pgTable('adventure_maps', {
   byHand: jsonb('by_hand').$type<Marks>(),
   /** All of that was painted out, and a check of the whole and its quarters found nothing more: players may see it. */
   clean: boolean('clean').notNull().default(false),
-  /** The copy that players may be shown. Nothing else of this table ever leaves the service. */
+  /** The copy that players may be shown. Nothing else of this table ever leaves the service, but for the scene and the picture of `prepared`. */
   shown: jsonb('shown').$type<Shown>(),
   /** Where its rooms and doors are, as a model read them once. With one version of each map that was asked about. */
   floorPlan: jsonb('floor_plan').$type<FloorPlan>(),
   /** The hash of the version whose `floor_plan` serves this one as well, so that it is not asked about again. */
   planOf: text('plan_of'),
+  /** The walls, rooms and lights that the user drew for it. Only `npm run maps:collect` writes it. */
+  prepared: jsonb('prepared').$type<Prepared>(),
+  /** Of the marks that were known then. If others are known now, the copy that was drawn on may still show one, and is not offered. */
+  preparedMarks: text('prepared_marks'),
 }, (t) => [unique('adventure_maps_once').on(t.adventure, t.hash)]);
+
+/** Says which marks for the DM are known of a map, as Postgres has it. */
+export const marksNow = sql<string>`md5(jsonb_build_array(${adventureMaps.marks}, ${adventureMaps.byHand})::text)`;

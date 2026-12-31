@@ -1,6 +1,6 @@
 # Phase 8, step 6b: a book's maps, prepared by the user in Foundry
 
-*Approved by the user on 2026-12-31. It takes the place of the plan of 2026-12-30, in which the service made the walls (see "What came before" at the end). Status: step 1 done, the others open.*
+*Approved by the user on 2026-12-31. It takes the place of the plan of 2026-12-30, in which the service made the walls (see "What came before" at the end). Status: steps 1 to 6 are built, and the guide of step 9 is in the README. Tried in the real Foundry with made-up walls and labels. The trial (step 7) is with the user: map 12, which has no original with numbers, and map 373, which has one. Step 8 waits for it.*
 
 Maps are named here by their number in the database, so that nothing is given away.
 
@@ -10,12 +10,12 @@ The service generated walls for the maps of an imported book. The user's round 1
 
 So the user draws walls, doors and lights in Foundry. The code supplies the pictures with the right grid, reads the finished scenes back, and knows **which room is which in the book**. It replaces steps 5 and 6 and the rounds of the plan before this one. No model is asked at any point of building it or of preparing maps, so there is no token cost.
 
-**Decided by the user:** maps start without walls; the original lies in the scene as a hidden layer; a map that is not prepared is shown as a picture only; the user gives the book page for every map.
+**Decided by the user:** maps start without walls; the original lies in the scene as a hidden layer, which the user switches on when needed; a map that is not prepared is shown as a picture only; the user gives the book page for every map.
 
 ## How the user prepares a map
 
 1. Close Foundry. `npm run maps:prepare -- "<adventure>" --maps=12,22` puts those maps as scenes into a **lasting** world, "Book maps to prepare". Without `--maps` it adds all that are for play. It never changes or deletes a scene that is there.
-2. Start Foundry and open that world. Each scene has the clean picture and the grid. The original, with room numbers and secret doors, lies over it as a hidden tile.
+2. Start Foundry and open that world. Each scene has the clean picture and the grid. The original, with room numbers and secret doors, lies over it as a hidden tile that cannot be seen. Key 1 (a macro in the hotbar) shows it, and hides it again.
 3. Draw walls, terrain walls, windows, doors, secret and locked doors, and lights. Pillars: a closed ring of walls.
 4. In each room put a **text label** (Foundry's drawing tool) with the book's number, such as `12`. Where the book has no number, use a word. Special labels: `-` for a corridor or yard that is no room, `start` for where the party arrives.
 5. When it is finished, add the book pages to the scene's name: `Map 12 p71-79`, as the PDF viewer counts pages. For text from another PDF than the book: `Map 12 p3-5 f6` (the command lists the files with their numbers). With no text in the book: `Map 12 ready`. **This is also the sign that the map is finished.**
@@ -25,9 +25,10 @@ What the check says, by map and room number only:
 
 | Not taken until fixed | Taken, with a remark |
 |---|---|
-| A room label used twice | A number in the book's pages that has no label |
+| The label `start` used twice | A number in the book's pages that has no label |
 | A page or file that does not exist | A label that is not in the book's pages |
 | The picture was moved, resized or replaced | Two labels in one open space (each square goes to the nearest) |
+| | One label in several places: they are one room, as books print one number on several places of a map |
 | Squares that are not square, or not 5 feet | A closed-off space without a label |
 | More walls or lights than the limits | Things that are not taken: tokens, sounds, notes, regions, tiles |
 
@@ -57,7 +58,7 @@ Each step test first, on made-up maps; build and verifier agents for application
    - Stored in a new column `prepared` of `adventure_maps`, which `adventure:maps` and a new import never overwrite. Each scene is also saved as a file in `data/prepared-maps/` that Foundry can import, as a backup of the user's work.
 5. **Link to the book.** Pages to sections by `page`/`lastPage` of `adventure_sections`; the numbered paragraph gives the exact section and page of each room. The file and pages are kept, not the section, as a new import can cut sections differently. Numbers that the scan garbled fall back to the first section of those pages, with a remark. The number of rooms found is measured on the real book first, printing counts only.
 6. **The DM.** `bookMaps` in `service/src/maps/library.ts` takes `prepared` for play and gives everything else as `lookOnly`. `KnownOfMap` gets the squares of the rooms, what they lead to and their place in the book; `read_scene` in `service/src/dm/fight-tools.ts` adds them. `FROM_BOOK` in `service/src/dm/prompt.ts`: read a room's text before the party enters, and put its creatures in that room. Planner: an unprepared map is not a map for a fight.
-7. **Trial with map 12, and stop.** The user prepares it and plays on it. What is awkward is changed before more maps are done. One idea waits for this: empty labels placed ahead where marks were painted out (about 570 on 36 maps), if typing them turns out slow.
+7. **Trial with maps 12 and 373, and stop.** The user prepares it and plays on it. What is awkward is changed before more maps are done. One idea waits for this: empty labels placed ahead where marks were painted out (about 570 on 36 maps), if typing them turns out slow.
 8. **Take out what is not needed any more**, only after the trial works: `adventure:maps --walls` and the code behind it (`walls-run.ts`, `floor-plan.ts`, most of `walls.ts`), and `walls` in the corrections file. The answers that were paid for stay in the database. `maps:review` stays, as the way to see a prepared map as a player would.
 9. **Documents.** `README.md`: the whole process from start to finish, as a guide to follow for each map (prepare, draw in Foundry, label the rooms, name the scene, collect, fix what the check says, look at it as a player, play), with both commands, the labels, the scene names, what each message of the check means and what to do about it, how to change a map later, and how to get a scene back from its backup. The old text on generated walls and review rounds goes with step 8. The README is written along with steps 3 to 6, so that the guide is there for the trial with map 12, and is put right after it. `.env.example` (`FOUNDRY_APP_PATH` is needed), and the checklist.
 

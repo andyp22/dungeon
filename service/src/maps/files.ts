@@ -2,7 +2,7 @@
  * Reading the files of the map library. They are somebody else's work and are not trusted. A problem
  * names what is wrong and never quotes the file, which can be story text.
  */
-import { MAP_LIMITS, type MapScene, type WallKind } from '@dungeon/shared';
+import { MAP_LIMITS, type MapScene, type WallKind, mapSceneSchema } from '@dungeon/shared';
 import { readFile, stat } from 'node:fs/promises';
 import { z } from 'zod';
 import { type Place, clipped } from './clip';
@@ -193,4 +193,13 @@ export async function readPicture(path: string, sidecar: string): Promise<MapDat
 /** A picture whose size in squares is known: a painted map, or one of a book, whose edge can cut a square. With `picture` it is only to look at. */
 export async function readSized(path: string, { columns, rows, ...how }: { columns: number; rows: number; feet?: number | undefined; picture?: boolean | undefined }): Promise<MapData> {
   return flat(await pictureAt(path), columns, rows, how);
+}
+
+/** What goes with a picture, and nothing besides: every player is sent it. */
+const drawnScene = mapSceneSchema.omit({ file: true, picture: true });
+
+/** A picture with the scene that the user drew on it in Foundry. */
+export async function readDrawnOn(path: string, { columns, rows }: { columns: number; rows: number }, scene: unknown): Promise<MapData> {
+  const { image, picture } = await pictureAt(path);
+  return { columns, rows, picture, image: cleaned(image), scene: read(drawnScene, scene, 'What was drawn on it') };
 }

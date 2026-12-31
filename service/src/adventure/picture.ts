@@ -86,6 +86,9 @@ export async function decode(bytes: Buffer): Promise<Canvas> {
 /** A part of a picture, in pixels. */
 export const cut = (canvas: Canvas, part: Part): Canvas => draw(canvas, part, part.width, part.height);
 
+/** Without what was cut off at the left and at the top, as `Shown.crop` has it. */
+export const withoutEdge = (canvas: Canvas, [left, top]: readonly [number, number]): Canvas => cut(canvas, { x: left, y: top, width: canvas.width - left, height: canvas.height - top });
+
 /** All of a picture in another size. */
 export const resized = (canvas: Canvas, width: number, height: number): Canvas => draw(canvas, { x: 0, y: 0, width: canvas.width, height: canvas.height }, width, height);
 

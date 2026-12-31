@@ -26,7 +26,7 @@ beforeAll(async () => {
 afterAll(() => connection.close());
 
 const HASH = 'ab'.repeat(32);
-const SECRETS = [{ open: [[1, 5, 2, 5]], add: [], door: [1, 5, 2, 5] }];
+const HIDDEN: [number, number, number, number] = [50, 250, 100, 250];
 let number: number;
 beforeEach(async () => {
   root = mkdtempSync(join(tmpdir(), 'review-'));
@@ -38,9 +38,13 @@ beforeEach(async () => {
   const store = adventureStore(db);
   await store.replace('SECRET Tale', [{ path: 'book.pdf', hash: 'h1', pages: 1, role: 'book', sections: [] }]);
   const adventure = (await store.find('SECRET Tale'))!;
-  const shown = { file: `${HASH}.png`, columns: 10, rows: 10, feet: 5, use: 'play', crop: [0, 0], walls: { of: 'x', from: 'y', lines: [[0, 5, 10, 5]], doors: [], secrets: SECRETS, rooms: [] } };
+  const shown = { file: `${HASH}.png`, columns: 10, rows: 10, feet: 5, use: 'play', crop: [0, 0] };
   await db.insert(adventureMaps).values({
     adventure, hash: HASH, width: 500, height: 500, print: '', inPdf: false, used: true, isMap: true, forPlayers: true, gridDrawn: false, place: 'SECRET place', description: 'SECRET', marks: [], clean: true, shown: shown as unknown as typeof adventureMaps.$inferInsert['shown'],
+  });
+  await store.savePrepared(adventure, HASH, {
+    file: `${HASH}.png`, also: [], scene: { width: 500, height: 500, gridSize: 50, feet: 5, walls: [{ c: [0, 250, 500, 250], move: 20, sight: 20, light: 20, sound: 20 }], lights: [], lit: true },
+    known: { secretDoors: [{ open: [HIDDEN], add: [], door: HIDDEN, at: { col: 1, row: 5 } }], map: { columns: 10, rows: 10, rooms: [], ways: [] } },
   });
   [[, number]] = [...(await store.numbers(adventure))] as [[string, number]];
   writeFileSync(join(root, 'book', `${HASH}.png`), createCanvas(500, 500).toBuffer('image/png'));
@@ -114,8 +118,20 @@ describe('the world in which maps are checked', () => {
     const [kept, ...more] = await files();
     expect(more).toEqual([]);
     // What only the DM may know stays in the database.
-    expect(kept).toMatchObject({ ...REVIEW_GAME, bookMap: HASH, known: { secretDoors: [{ door: [50, 250, 100, 250] }] } });
+    expect(kept).toMatchObject({ ...REVIEW_GAME, bookMap: HASH, known: { secretDoors: [{ door: HIDDEN }] } });
     expect(readdirSync(copies)).toEqual([kept!.file]);
+  });
+
+  it('leaves out what a prepared map stands for, and says so', async () => {
+    const { db } = connection;
+    const store = adventureStore(db);
+    const adventure = (await store.find('SECRET Tale'))!;
+    const twin = 'e'.repeat(64);
+    const row = (await store.maps(adventure))[0]!;
+    await store.saveMap(adventure, { ...row, hash: twin });
+    await store.savePrepared(adventure, HASH, { ...(await store.prepared(adventure)).get(HASH)!, also: [twin] });
+    const other = (await store.numbers(adventure)).get(twin)!;
+    expect((await run(['SECRET Tale', `--maps=${number},${other}`])).lines).toContain(`Map ${other}: left out: it is the same as map ${number}, which is prepared`);
   });
 
   it('is removed with its rows and its own copies, and nothing of a game', async () => {

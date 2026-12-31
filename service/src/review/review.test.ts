@@ -5,9 +5,9 @@ import { join } from 'node:path';
 import type { MapScene } from '@dungeon/shared';
 import { afterEach, beforeEach, describe, expect, it } from 'vitest';
 import type { MapRow } from '../adventure/versions';
-import type { Carried } from '../adventure/walls';
 import { createMaps } from '../maps/library';
-import { asksOf, easyPassword, lookAtAll, makeScenes, placeFor, roomAround, shotsFolder } from './review';
+import type { Prepared } from '../prepare/prepared';
+import { type NumberedMap, asksOf, easyPassword, lookAtAll, makeScenes, placeFor, roomAround, shotsFolder } from './review';
 
 describe('what is asked for', () => {
   it('is an adventure and the numbers of its maps, each once', () => {
@@ -123,22 +123,28 @@ describe('making the scenes', () => {
 
   const TESTER = 'testertestertest';
   const hashOf = (number: number) => String(number).padEnd(64, '0');
-  function row(number: number, more: Partial<MapRow> = {}, walls?: Partial<Carried>): MapRow {
+  type Row = NumberedMap & { prepared: Prepared | null };
+  /** One that the user prepared, unless it is said otherwise. */
+  function row(number: number, more: Partial<Row> = {}, walls: MapScene['walls'] = [], known: Partial<Prepared['known']> = {}): Row {
     const canvas = createCanvas(500, 500);
     canvas.getContext('2d').fillRect(0, 0, number, 9);
     writeFileSync(join(root, 'book', `${hashOf(number)}.png`), canvas.toBuffer('image/png'));
     return {
       hash: hashOf(number), used: true, isMap: true, clean: true, gridDrawn: false, place: 'SECRET place', description: 'SECRET words',
-      shown: { file: `${hashOf(number)}.png`, columns: 10, rows: 10, feet: 5, use: 'play', crop: [0, 0], ...(walls && { walls: { of: 'x', from: 'y', lines: [], doors: [], secrets: [], rooms: [], ...walls } }) },
+      shown: { file: `${hashOf(number)}.png`, columns: 10, rows: 10, feet: 5, use: 'play', crop: [0, 0] },
+      prepared: {
+        file: `${hashOf(number)}.png`, also: [], scene: { width: 500, height: 500, gridSize: 50, feet: 5, walls, lights: [], lit: true },
+        known: { secretDoors: [], map: { columns: 10, rows: 10, rooms: [], ways: [] }, ...known },
+      },
       ...more,
-    } as MapRow;
+    } as Row;
   }
 
-  async function run(numbers: number[], rows: Map<number, MapRow>, refuse?: (name: string, args: Record<string, unknown>) => string | undefined) {
+  async function run(numbers: number[], rows: Map<number, Row>, refuse?: (name: string, args: Record<string, unknown>) => string | undefined) {
     const sent: { name: string; args: Record<string, unknown> }[] = [];
     const lines: string[] = [];
     const files = new Map<string, string>();
-    const book = () => Promise.resolve([...rows.values()].filter(({ used, isMap, clean, shown }) => used && isMap && clean && shown).map((each) => ({ ...each, shown: each.shown! })));
+    const book = () => Promise.resolve([...rows.values()].filter(({ used, isMap, clean, shown }) => used && isMap && clean && shown));
     const made = await makeScenes({
       numbers,
       rows,
@@ -163,14 +169,18 @@ describe('making the scenes', () => {
   }
 
   it('goes through the library and the bridge, with a character on maps for play only', async () => {
-    const secrets = [{ open: [[1, 5, 2, 5]], add: [], door: [1, 5, 2, 5] }] as Carried['secrets'];
+    const normal = { move: 20, sight: 20, light: 20, sound: 20 } as const;
+    const known: Partial<Prepared['known']> = {
+      secretDoors: [{ open: [[50, 250, 100, 250]], add: [], door: [50, 250, 100, 250], at: { col: 1, row: 5 } }],
+      map: { columns: 10, rows: 10, rooms: [{ label: 'SECRET', middle: { col: 6, row: 7 }, squares: [50, 50] }], ways: [] },
+    };
     const rows = new Map([
-      [34, row(34, {}, { lines: [[0, 5, 10, 5]], doors: [{ c: [4, 5, 5, 5], kind: 'door' }], secrets, rooms: [{ label: 'SECRET', at: { col: 6, row: 7 } }] })],
-      [7, row(7, { shown: { ...row(7).shown!, use: 'picture', feet: null } })],
+      [34, row(34, {}, [{ c: [0, 250, 500, 250], ...normal }, { c: [200, 250, 250, 250], ...normal, door: 'closed' }], known)],
+      [7, row(7, { prepared: null })],
     ]);
     const { sent, lines, made } = await run([34, 7], rows);
     expect(sent.map(({ name }) => name)).toEqual(['activate_scene', 'spawn', 'activate_scene']);
-    expect(sent[0]?.args.map).toMatchObject({ feet: 5, gridSize: 50, walls: [{ c: [0, 250, 500, 250], kind: 'wall' }, { c: [200, 250, 250, 250], kind: 'door' }] });
+    expect(sent[0]?.args.map).toMatchObject({ feet: 5, gridSize: 50, walls: [{ c: [0, 250, 500, 250] }, { c: [200, 250, 250, 250], door: 'closed' }] });
     expect(sent[1]?.args).toEqual({ creatureId: TESTER, count: 1, at: { col: 6, row: 7 }, disposition: 'friendly', onMap: true });
     expect(sent[2]?.args.map).toMatchObject({ picture: true });
     expect(lines).toEqual(['Map 34: made', 'Map 7: made, only to look at']);
@@ -181,8 +191,8 @@ describe('making the scenes', () => {
 
   it('says by number why a map is not there, and goes on', async () => {
     const rows = new Map([
-      [1, row(1, { isMap: false })], [2, row(2, { clean: false })], [3, row(3, { shown: null })], [4, row(4, { used: false })],
-      [5, row(5, { shown: { ...row(5).shown!, use: undefined } as unknown as MapRow['shown'] })], [6, row(6)], [8, row(8)],
+      [1, row(1, { isMap: false })], [2, row(2, { clean: false })], [3, row(3, { shown: null, prepared: null })], [4, row(4, { used: false })],
+      [5, row(5, { prepared: null, shown: { ...row(5).shown!, use: undefined } as unknown as MapRow['shown'] })], [6, row(6)], [8, row(8)],
     ]);
     rmSync(join(root, 'book', `${hashOf(6)}.png`));
     const { lines, made } = await run([1, 2, 3, 4, 5, 6, 99, 8], rows);
@@ -192,6 +202,13 @@ describe('making the scenes', () => {
       expect.stringMatching(/^Map 99: left out.*no such number/), 'Map 8: made',
     ]);
     expect(made).toMatchObject([{ number: 1, reason: expect.stringMatching(/not a map/) }, {}, {}, {}, {}, {}, {}, { number: 8, isFree: true }]);
+  });
+
+  it('says of which prepared map one is another version', async () => {
+    const prepared = row(2);
+    const version: Row = { ...row(3, { prepared: null }), sameAs: 2 };
+    const { lines } = await run([3, 2], new Map([[2, { ...prepared, prepared: { ...prepared.prepared!, also: [version.hash] } }], [3, version]]));
+    expect(lines).toEqual(['Map 3: left out: it is the same as map 2, which is prepared', 'Map 2: made']);
   });
 
   it('keeps the scene when nobody can be put on it, and leaves one out that Foundry refuses', async () => {

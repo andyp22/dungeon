@@ -1,7 +1,8 @@
 import { ABILITIES, COINS, SKILLS } from '@dungeon/shared';
 import { beforeEach, describe, expect, it, vi } from 'vitest';
 import { MapProblem } from '../maps/library';
-import { ANN, D20, ROOMS, MAP_SCENE, MIALEE, MIRA, SCENE, TORDEK, mapLibrary, memory, module } from './fakes';
+import { type Prepared, knownOf, sceneOf } from '../prepare/prepared';
+import { ANN, D20, GOBLINS, ROOMS, MAP_SCENE, MIALEE, MIRA, SCENE, TORDEK, mapLibrary, memory, module } from './fakes';
 import { createCommander } from './foundry';
 import type { SavedPlan } from '../db/store';
 import { MAX_CALLS, createToolExecutor, settleSteps } from './executor';
@@ -353,6 +354,91 @@ describe('a drawn map', () => {
       maps.scene.mockImplementation(() => Promise.resolve({ file: FILE_OF_BOOK, ...MAP_SCENE }));
       expect(json(await executor().call('activate_scene', { map: 'book:1' }))).toEqual({ shown: 'Map 000000', map: 'book:1', rooms: [{ label: '12', middle: { col: 1, row: 1 } }], note: expect.stringMatching(/say where/) as string });
       expect(JSON.stringify(foundry.execute.mock.calls)).not.toMatch(/"12"|secret/);
+    });
+  });
+
+  describe('that the user prepared', () => {
+    const FILE_OF_BOOK = `${'e'.repeat(32)}.webp`;
+    type C = [number, number, number, number];
+    const BOOK = 'ab'.repeat(32);
+    const [HIDDEN, LOCKED]: [C, C] = [[200, 50, 200, 100], [400, 50, 400, 100]];
+    /** Three rooms in a row: a locked secret door, and then a locked one. */
+    const squares = (from: number) => [from, 4, from + 12, 4, from + 24, 4];
+    const PREPARED: Prepared = {
+      file: `${'f'.repeat(64)}.webp`, also: [], scene: { width: 600, height: 150, gridSize: 50, walls: [], lights: [], lit: true },
+      known: {
+        secretDoors: [{ open: [HIDDEN], add: [], door: HIDDEN, at: { col: 4, row: 1 }, locked: true }],
+        map: {
+          columns: 12, rows: 3, start: { col: 1, row: 1 },
+          rooms: [{ label: 'R12', middle: { col: 1, row: 1 }, squares: squares(0) }, { label: 'R13', middle: { col: 5, row: 1 }, squares: squares(4) }, { label: 'R14', middle: { col: 9, row: 1 }, squares: squares(8) }],
+          ways: [{ between: ['R12', 'R13'], by: 'secret', at: { col: 3, row: 1 } }, { between: ['R13', 'R14'], by: 'locked', at: { col: 7, row: 1 } }],
+        },
+        book: { file: BOOK, from: 2, to: 2 },
+      },
+    };
+    const lock = { id: 'wall000000000001', at: { col: 8, row: 1 } };
+    type Room = { label: string; read?: object; leadsTo: { room: string; by: string }[] };
+    type Read = { scene: { rooms: Room[]; secretDoors: { id: string; at: object }[] }; creatures: { name: string; room?: string }[] };
+    const read = async () => json(await executor().call('read_scene', {})) as unknown as Read;
+    const ways = (rooms: Room[]) => rooms.map(({ label, leadsTo }) => [label, ...leadsTo.map(({ room, by }) => `${by} ${room}`)]);
+    const onTable = (more: object = {}) => ({ ...foundry.state.scene, map: FILE_OF_BOOK, doors: [LOCKED], lockedDoors: [lock], ...more });
+    beforeEach(() => {
+      foundry.state.scene = onTable();
+      foundry.answers.activate_scene = () => ({ id: SCENE, name: 'Map 000000' });
+      foundry.answers.reveal_door = () => ({ at: { col: 4, row: 1 }, locked: true });
+      store.book = [{ file: BOOK, role: 'book', number: 4, title: 'R13. The Vault', above: [], also: [], page: 2, lastPage: 2, text: 'R13. The Vault\nTRAITOR gold.\nR12. The Hall\nBare.' }];
+      maps.known.mockImplementation((file) => Promise.resolve(file === FILE_OF_BOOK ? knownOf(PREPARED) : undefined));
+      maps.scene.mockImplementation(() => Promise.resolve({ file: FILE_OF_BOOK, ...sceneOf(PREPARED) }));
+    });
+
+    it('has the DM told in which room everyone is, where the book tells of it and what is next door', async () => {
+      foundry.creatures.splice(0, 9, { ...TORDEK, at: { col: 5, row: 2 } }, { ...MIRA, at: null }, { ...GOBLINS[0], at: { col: 19, row: 9 } });
+      const { scene, creatures } = await read();
+      expect(creatures.map(({ name, room }) => [name, room])).toEqual([['Tordek', 'R13'], ['Mira', undefined], ['Goblin 1', undefined]]);
+      expect(scene.rooms[1]).toEqual({
+        label: 'R13', middle: { col: 5, row: 1 }, read: { section: `${BOOK.slice(0, 12)}:4` },
+        leadsTo: [{ room: 'R12', by: 'secret', at: { col: 3, row: 1 } }, { room: 'R14', by: 'locked', at: { col: 7, row: 1 } }],
+      });
+      expect(scene.rooms[2]?.read).toMatchObject({ exact: false });
+      // The squares of the rooms and all else of the service stay in it.
+      expect(JSON.stringify(scene)).not.toMatch(/squares|prepared|gridSize|between|TRAITOR|eeee/);
+    });
+
+    it('has a secret door found with its lock, and the rooms then lead on as the doors are now', async () => {
+      const [door] = (await read()).scene.secretDoors;
+      expect(json(await executor().call('reveal_secret_door', { door: door?.id }))).toMatchObject({ locked: true });
+      expect(foundry.sent('reveal_door')).toMatchObject([{ args: { sceneId: SCENE, open: [HIDDEN], add: [], door: HIDDEN, locked: true } }]);
+      foundry.state.scene = onTable({ doors: [LOCKED, HIDDEN], lockedDoors: [{ id: 'wall000000000002', at: { col: 4, row: 1 } }] });
+      const { scene } = await read();
+      expect(scene.secretDoors).toEqual([]);
+      expect(ways(scene.rooms)).toEqual([['R12', 'locked R13'], ['R13', 'locked R12', 'door R14'], ['R14', 'door R13']]);
+    });
+
+    it('has its rooms told when it is put on the table, by the doors as they are there, and Foundry nothing of all that', async () => {
+      const show = async () => json(await executor().call('activate_scene', { map: 'book:1' })) as unknown as { rooms: Room[]; note?: string };
+      const first = await show();
+      expect(first).toMatchObject({ map: 'book:1', rooms: [{ label: 'R12', read: { section: `${BOOK.slice(0, 12)}:4` } }, {}, {}] });
+      expect(first).not.toHaveProperty('note');
+      expect(ways(first.rooms)[1]).toEqual(['R13', 'secret R12', 'locked R14']);
+      expect(foundry.sent('activate_scene')[0]?.args).toEqual({ map: { file: FILE_OF_BOOK, ...PREPARED.scene, start: { col: 1, row: 1 } } });
+      expect(JSON.stringify(foundry.execute.mock.calls)).not.toMatch(/R1[234]|secret|TRAITOR|abab|200,50/i);
+      // It is shown again after a door was found.
+      store.rows.length = 0;
+      foundry.state.scene = onTable({ doors: [LOCKED, HIDDEN], lockedDoors: [lock] });
+      expect(ways((await show()).rooms)[1]).toEqual(['R13', 'door R12', 'locked R14']);
+    });
+
+    it('has its rooms told as they were drawn when the scene cannot be read just then', async () => {
+      foundry.refuseNext('read_scene', 'failed');
+      const shown = json(await executor().call('activate_scene', { map: 'book:1' })) as unknown as { rooms: Room[] };
+      expect(ways(shown.rooms)[1]).toEqual(['R13', 'secret R12', 'locked R14']);
+    });
+
+    it('is told plainly how to use that', () => {
+      const about = (name: string) => TOOLS.find((tool) => tool.name === name)?.description;
+      expect(about('read_scene')).toMatch(/leadsTo[^.]*next/);
+      expect(about('read_scene')).toMatch(/read[^.]*read_adventure/);
+      expect(about('search_maps')).toMatch(/without lookOnly are for play[^:]*fight/);
     });
   });
 

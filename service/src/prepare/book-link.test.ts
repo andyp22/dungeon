@@ -78,6 +78,20 @@ describe('the place of a room in the book', () => {
     expect(findings).toEqual([{ kind: 'not in book', labels: ['12a', '12b'] }]);
   });
 
+  describe('whose numbers have a letter before them', () => {
+    const LETTERED = [section(1, 'Nothing.'), section(2, told('B1. Porch', 'B2. Hall', 'B3. Attic'))];
+
+    it('is found without it, and not said to be missing', () => {
+      expect(link(LETTERED, ['1', '2', 'b3', 'B2'])).toMatchObject({ places: ['1', '2', 'b3', 'B2'].map((label) => ({ label, section: ref(2), exact: true })), findings: [] });
+      expect(link(LETTERED, ['1', '3', '7']).findings).toEqual([{ kind: 'not labelled', numbers: ['B2'] }, { kind: 'not in book', labels: ['7'] }]);
+      expect(link(LETTERED, ['2a', '1', '3'])).toMatchObject({ places: [{ section: ref(2), exact: false }, {}, {}], findings: [{ kind: 'not in book', labels: ['2a'] }] });
+    });
+
+    it.each([['another letter', 'C1. Quay'], ['no letter', '9. Quay']])('is not, where some have %s', (_what, other) => {
+      expect(link([...LETTERED, section(3, told(other))], ['2']).places).toMatchObject([{ exact: false }]);
+    });
+  });
+
   it('is for a word the section with that title', () => {
     const sections = [section(1, WORDS), section(2, WORDS, { title: 'The Old Stable' }), section(3, WORDS)];
     expect(link(sections, ['stable', 'well'])).toMatchObject({ places: [{ section: ref(2), exact: true }, { section: ref(1), exact: false }], findings: [{ kind: 'not in book', labels: ['well'] }] });

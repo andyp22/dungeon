@@ -1,7 +1,7 @@
 // Which squares of a prepared map are which room, and the ways between the rooms. Only the DM may know of it: it stays in the service.
 import type { Square } from '@dungeon/shared';
 import type { Finding } from './findings';
-import { ASIDE, crosses, walkable } from './walkable';
+import { ASIDE, crosses, distanceTo, walkable } from './walkable';
 
 /** A wall as Foundry has it, in pixels from the corner of the picture. */
 export interface RoomWall {
@@ -24,7 +24,7 @@ export interface DrawnLabel {
 export interface Room {
   /** As the user wrote it, without a full stop behind it. */
   label: string;
-  /** The square of its label. */
+  /** The square of its label, the first of them by row and then by column if it is in several places. */
   middle: Square;
   /** Runs of squares, counted by row and then by column: the first of a run, how many, the first of the next, and so on. See `squaresOf`. */
   squares: number[];
@@ -70,12 +70,6 @@ const tidy = (text: string) => {
 /** Labels that are the same have the same. */
 export const labelKey = (text: string): string => tidy(text).toLowerCase();
 
-const distanceTo = ([x1, y1, x2, y2]: RoomWall['c'], x: number, y: number) => {
-  const [dx, dy] = [x2 - x1, y2 - y1];
-  const along = Math.max(0, Math.min(1, ((x - x1) * dx + (y - y1) * dy) / (dx * dx + dy * dy || 1)));
-  return Math.hypot(x - x1 - along * dx, y - y1 - along * dy);
-};
-
 /** How many squares a part of the map has on a side, by which lines are looked up, and how far about it the lines are taken in. */
 const PART = 8;
 const REACH = 3;
@@ -114,7 +108,7 @@ function runsOf(areas: Int32Array, count: number): number[][] {
 export function roomsOf({ width, height, gridSize, walls, labels }: { width: number; height: number; gridSize: number; walls: readonly RoomWall[]; labels: readonly DrawnLabel[] }): { map: RoomsOfMap; findings: Finding[] } {
   const doors = walls.filter(({ door }) => door !== 0);
   const bounds = walls.filter(({ door, move }) => door !== 0 || move !== 0).map(({ c }) => c);
-  const map = walkable({ width, height, gridSize, lines: bounds, aside: true });
+  const map = walkable({ width, height, gridSize, lines: bounds, aside: true, diagonal: true });
   const { columns, rows, next } = map;
   const total = columns * rows;
   const squareOf = (at: number): Square => ({ col: at % columns, row: Math.floor(at / columns) });
@@ -134,27 +128,29 @@ export function roomsOf({ width, height, gridSize, walls, labels }: { width: num
   };
 
   const findings: Finding[] = [];
-  const first = new Map<string, string>();
-  const twice = new Set<string>();
-  const seeds: { label: string | null; at: number }[] = [];
+  /** By the key of its label. A book can give several places of a map the same number: they are one room. */
+  const byKey = new Map<string, number>();
+  const rooms: { label: string; ats: number[] }[] = [];
+  /** `room` is null for a corridor. */
+  const seeds: { room: number | null; at: number }[] = [];
+  let starts = 0;
   let start: number | undefined;
   for (const { text, x, y } of labels) {
     const label = tidy(text);
     const key = labelKey(text);
     if (!key) continue;
-    if (key !== NO_ROOM) {
-      if (first.has(key)) {
-        twice.add(key);
-        continue;
-      }
-      first.set(key, key === START ? START : label);
-    }
+    if (key === START && ++starts > 1) continue;
     const at = nearTo(x, y).some((c) => distanceTo(c, x, y) < ON_WALL * gridSize) ? undefined : squareAt(x, y);
     if (at === undefined) findings.push({ kind: 'misplaced', label: key === START ? START : label });
     else if (key === START) start = at;
-    else seeds.push({ label: key === NO_ROOM ? null : label, at });
+    else if (key === NO_ROOM) seeds.push({ room: null, at });
+    else {
+      const room = byKey.get(key) ?? rooms.push({ label, ats: [] }) - 1;
+      byKey.set(key, room);
+      seeds.push({ room, at });
+    }
   }
-  findings.unshift(...[...twice].map((key) => ({ kind: 'twice', label: first.get(key)! }) as const));
+  if (starts > 1) findings.unshift({ kind: 'twice', label: START });
 
   // The spaces: what can be reached from one another.
   const spaces = new Int32Array(total).fill(-1);
@@ -167,14 +163,13 @@ export function roomsOf({ width, height, gridSize, walls, labels }: { width: num
   }
 
   // Each square goes to the nearest label. The areas are the rooms by their place in `rooms`, and after them the passages.
-  const rooms: { label: string; at: number }[] = [];
   const areas = new Int32Array(total).fill(-1);
   const CORRIDOR = -2;
   const queue: number[] = [];
-  for (const { label, at } of seeds) {
+  for (const { room, at } of seeds) {
     // Two labels may be in one square.
     let free: number | undefined = at;
-    if (areas[at] !== -1) {
+    if (areas[at] !== -1 && areas[at] !== (room ?? CORRIDOR)) {
       const around = new Set([at]);
       free = undefined;
       for (const square of around) {
@@ -185,9 +180,9 @@ export function roomsOf({ width, height, gridSize, walls, labels }: { width: num
         for (const other of next(square)) around.add(other);
       }
     }
-    if (label !== null) rooms.push({ label, at: free ?? at });
+    if (room !== null) rooms[room]!.ats.push(free ?? at);
     if (free === undefined) continue;
-    areas[free] = label === null ? CORRIDOR : rooms.length - 1;
+    areas[free] = room ?? CORRIDOR;
     queue.push(free);
   }
   for (const at of queue) {
@@ -208,6 +203,25 @@ export function roomsOf({ width, height, gridSize, walls, labels }: { width: num
     count++;
   }
 
+  /** Which place of its room each square is in: those that are joined within it have the same. All others are 0, as a passage is always one. */
+  const places = new Int32Array(total);
+  const placesOf = rooms.map(({ ats }, room) => {
+    let count = 0;
+    for (const middle of ats) {
+      if (areas[middle] !== room || places[middle]) continue;
+      count++;
+      const around = new Set([middle]);
+      for (const at of around) {
+        places[at] = count;
+        for (const other of next(at)) if (areas[other] === room) around.add(other);
+      }
+    }
+    return count;
+  });
+  placesOf.forEach((count, room) => {
+    if (count > 1) findings.push({ kind: 'places', label: rooms[room]!.label, count });
+  });
+
   const found: { from: number; to: number; by: Way['by']; at: number }[] = [];
   /** By how each door joins two areas. */
   for (const { c: [x1, y1, x2, y2], door, ds } of doors) {
@@ -227,14 +241,15 @@ export function roomsOf({ width, height, gridSize, walls, labels }: { width: num
     for (const other of next(at)) {
       const [from, to] = [areas[at]!, areas[other]!];
       if (from >= to) continue;
-      const border = borders.get(`${from} ${to}`) ?? { from, to, squares: [] };
+      const key = `${from} ${places[at]} ${to} ${places[other]}`;
+      const border = borders.get(key) ?? { from, to, squares: [] };
       border.squares.push(at);
-      borders.set(`${from} ${to}`, border);
+      borders.set(key, border);
     }
   }
   for (const { from, to, squares } of borders.values()) {
-    const places = squares.map(squareOf);
-    const [col, row] = [places.reduce((sum, place) => sum + place.col, 0) / places.length, places.reduce((sum, place) => sum + place.row, 0) / places.length];
+    const all = squares.map(squareOf);
+    const [col, row] = [all.reduce((sum, place) => sum + place.col, 0) / all.length, all.reduce((sum, place) => sum + place.row, 0) / all.length];
     const far = (at: number) => Math.hypot(squareOf(at).col - col, squareOf(at).row - row);
     found.push({ from, to, by: 'open', at: squares.reduce((best, at) => (far(at) < far(best) ? at : best)) });
   }
@@ -247,9 +262,9 @@ export function roomsOf({ width, height, gridSize, walls, labels }: { width: num
     return { between, by, at: squareOf(at), ...(through.length && { passages: through }) };
   });
 
-  const inSpace = new Map<number, string[]>();
-  for (const { label, at } of rooms) inSpace.set(spaces[at]!, [...(inSpace.get(spaces[at]!) ?? []), label]);
-  for (const together of inSpace.values()) if (together.length > 1) findings.push({ kind: 'one space', labels: together });
+  const inSpace = new Map<number, Set<string>>();
+  for (const { label, ats } of rooms) for (const at of ats) inSpace.set(spaces[at]!, (inSpace.get(spaces[at]!) ?? new Set()).add(label));
+  for (const together of inSpace.values()) if (together.size > 1) findings.push({ kind: 'one space', labels: [...together] });
 
   // The outside of a building reaches the edge of the map.
   const named = new Set([...seeds.map(({ at }) => at), ...(start === undefined ? [] : [start]), ...map.edge].map((at) => spaces[at]!));
@@ -277,7 +292,7 @@ export function roomsOf({ width, height, gridSize, walls, labels }: { width: num
 
   const runs = runsOf(areas, rooms.length);
   return {
-    map: { columns, rows, rooms: rooms.map(({ label, at }, i) => ({ label, middle: squareOf(at), squares: runs[i]! })), ways, ...(start !== undefined && { start: squareOf(start) }) },
+    map: { columns, rows, rooms: rooms.map(({ label, ats }, i) => ({ label, middle: squareOf(Math.min(...ats)), squares: runs[i]! })), ways, ...(start !== undefined && { start: squareOf(start) }) },
     findings,
   };
 }

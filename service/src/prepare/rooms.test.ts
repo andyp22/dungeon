@@ -84,6 +84,19 @@ describe('the rooms of a map', () => {
     expect(slanted.map.ways).toMatchObject([{ between: ['1', '2'], by: 'door' }]);
   });
 
+  it.each([0, 0.2, -0.3])('are joined by a narrow corridor that slants (%f squares off the middles)', (off) => {
+    // Of 5 feet, from the corner of one room to that of the other.
+    const side = Math.SQRT1_2;
+    const walls = [
+      line(0, 0, 3, 0), line(0, 0, 0, 3), line(3, 0, 3, 3 - side + off), line(0, 3, 3 - side - off, 3),
+      line(3, 3 - side + off, 7 + side - off, 7), line(3 - side - off, 3, 7, 7 + side + off),
+      line(7 + side - off, 7, 10, 7), line(7, 7 + side + off, 7, 10), line(10, 7, 10, 10), line(7, 10, 10, 10),
+    ];
+    const { map, findings } = read(walls, [label('1', 1.5, 1.5), label('2', 8.5, 8.5), label('-', 5 - off / 2, 5 + off / 2)]);
+    expect(map.ways.map(({ between, by }) => [between, by])).toEqual([[['1', null], 'open'], [['2', null], 'open']]);
+    expect(findings).toEqual([{ kind: 'one space', labels: ['1', '2'] }]);
+  });
+
   it('go by the side of the wall that the label is on, where it runs through its square', () => {
     const { map } = read(two([line(5.7, 1, 5.7, 5)]), [label('1', 5.85, 2.5), label('2', 5.3, 2.5)]);
     expect(map.rooms.map(({ middle }) => middle)).toEqual([{ col: 6, row: 2 }, { col: 5, row: 2 }]);
@@ -99,9 +112,37 @@ describe('the rooms of a map', () => {
 });
 
 describe('the labels', () => {
-  it('may be there once, but for that of a corridor', () => {
+  it('that are the same are one room in several places, with all their squares and ways', () => {
+    // Two cabins on both sides of a passage, each with its door, and a hold that is open to the passage at both its ends.
+    const walls = [...box(0, 0, 12, 9), line(3, 0, 3, 1), line(3, 1, 3, 2, DOOR), line(3, 2, 3, 9), line(9, 0, 9, 6), line(9, 6, 9, 7, SECRET), line(9, 7, 9, 9)];
+    const { map, findings } = read(walls, [label('2.', 10.5, 7.5), label('-', 6, 4), label('2', 1.5, 3.5)], 12, 9);
+    expect(map.rooms).toHaveLength(1);
+    expect(map.rooms[0]).toMatchObject({ label: '2', middle: { col: 1, row: 3 } });
+    expect(squaresOf(map, map.rooms[0]!)).toHaveLength(54);
+    expect([{ col: 0, row: 0 }, { col: 11, row: 8 }, { col: 5, row: 5 }].map(roomFinder(map))).toEqual(['2', '2', undefined]);
+    expect(map.ways).toEqual([
+      { between: ['2', null], by: 'door', at: { col: 2, row: 1 }, passages: [1] },
+      { between: ['2', null], by: 'secret', at: { col: 9, row: 6 }, passages: [1] },
+    ]);
+    expect(findings).toEqual([{ kind: 'places', label: '2', count: 2 }]);
+  });
+
+  it('that are the same have each their open way, also in one space with another room between them', () => {
+    const { map, findings } = read(box(1, 1, 10, 3), [label('1', 1.5, 1.5), label('2', 5.5, 1.5), label('1', 9.5, 1.5)]);
+    expect(map.ways.map(({ between, by, at }) => [between, by, at.col])).toEqual([[['1', '2'], 'open', 3], [['1', '2'], 'open', 8]]);
+    expect(findings).toEqual([{ kind: 'places', label: '1', count: 2 }, { kind: 'one space', labels: ['1', '2'] }]);
+  });
+
+  it('that are the same in one room are no remark, and a door between two places of one room leads nowhere else', () => {
+    const { map, findings } = read(two([line(5, 1, 5, 5)]), [label('1', 2, 2), label('1', 2.2, 2.2), label('1', 4, 4), label('-', 7, 2)]);
+    expect([map.rooms.length, map.ways, findings]).toEqual([1, [], []]);
+    const halves = read(two([line(5, 1, 5, 2, DOOR), line(5, 2, 5, 5)]), [label('1', 2, 2), label('1', 7, 2)]);
+    expect([halves.map.rooms.length, halves.map.ways, halves.findings]).toEqual([1, [], [{ kind: 'places', label: '1', count: 2 }]]);
+  });
+
+  it('of the start may be there once, that of a room or corridor more often', () => {
     const { findings, map } = read(box(1, 1, 9, 5), [label('12a', 2, 2), label('12A.', 4, 2), label('-', 6, 2), label('-', 7, 2), label('12', 8, 4), label('Start', 0.5, 0.5), label('start', 0.5, 9)]);
-    expect(findings.filter(({ kind }) => kind === 'twice')).toEqual([{ kind: 'twice', label: '12a' }, { kind: 'twice', label: 'start' }]);
+    expect(findings.filter(({ kind }) => kind === 'twice')).toEqual([{ kind: 'twice', label: 'start' }]);
     expect(map.rooms.map(({ label: text }) => text)).toEqual(['12a', '12']);
   });
 

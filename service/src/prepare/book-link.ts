@@ -182,7 +182,9 @@ export function linkRooms(sections: readonly BookSection[], pages: BookPages, la
     const best = headings.filter((heading) => heading.key === key).reduce<Heading | undefined>((top, heading) => (!top || worth(heading) > worth(top) ? heading : top), undefined);
     return best && place(best.section, best.offset);
   };
-  const keyOf = (label: string) => labelKey(label).replace(/\s/g, '');
+  // "B1", "B2": where all have the same letter, a label may do without it.
+  const [prefix = '', ...others] = new Set(headings.map((heading) => heading.prefix));
+  const keyOf = (label: string) => labelKey(label).replace(/\s/g, '').replace(/^(?=\d)/, others.length ? '' : prefix);
   const wholeOf = (key: string) => key.replace(/(\d)[a-z]$/, '$1');
 
   const places = labels.map((label): PlaceInBook => {

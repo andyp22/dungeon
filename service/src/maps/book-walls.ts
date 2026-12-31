@@ -1,6 +1,8 @@
 // The walls of a map of a book as Foundry is sent them, which every player's client then has, and what only the DM may know of them.
 import type { MapScene, Square } from '@dungeon/shared';
 import type { Carried, Secret } from '../adventure/walls';
+import type { PagesOfMap } from '../prepare/prepared';
+import type { RoomsOfMap } from '../prepare/rooms';
 
 type Wall = MapScene['walls'][number];
 
@@ -8,12 +10,21 @@ type Place = Wall['c'];
 
 /** Of one scene. It stays in the service. */
 export interface KnownOfMap {
-  /** Nothing in the walls of the scene tells of them. Each has what to do to those once it is found, and a square that touches the door. */
-  secretDoors: { open: Place[]; add: Place[]; door: Place; at: Square }[];
+  /** Nothing in the walls of the scene tells of them. Each has what to do to those once it is found, a square that touches the door, and whether it is locked then. */
+  secretDoors: { open: Place[]; add: Place[]; door: Place; at: Square; locked?: boolean }[];
   /** The same for ways between rooms that would be closed off from each other, though the map shows no door, with the labels of those rooms. Not there on scenes of an earlier version. */
   unmarkedWays?: { open: Place[]; add: Place[]; door: Place; at: Square; between: string[] }[];
   /** By the number or letter that the book gives them, with a square to stand in. */
   rooms: { label: string; middle: Square }[];
+  /** Only of a map that the user prepared. */
+  prepared?: {
+    /** Says of which scene, so that what is put right later is known to be of the same. */
+    of: string;
+    /** How many pixels of the scene a square is. */
+    gridSize: number;
+    map: RoomsOfMap;
+    book?: PagesOfMap;
+  };
 }
 
 /** `gridSize` is how many pixels of the scene a square is. */

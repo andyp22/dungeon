@@ -1,12 +1,12 @@
 # Phase 8: checking adventures from PDFs by hand
 
-Phase 8 is done for now, with parts left for later. This list covers only the maps of an imported book: their walls and doors (step 6a), their scale and what they are for (steps 1 to 4 of phase-8-maps.md). The rest is added when it is built.
+Phase 8 is done for now, with parts left for later. This list covers only the maps of an imported book: their walls and doors, their scale, and preparing them yourself in Foundry (phase-8-maps.md). **Sections 1 to 4 now need a map that you prepared, so do section 7 first.** What is ticked there was checked with walls that the service made. The rest is added when it is built.
 
 **First check, 2026-12-30:** section 1 passed on a map with walls. Another map of the book had the wrong scale and no walls. The cause is known and maps are to be gone through later ([phase-8.md](../docs/phase-8.md), step 6b).
 
 Nothing here names a place or a person of the adventure. Do not open the files in `data/adventures`, `data/phase8` or `reference`, and do not expand Claude's image outputs: they are spoilers.
 
-Never sign in to Foundry as the DM user, and do not look at the maps with your Game Master user: it sees all of a map.
+Never sign in to Foundry as the DM user, and do not look at the maps with your Game Master user: it sees all of a map. Section 7 is the exception, for the map that you prepare.
 
 **What costs what:** what you say in chat costs tokens on `GM_MODEL`, and planning costs more, on `PLAN_MODEL`. No step costs OpenArt credits.
 
@@ -47,7 +47,7 @@ Do these as your Player user.
 
 ## 5. A map without walls
 
-- [ ] Open country has no walls, nor have villages, unless somebody said by hand that their buildings are solid. All of such a map should be in sight, as before.
+- [ ] A map of the book that you did not prepare has no walls. All of it should be in sight, as a picture without a grid, and the DM should put nobody on it.
 
 ## 6. The scale of the maps, and maps to look at
 
@@ -55,32 +55,62 @@ Added with steps 1 to 4 of [phase-8-maps.md](../docs/phase-8-maps.md). Before yo
 
 - [ ] The end of that run may say `Held back:` with numbers. Those maps are not shown until somebody gives their squares: no scale is guessed any more, so there can be more of them than before. Note the numbers.
 - [ ] For lines that only code found it also says what it measured, such as `number 12: "grid": {...}`. Whoever checks the maps looks whether those are the squares of that map, and if so copies that part into `data/adventure-corrections.json` ("Correcting a map by hand" in the README) and runs the command again. The map should then no longer be held back. The picture can hold spoilers: leave this step out if you do not want to see it.
-- [ ] Ask for a map of an inside as in section 1. A door should be about one square wide and your token should fit into a corridor, also if the squares drawn on the map are larger than those of Foundry.
+- [ ] On a map that you prepared (section 7), a door should be about one square wide and your token should fit into a corridor, also if the squares drawn on the map are larger than those of Foundry.
 - [ ] Measure with the ruler along one side of a drawn square. It should give what the map says a square is (5, 10, 15 or 20 feet).
 - [ ] Ask as a private note: `/w [Dungeon Master] For a test, show me the map of the region that players may see.` You should see all of it, without a grid of Foundry over it and with no token on it.
 - [ ] While that map is shown, ask the DM to put your character on it. It should not do that, and should tell you why or take another map.
 - [ ] While it is shown, start a fight that needs no map, such as with one bandit on the road. The DM should be able to run it, with nobody on the picture.
-- [ ] Buildings are solid only on maps for which somebody wrote `"walls": "solid"` in the file with corrections. If the DM shows one of those, a village or a castle from above, its buildings should stop your token and your sight like solid blocks. There should be no door in them to click on.
-- [ ] Say that you go into one of those buildings. The DM should show another map for the inside, or play it without a map.
 
-## 7. Going through the maps, round by round
+## 7. A map that you prepare yourself
 
-The maps are checked in rounds in a Foundry world of their own, first by the build session and then by you, so that no broken one turns up in play. You see maps before their time there, but no names and nothing of the story. No step costs tokens, and the service is not needed.
+This takes the place of the rounds of checking maps with walls that the service made. Only a map that you prepared is played on. The guide "Preparing the maps of a book" in the [README](../README.md) says each step in full: what to click, what the labels and names mean, and what each message means.
 
-**Round 1: maps 34, 7, 27, 33, 23, 22, 5, 12, 18 and 1.** Found by the build session: 34 has no walls yet and is blurred when you zoom in, as the picture is small. On 5 the character begins on the edge of the large dark shape, which has no walls.
+The original of a map has its numbers and secret doors on it. **Some originals also have monsters or notes written on them.** You see nothing of it until you press key 1: do that only if you accept it. Map 12 has none. Nothing else of the story is shown. This costs no tokens until you play.
 
-- [x] Before you open the world of round 1: it has no passwords, and Foundry can ask your router to open its port to the internet. Start Foundry and stay on the setup screen. Open Configure Settings (the cogs), switch off UPnP, save, and let Foundry restart. You can switch it on again afterwards. If you forward the port in your router by hand, stop that for as long as this world is open.
-- [x] Open the world "Maps to check (disposable)". Join as Checker, without a password, and press the space bar if the game is paused. Click on a scene at the top, "Map 34" and so on, and then on the character "Tester" to see what it sees.
-- [x] On every map: does Tester have a sensible size next to doors, beds, tables and houses?
-- [x] Do the squares of Foundry lie on those drawn on the map, in the middle and near the edges? Up to half a square off near an edge is known.
-- [x] Walk along walls, into rooms and round the houses. Do walls stop you where they are drawn, and are there no walls where there should be none?
-- [x] Click on the doors. Do they open, and can you walk through?
-- [x] Is anything readable or drawn that only the DM should see, such as numbers of rooms or a letter on a wall?
-- [x] On 27 and 33 the houses are solid. That is meant.
-- [x] Some ways that are drawn may be shut: the DM knows of those and opens them in play. Note them only if you would never have thought of going through there, or if most of a map is cut off.
-- [x] Say for each map "good", or its number and what is wrong and where, such as "23, door left below does not open". A map that is wrong is held back until it is right.
+Before you begin, close Foundry, set `FOUNDRY_APP_PATH` in `.env` (the folder Foundry is installed in), and run `npm run db:up`, `npm run db:migrate`, `npm run browser:install` and `npm run module:install -- E:/Foundry/UserData`.
 
-When you are done, close Foundry. The next round takes the place of this world. `npm run maps:review -- --remove` takes it away for good.
+**Prepare it**
+
+- [ ] Run `npm run maps:prepare -- "<name of the adventure>" --maps=12`. The first run can take some ten minutes for a large book. It should end with "1 new scene", or say that map 12 is already there. It should print no name of a place or person, and no password, only where that is.
+- [ ] Start Foundry, open the world "Book maps to prepare" and sign in as Mapmaker with the password from `data/prepared-maps/sign-in.json`. View the scene "Map 12". The squares of Foundry should lie on those that are drawn.
+- [ ] Map 12 has no original with numbers, and the command says so. Take the numbers from the text of the book, or use words as labels. Press key 1 on it: Foundry should say that this map has no original.
+- [ ] On a map that has one, nothing of it should be seen when you open the scene, nor in the small picture in the list of scenes. Press key 1: the original should show through, with numbers that you can read, and fit the clean picture at every edge. If the command said "looks like the same map", look at that closely. Press key 1 again: it should be gone. Show it, view another scene and come back: it should be hidden again.
+
+**Draw, label and name it**
+
+- [ ] Draw the walls, doors and lights, and at least one secret door if the map has one. Terrain Walls as a closed ring are for what is seen from outside but not past, such as a building or a pillar.
+- [ ] Put a label into every room, `-` into corridors, and `start` where the party arrives. Letters that mark a thing inside a room, such as a lever or a statue, need none.
+- [ ] If the book has one number in several places of the map, write it in each. When you collect, the map should be taken, with the remark that this room is in so many places. They are one room for the DM.
+- [ ] Add the pages to the name of the scene, such as `Map 12 p71-79`, or `ready` if the book has no text on it. Then close Foundry.
+
+**Collect it**
+
+- [ ] Run `npm run maps:collect -- "<name of the adventure>"`. It should say "Map 12: taken" with the number of rooms that you labelled, or what is wrong, by number, label or square only. Is each message clear enough to know what to do? If not, note it.
+- [ ] Put right what it says, and run it again until the map is taken. In Foundry, everything should still be as you drew it.
+- [ ] There should be a file `data/prepared-maps/map-12.json`, the backup of your work.
+- [ ] Run `npm run maps:prepare` for map 12 again. It should say that it is already there, and change nothing in it.
+
+**See it as a player**
+
+- [ ] With Foundry closed, run `npm run maps:review -- "<name of the adventure>" --maps=12`. Then open the world "Maps to check (disposable)" and join as Checker, with the password that the command printed. Press the space bar if the game is paused. Join as Player in a private window.
+- [ ] As Player, walk Tester along the walls and through the doors. Walls and lights should be where you drew them, and doors should open.
+- [ ] Go to the place of the secret door as Player. It should be plain wall: no icon, no gap, and no light or sight through it.
+- [ ] Close Foundry. `npm run maps:review -- --remove` takes that world away. Your own world with the prepared maps should still be there.
+
+**Play a short game on it**
+
+- [ ] Start Foundry with the world in which you play the book, run `npm start` and join as your Player user. Ask as a private note: `/w [Dungeon Master] For a test, take us to the place of map 12 and show me its map.` If the DM does not know which that is, name the place in your own words.
+- [ ] The party should stand where you put `start`, and you should see only what your character could see.
+- [ ] Walk into a room and ask what you see. The DM should describe that very room as the book has it, and should know which one you are in without being told.
+- [ ] Go into another room and do the same. Those who are in the room should be put there, and not next door.
+- [ ] Until you find it, nothing on the map or in what the DM says should tell of the secret door. Search for it. When it is found, an ordinary door should appear there and open. If you drew it locked, it should be locked.
+- [ ] Ask for a map of the book that you did not prepare. It should be only a picture to look at, with nobody on it.
+
+If the map or the DM is not right, note the room by its label, what you did, and what should have happened.
+
+### Round 1, 2026-12-31: ten maps with the walls that the service made
+
+Maps 34, 7, 27, 33, 23, 22, 5, 12, 18 and 1. The scale was right on them, but the walls were not good enough on most. That is why you now draw them yourself.
 
 ### Feedback
 - Map 34: It is the correct scale but the image becomes blurry and unrecognizable. Not sure this map was meant to be used for moving around on.
@@ -96,8 +126,8 @@ When you are done, close Foundry. The next round takes the place of this world. 
 
 ## Not expected to work
 
-- Pillars and large things in a room do not block sight.
-- Most doors that the book calls locked are not locked on the map until the DM thinks of it.
+- Pillars and large things in a room block sight only if you drew walls round them.
+- Doors that the book calls locked are locked on the map only if you drew them so, or once the DM thinks of it.
 - A map that was shown before it had walls gets a new scene when the DM shows it again. The old one stays as it was.
 
 ## If something goes wrong

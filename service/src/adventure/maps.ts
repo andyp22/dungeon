@@ -21,7 +21,7 @@ import { type Asking, QUARTERS, lookAgain, lookFirst } from './look';
 import { type Marks, type Part, isEmpty, joined, paintOut } from './paint-out';
 import { whiten } from './black';
 import { pixelHash } from './pdf-pictures';
-import { type Grid, type Look, alike, cut, forModel, lookOf, mapIn, resized, working } from './picture';
+import { type Grid, type Look, alike, forModel, lookOf, mapIn, resized, withoutEdge, working } from './picture';
 import { sameMap, sameSquares } from './same';
 import { type Found, hashOf, openFolder } from './scan';
 import { createWalls, numbered, whyNotFrom } from './walls-run';
@@ -129,7 +129,7 @@ export async function runMaps({ argv, env, cwd, pictures, corrections: file, ope
     const provider = given ?? createProvider(gm);
     const corrections = await readCorrections(file);
     connection = await open(databaseUrl);
-    if (!onlyCount && !(letGo = await holdAlone(databaseUrl))) throw nothing('Another npm run adventure:maps is running. Wait until it has ended: two at a time could pay twice for the same.');
+    if (!onlyCount && !(letGo = await holdAlone(databaseUrl))) throw nothing('Another npm run adventure:maps, or maps:prepare or maps:collect, is running. Wait until it has ended: two at a time could pay twice for the same, or take a picture that is being changed.');
     const store = adventureStore(connection.db);
     const adventure = await store.find(name);
     if (adventure === undefined) throw nothing('There is no adventure of that name. Import it first with npm run adventure:import, or give the name it was imported under.');
@@ -461,7 +461,7 @@ export async function runMaps({ argv, env, cwd, pictures, corrections: file, ope
           } else {
             const { canvas: whole, left: over } = work ?? (await painted(row, row.marks));
             if (over) unpainted.add(row.hash);
-            else bytes = await cut(whole, { x: left, y: top, width: whole.width - left, height: whole.height - top }).encode('webp', 92);
+            else bytes = await withoutEdge(whole, [left, top]).encode('webp', 92);
           }
           if (bytes && bytes.length <= FILE_LIMITS.picture) {
             // When it is only counted no file is written, and nothing else asks for its name.

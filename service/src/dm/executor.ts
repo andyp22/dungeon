@@ -44,6 +44,12 @@ const UNCERTAIN = {
   note: 'Foundry broke off in the middle, so this may or may not have been applied, in whole or in part. Do not do it again. Look at read_scene or read_characters, and tell the players what you find if it matters.',
 };
 
+const lookWith = (command: RunCommand): Look => async (name, args) => {
+  const answer = await command(`look-${randomUUID()}`, name, args);
+  if (answer.ok) return answer.data;
+  throw new Refused(answer.message);
+};
+
 /** Runs one step until it has come to an end, and gives the result on record. */
 async function perform({ turn, store, maps = NO_MAPS, command, signal, timing }: Table, tool: ActTool | undefined, seq: number, input: unknown): Promise<unknown> {
   const id = `turn-${turn.id}-${seq}`;
@@ -111,7 +117,7 @@ async function perform({ turn, store, maps = NO_MAPS, command, signal, timing }:
   let outcome: Outcome;
   try {
     if (!tool) throw new Uncertain('This cannot be finished any more');
-    outcome = await tool.run({ id, privateTo: turn.privateTo, change, ask, mapScene, mapRooms: (map) => maps.rooms(map), mapKnown: async (file) => maps.known?.(file), aboutMap: (map) => maps.about(map) }, input);
+    outcome = await tool.run({ id, privateTo: turn.privateTo, change, ask, mapScene, mapRooms: (map) => maps.rooms(map), mapKnown: async (file) => maps.known?.(file), aboutMap: (map) => maps.about(map), look: lookWith(command), bookSections: () => store.bookSections() }, input);
   } catch (error) {
     if (error instanceof Refused) await store.dropStep(turn.id, seq);
     if (!(error instanceof Uncertain)) throw error;
@@ -217,11 +223,7 @@ export function createToolExecutor({ onFatal, hold, earlier, ...table }: Table &
     return refuse('The turn has ended.');
   };
   const records = () => ({ plan: () => store.plan(), places: (limit: number) => store.places(limit), bookSections: () => store.bookSections(), maps: table.maps ?? NO_MAPS });
-  const look: Look = async (name, args) => {
-    const answer = await command(`look-${randomUUID()}`, name, args);
-    if (answer.ok) return answer.data;
-    throw new Refused(answer.message);
-  };
+  const look = lookWith(command);
 
   async function act(tool: ActTool, step: { name: string; input: Record<string, unknown> }, key: string): Promise<unknown> {
     const { seq, done } = await store.openStep(turn.id, { ...step, key });

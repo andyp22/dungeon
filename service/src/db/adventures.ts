@@ -2,12 +2,14 @@
  * The imported adventures. They belong to no game (see the schema), so every query here names its
  * adventure.
  */
-import { and, asc, eq, inArray, notInArray, isNotNull, sql } from 'drizzle-orm';
+import { and, asc, eq, inArray, notInArray, isNotNull, or, sql } from 'drizzle-orm';
 import type { AdventureFile } from '../adventure/folder';
 import type { MapRow, Shown, ShownWalls } from '../adventure/versions';
 import { nameKey } from '../dm/plan';
+import type { Prepared } from '../prepare/prepared';
 import type { Database } from './client';
-import { adventureFiles, adventureMaps, adventureSections, adventures } from './schema';
+import { adventureFiles, adventureMaps, adventureSections, adventures, marksNow } from './schema';
+import { storableJson } from './store';
 
 export interface Saved {
   /** An adventure of this name was there before. */
@@ -87,7 +89,10 @@ export function adventureStore(db: Database) {
     async maps(adventure: number): Promise<MapRow[]> {
       const rows = await db.select().from(adventureMaps).where(eq(adventureMaps.adventure, adventure)).orderBy(asc(adventureMaps.seq));
       return rows.map(({ grid, gridX, gridY, ...rest }) => {
-        const row: Omit<typeof rest, 'seq' | 'adventure'> & { seq?: number; adventure?: number } = rest;
+        const row: Omit<typeof rest, 'seq' | 'adventure' | 'prepared' | 'preparedMarks'> & { seq?: number; adventure?: number; prepared?: unknown; preparedMarks?: unknown } = rest;
+        // It is not for `saveMap`, which could else put an earlier one back.
+        delete row.prepared;
+        delete row.preparedMarks;
         delete row.seq;
         delete row.adventure;
         return { ...row, grid: grid === null ? null : { size: grid, x: gridX ?? 0, y: gridY ?? 0 } };
@@ -100,10 +105,33 @@ export function adventureStore(db: Database) {
       return new Map(rows.map(({ hash, seq }) => [hash, seq]));
     },
 
-    /** The names of the copies for players that any adventure has. */
+    /** The names of the copies for players that any adventure has, those that the user drew on among them. */
     async copies(): Promise<Set<string>> {
-      const rows = await db.select({ shown: adventureMaps.shown }).from(adventureMaps).where(isNotNull(adventureMaps.shown));
-      return new Set(rows.flatMap(({ shown }) => shown?.file ?? []));
+      const { shown, prepared } = adventureMaps;
+      const rows = await db.select({ shown: sql<string | null>`${shown}->>'file'`, prepared: sql<string | null>`${prepared}->>'file'` }).from(adventureMaps).where(or(isNotNull(shown), isNotNull(prepared)));
+      return new Set(rows.flatMap((row) => [row.shown, row.prepared]).filter((file) => file !== null));
+    },
+
+    /**
+     * Keeps a map as the user prepared it, in place of what was kept of it before. Nothing else here changes it, but it is only offered while no other marks are known than now.
+     * False, and nothing changes, if its copy for players is not that of `prepared` any more, or not clean: these marks may then not be painted over on it.
+     */
+    async savePrepared(adventure: number, hash: string, prepared: Prepared): Promise<boolean> {
+      const it = and(eq(adventureMaps.adventure, adventure), eq(adventureMaps.hash, hash));
+      const kept = await db
+        .update(adventureMaps)
+        .set({ prepared: storableJson(prepared) as Prepared, preparedMarks: marksNow })
+        .where(and(it, eq(adventureMaps.clean, true), sql`${adventureMaps.shown}->>'file' = ${prepared.file}`))
+        .returning({ seq: adventureMaps.seq });
+      if (kept.length) return true;
+      if (!(await db.select({ seq: adventureMaps.seq }).from(adventureMaps).where(it)).length) throw new Error('There is no such map in this adventure');
+      return false;
+    },
+
+    /** The prepared maps of an adventure, by their hash, also those that have to be taken anew. */
+    async prepared(adventure: number): Promise<Map<string, Prepared>> {
+      const rows = await db.select({ hash: adventureMaps.hash, prepared: adventureMaps.prepared }).from(adventureMaps).where(and(eq(adventureMaps.adventure, adventure), isNotNull(adventureMaps.prepared))).orderBy(asc(adventureMaps.seq));
+      return new Map(rows.flatMap(({ hash, prepared }) => (prepared ? [[hash, prepared] as const] : [])));
     },
 
     /**

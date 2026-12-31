@@ -39,7 +39,8 @@ describe('what is wrong with a map', () => {
     [{ kind: 'name', name: 'Map 12 pages 71', why: 'form' }, true, 'Map 12: the name "Map 12 pages 71" is not understood. Write it as "Map 12 p71-79", "Map 12 p3-5 f6" or "Map 12 ready".'],
     [{ kind: 'name', name: 'Map 12 p79-71', why: 'backwards' }, true, 'Map 12: in the name "Map 12 p79-71" the last page comes before the first.'],
     [{ kind: 'two scenes' }, true, 'Map 12: two scenes with this number are finished. Take the pages or "ready" out of the name of one.'],
-    [{ kind: 'twice', label: '4' }, true, 'Map 12: the label 4 is used twice.'],
+    [{ kind: 'twice', label: 'start' }, true, 'Map 12: the label start is used twice.'],
+    [{ kind: 'places', label: '2', count: 3 }, false, 'Map 12: the room 2 is in 3 places. That is right if the book has it so. If not, one of the labels is wrong.'],
     [{ kind: 'misplaced', label: '4' }, true, 'Map 12: the label 4 is on a wall or outside of the map. Move it into its room.'],
     [{ kind: 'no page', page: 400 }, true, 'Map 12: there is no page 400 in that file.'],
     [{ kind: 'no file', file: 9 }, true, 'Map 12: there is no file 9.'],
@@ -53,6 +54,16 @@ describe('what is wrong with a map', () => {
     [{ kind: 'no label', beside: ['1'], at: { col: 3, row: 4 } }, false, 'Map 12: a closed-off space beside the room 1 has no label.'],
     [{ kind: 'no label', beside: [], at: { col: 3, row: 4 } }, false, 'Map 12: a closed-off space has no label.'],
     [{ kind: 'left out', what: { tokens: 1, notes: 3 } }, false, 'Map 12: these are not taken: 1 token, 3 notes.'],
+    [{ kind: 'other scene' }, true, 'Map 12: this scene was not made by npm run maps:prepare. Draw on the one that was.'],
+    [{ kind: 'other scene', made: 22 }, true, 'Map 12: this scene was made for map 22. Put that number into its name.'],
+    [{ kind: 'no copy' }, true, 'Map 12: its picture for players is gone, or was made anew in another size. Run npm run adventure:maps on the whole folder. If that does not help, see the README under "A picture that was made anew".'],
+    [{ kind: 'odd' }, true, 'Map 12: something in this scene is not known here, perhaps from another version of Foundry or from a module.'],
+    [{ kind: 'lights', hidden: 2, outside: 0 }, false, 'Map 12: these lights are not taken: 2 that are hidden.'],
+    [{ kind: 'lights', hidden: 1, outside: 1 }, false, 'Map 12: these lights are not taken: 1 that is hidden, 1 outside of the picture.'],
+    [{ kind: 'loose door', at: { col: 3, row: 4 } }, false, 'Map 12: the secret door in the square 4 from the left and 5 from the top does not touch the wall beside it, or is not in one line with it. Draw its ends on those of the wall.'],
+    [{ kind: 'shut door', at: { col: 0, row: 4 } }, true, 'Map 12: the secret door in the square 1 from the left and 5 from the top would stay shut when it is found, as another wall runs just behind it or over it. Take that part of the wall away, or put the door into it.'],
+    [{ kind: 'changed' }, true, 'Map 12: npm run adventure:maps changed its picture meanwhile. Run npm run maps:collect again.'],
+    [{ kind: 'dark' }, false, 'Map 12: there are no lights and Global Illumination is off. Without a light of their own or darkvision nobody will see anything.'],
   ])('is told in words: %j', (finding, problem, words) => {
     expect(isProblem(finding)).toBe(problem);
     expect(wordsOf(12, finding)).toBe(words);

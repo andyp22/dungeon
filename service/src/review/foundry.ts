@@ -1,17 +1,25 @@
-// A disposable world in the installed Foundry, and that Foundry as a plain server on it. For the
-// end-to-end tests and for the world in which maps are checked. Of the worlds it writes only the one it is given.
+// A world in the installed Foundry, and that Foundry as a plain server on it. For the end-to-end tests, for the
+// world in which maps are checked, and for the one in which they are prepared. Of the worlds it writes only the one it is given.
 import { type ChildProcess, execFileSync, spawn } from 'node:child_process';
 import { existsSync, lstatSync, mkdirSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
 import { connect } from 'node:net';
-import { join } from 'node:path';
+import { join, resolve } from 'node:path';
 import { setTimeout } from 'node:timers/promises';
 import { fileURLToPath } from 'node:url';
+import { MODULE_ID } from '@dungeon/shared';
 
 /** Known by both: a world that has the one without the other is somebody else's. */
-export interface DisposableWorld {
+export interface World {
   id: string;
   title: string;
+  /** What is in its manifest under the name of the module, by which it is known even with another title. */
+  mark?: string;
 }
+/** One that is made anew and removed without asking. */
+export type DisposableWorld = Omit<World, 'mark'>;
+
+/** The one world that holds the user's own work. Nothing here removes it or makes another in its place. */
+export const LASTING_WORLD = 'maps-prepare';
 
 export interface Folders {
   /** Where Foundry is installed. */
@@ -71,48 +79,62 @@ export async function assertClosed(dataPath: string, { processes, ports = PORTS 
   }
 }
 
-const pathOf = (dataPath: string, { id }: DisposableWorld) => join(dataPath, 'Data', 'worlds', id);
+export const worldPath = (dataPath: string, { id }: World) => join(dataPath, 'Data', 'worlds', id);
+
+/** By where it leads and not by how it is written, as Windows takes both cases for one. */
+function assertDisposable(dataPath: string, world: World) {
+  if (resolve(worldPath(dataPath, world)).toLowerCase() === resolve(worldPath(dataPath, { id: LASTING_WORLD, title: '' })).toLowerCase()) throw new Error('The world with the prepared maps is never removed or replaced.');
+}
 
 /** Whether it is there. Throws if what is there is not that world. */
-export function isWorldThere(dataPath: string, world: DisposableWorld): boolean {
-  const path = pathOf(dataPath, world);
+export function isWorldThere(dataPath: string, world: World): boolean {
+  const path = worldPath(dataPath, world);
   const there = lstatSync(path, { throwIfNoEntry: false });
   if (!there) return false;
   if (there.isSymbolicLink()) throw new Error(`${path} is a link. Remove it first.`);
-  let found: Partial<DisposableWorld> = {};
+  let found: Partial<World> & { flags?: Record<string, { mark?: string } | undefined> } = {};
   try {
-    found = readJson<Partial<DisposableWorld> | null>(join(path, 'world.json')) ?? {};
+    found = readJson<typeof found | null>(join(path, 'world.json')) ?? {};
   } catch {
     // Not known to be ours, then.
   }
-  if (found.id !== world.id || found.title !== world.title) throw new Error(`${path} was not made by this command, so it is left as it is.`);
+  const isMarked = world.mark !== undefined && found.flags?.[MODULE_ID]?.mark === world.mark;
+  if (found.id !== world.id || (found.title !== world.title && !isMarked)) throw new Error(`${path} was not made by this command, so it is left as it is.`);
   return true;
 }
 
 /** Whether it was there. Throws, and changes nothing, if what is there is not that world. */
 export function removeWorld(dataPath: string, world: DisposableWorld): boolean {
+  assertDisposable(dataPath, world);
   if (!isWorldThere(dataPath, world)) return false;
-  rmSync(pathOf(dataPath, world), { recursive: true, maxRetries: 10, retryDelay: 500 });
+  rmSync(worldPath(dataPath, world), { recursive: true, maxRetries: 10, retryDelay: 500 });
   return true;
 }
 
-/** In place of an earlier one. It is made for the installed versions, so that Foundry does not ask to migrate it. */
-export function createWorld({ appPath, dataPath }: Folders, world: DisposableWorld) {
+/** Of a world for the installed versions, so that Foundry does not ask to migrate it. */
+export function manifestOf({ appPath, dataPath }: Folders, { mark, ...world }: World) {
   const desktop = join(appPath, 'resources', 'app', 'package.json');
   const { release } = readJson<{ release: { generation: number; build: number } }>(existsSync(desktop) ? desktop : join(appPath, 'package.json'));
   const system = readJson<{ version: string }>(join(dataPath, 'Data', 'systems', 'dnd5e', 'system.json'));
-  removeWorld(dataPath, world);
-  const path = pathOf(dataPath, world);
-  mkdirSync(path);
   const generation = String(release.generation);
-  const manifest = {
+  return {
     ...world,
     system: 'dnd5e',
     version: '1.0.0',
     coreVersion: `${generation}.${release.build}`,
     systemVersion: system.version,
     compatibility: { minimum: generation, verified: generation },
+    ...(mark && { flags: { [MODULE_ID]: { mark } } }),
   };
+}
+
+/** In place of an earlier one. */
+export function createWorld(folders: Folders, world: DisposableWorld) {
+  assertDisposable(folders.dataPath, world);
+  const manifest = manifestOf(folders, world);
+  removeWorld(folders.dataPath, world);
+  const path = worldPath(folders.dataPath, world);
+  mkdirSync(path);
   writeFileSync(join(path, 'world.json'), JSON.stringify(manifest, null, 2));
 }
 
@@ -125,7 +147,7 @@ export function serverCommand(appPath: string): { program: string; main: string 
 }
 
 /** Waits until the server has launched that world. False if it ended, launched another or takes too long. */
-export async function isLaunched(url: string, { id }: DisposableWorld, hasEnded: () => boolean, signal?: AbortSignal): Promise<boolean> {
+export async function isLaunched(url: string, { id }: World, hasEnded: () => boolean, signal?: AbortSignal): Promise<boolean> {
   for (let i = 0; i < 180 && !hasEnded(); i++) {
     const status = await fetch(`${url}/api/status`, { signal: signal ?? null }).then((response) => response.json() as Promise<{ active: boolean; world?: string }>, () => null);
     signal?.throwIfAborted();
@@ -136,7 +158,7 @@ export async function isLaunched(url: string, { id }: DisposableWorld, hasEnded:
 }
 
 /** Starts it on that world, for this machine only. `kill` ends it abruptly, like a crash, and waits until its lock on the data folder is stale. */
-export async function startServer({ appPath, dataPath }: Folders, world: DisposableWorld, signal?: AbortSignal): Promise<{ url: string; kill: () => Promise<void> }> {
+export async function startServer({ appPath, dataPath }: Folders, world: World, signal?: AbortSignal, { isApart = false }: { /** Ctrl+C in the terminal does not reach it, so that its world can still be closed. */ isApart?: boolean } = {}): Promise<{ url: string; kill: () => Promise<void> }> {
   await assertClosed(dataPath);
   const { program, main } = serverCommand(appPath);
   const server: ChildProcess = spawn(
@@ -145,7 +167,7 @@ export async function startServer({ appPath, dataPath }: Folders, world: Disposa
       '--require', fileURLToPath(new URL('../../../e2e/foundry-server.cjs', import.meta.url)), main,
       `--dataPath=${dataPath}`, `--world=${world.id}`, `--port=${SERVER_PORT}`, '--noupnp', '--noupdate', '--noipdiscovery',
     ],
-    { env: { ...process.env, ELECTRON_RUN_AS_NODE: '1' }, stdio: 'ignore' },
+    { env: { ...process.env, ELECTRON_RUN_AS_NODE: '1' }, stdio: 'ignore', ...(isApart && { detached: true, windowsHide: true }) },
   );
   let failed: Error | undefined;
   server.once('error', (error) => (failed = error));

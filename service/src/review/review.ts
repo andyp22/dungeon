@@ -89,14 +89,18 @@ export function placeFor(scene: MapScene, known: KnownOfMap | undefined, isSolid
   return floor.sort((a, b) => far(a) - far(b))[0];
 }
 
+/** `sameAs` is the number of the prepared map that stands for it, if there is one. */
+export type NumberedMap = MapRow & { sameAs?: number };
+
 /** Why the library does not offer a map to the DM. It says nothing of what is on it. */
-function whyNot(row: MapRow | undefined): string {
+export function whyNot(row: NumberedMap | undefined): string {
   if (!row) return 'there is no such number in this adventure';
   if (!row.used) return 'its picture is no longer in the folder of the adventure';
   if (!row.isMap) return 'it is not a map';
   if (!row.clean) return 'it has not passed its check for what players must not see';
   if (!row.shown) return 'it is held back, as its scale is not known or it is too large';
   if (!row.shown.use) return 'it was stored by an earlier version. Run npm run adventure:maps first';
+  if (row.sameAs !== undefined) return `it is the same as map ${row.sameAs}, which is prepared`;
   return 'its picture is missing or cannot be used. npm run adventure:maps makes it anew';
 }
 
@@ -118,7 +122,7 @@ class Refused extends Error {}
 export async function makeScenes({ numbers, rows, maps, nameFor, tester, execute, log, signal }: {
   numbers: readonly number[];
   /** The maps of the adventure, by their number. */
-  rows: ReadonlyMap<number, MapRow>;
+  rows: ReadonlyMap<number, NumberedMap>;
   maps: Maps;
   nameFor: NameFor;
   /** The id of the test character. */
