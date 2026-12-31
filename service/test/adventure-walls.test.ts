@@ -457,6 +457,25 @@ it('leaves a map without walls when the file with corrections says so, and gives
   expect(await stored()).toEqual(before);
 }, 40_000);
 
+it.each([5, 10])('leaves a map with squares of %d feet without walls while a person says that it is only to look at, and gives them back without asking', async (feet) => {
+  put('a.png', hall());
+  const file = join(root, 'corrections.json');
+  await run([says({ feetPerSquare: feet }), clean]);
+  await walls(plans());
+  const before = await stored();
+  expect(wallsOf(before[0])).toBeDefined();
+  writeFileSync(file, JSON.stringify({ [before[0]!.hash]: { use: 'picture' } }));
+  expect(await run([])).toMatchObject({ code: 0, requests: [] });
+  const [now] = await stored();
+  expect(now).toMatchObject({ floorPlan: {}, shown: { use: 'picture' } });
+  expect(now!.shown).not.toHaveProperty('walls');
+  // Nor is it asked about.
+  expect((await run([], { flags: ['--walls', '--count'] })).printed.join()).toMatch(/Walls: 0 maps to be asked about/);
+  rmSync(file);
+  expect(await run([])).toMatchObject({ code: 0, requests: [] });
+  expect(await stored()).toEqual(before);
+}, 40_000);
+
 describe('a map that a person gives the walls of another picture', () => {
   const file = () => join(root, 'corrections.json');
   const give = (hash: string, from: string) => writeFileSync(file(), JSON.stringify({ [hash]: { walls: { from } } }));

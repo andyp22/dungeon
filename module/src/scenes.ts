@@ -1,5 +1,5 @@
-import { type CommandArgs, type CommandData, LIMITS, MAPS_FOLDER, MODULE_ID, type MapScene, type Square, squareSchema, wallPlaceSchema, withoutGaps } from '@dungeon/shared';
-import { CLOSED, DOOR, LOCKED, SECRET_DOOR, activeScene, besideWall, findCreature, flagOf, forPlay, inParty, isPicture, named, placeOf, readScene, squares, startedCombat, tokenCreatureId, unitsOf } from './creatures';
+import { type CommandArgs, type CommandData, LIMITS, MAPS_FOLDER, MODULE_ID, type MapScene, type MapWall, type Square, type WallKind, squareSchema, wallPlaceSchema, withoutGaps } from '@dungeon/shared';
+import { CLOSED, DOOR, LOCKED, OPEN, SECRET_DOOR, activeScene, besideWall, findCreature, flagOf, forPlay, inParty, isPicture, named, placeOf, readScene, squares, startedCombat, tokenCreatureId, unitsOf } from './creatures';
 import type { Library } from './library';
 import { Rejection } from './rejection';
 import { withoutSecrets } from './sheets';
@@ -31,7 +31,7 @@ const visible = (value: unknown) => (Array.isArray(value) ? (value as { hidden?:
 /** `CONST.WALL_SENSE_TYPES.PROXIMITY`: seen through from close by, as a window is. */
 const PROXIMITY = 30;
 /** Foundry 13.351: a wall that is left as it is stops movement, sight, light and sound. */
-const WALLS: Record<MapScene['walls'][number]['kind'], object> = {
+const WALLS: Record<WallKind, object> = {
   wall: {},
   door: { door: 1 },
   window: { light: PROXIMITY, sight: PROXIMITY, threshold: { light: 10, sight: 10, attenuation: true } },
@@ -39,7 +39,19 @@ const WALLS: Record<MapScene['walls'][number]['kind'], object> = {
   secret: { door: SECRET_DOOR },
   locked: { door: DOOR, ds: LOCKED },
 };
+const DOOR_STATES = { closed: CLOSED, open: OPEN, locked: LOCKED };
+function wallOf(wall: MapWall): object {
+  if ('kind' in wall) return { c: wall.c, ...WALLS[wall.kind] };
+  const { door, ...settings } = wall;
+  return { ...settings, ...(door && { door: DOOR, ds: DOOR_STATES[door] }) };
+}
 const USUAL_FEET = 5;
+/** Those with settings of their own have their ranges in feet already. */
+const lightOf = (light: MapScene['lights'][number], feet: number): object => {
+  if ('config' in light) return light;
+  const { x, y, range, color, alpha } = light;
+  return { x, y, config: { dim: range * feet, bright: (range * feet) / 2, color, alpha } };
+};
 
 /** A scene with no light of its own would show a character without darkvision nothing at all. */
 function lighting({ globalLight, ...environment }: { globalLight?: { enabled?: boolean } } = {}, lights: unknown[]) {
@@ -50,7 +62,7 @@ function lighting({ globalLight, ...environment }: { globalLight?: { enabled?: b
  * The scene of a map, made when it is first shown and found again by the random name of its picture.
  * Nothing that players are sent of it says what it is.
  */
-async function sceneOfMap({ file, width, height, gridSize, feet = USUAL_FEET, walls, lights, lit, picture, start }: MapScene): Promise<FoundryScene> {
+async function sceneOfMap({ file, width, height, gridSize, feet = USUAL_FEET, walls, lights, lit, darkness, picture, start }: MapScene): Promise<FoundryScene> {
   const made = [...game.scenes].find((scene) => flagOf(scene, 'map') === file);
   if (made) return made;
   const src = `${MAPS_FOLDER}/${file}`;
@@ -69,9 +81,9 @@ async function sceneOfMap({ file, width, height, gridSize, feet = USUAL_FEET, wa
     grid: picture ? { type: 0, size: gridSize, distance: 1, units: '' } : { type: 1, size: gridSize, distance: feet, units: 'ft' },
     // With it, players would see nothing where they have no token.
     tokenVision: !picture,
-    environment: { globalLight: { enabled: lit } },
-    walls: walls.map(({ c, kind }) => ({ c, ...WALLS[kind] })),
-    lights: lights.map(({ x, y, range, color, alpha }) => ({ x, y, config: { dim: range * feet, bright: (range * feet) / 2, color, alpha } })),
+    environment: { globalLight: { enabled: lit }, ...(darkness !== undefined && { darknessLevel: darkness }) },
+    walls: walls.map(wallOf),
+    lights: lights.map((light) => lightOf(light, feet)),
     flags: { [MODULE_ID]: { map: file, ...(picture && { picture }), ...(start && { start }) } },
   });
   if (!scene) throw new Error('Foundry did not make the scene');
@@ -160,7 +172,7 @@ export async function readSceneWithLabels(library: Pick<Library, 'entry'>): Prom
 const OFF_WALL = 2;
 
 /** Makes a way through the walls of a map, with a door in it. What was done already is left, so it can be done again. */
-async function openWay(scene: FoundryScene, { open, add, door }: Extract<CommandArgs<'reveal_door'>, { door: unknown }>): Promise<FoundryWall | undefined> {
+async function openWay(scene: FoundryScene, { open, add, door, locked }: Extract<CommandArgs<'reveal_door'>, { door: unknown }>): Promise<FoundryWall | undefined> {
   const walls = [...scene.walls];
   const at = ([x1, y1, x2, y2]: number[]) => walls.find(({ c }) => c.join() === [x1, y1, x2, y2].join() || c.join() === [x2, y2, x1, y1].join());
   const found = at(door);
@@ -172,7 +184,7 @@ async function openWay(scene: FoundryScene, { open, add, door }: Extract<Command
   });
   if (!there && !cut.length) throw new Rejection('There is no such secret door');
   const made = [
-    ...(there ? [] : [{ c: door, door: DOOR }]),
+    ...(there ? [] : [{ c: door, door: DOOR, ...(locked && { ds: LOCKED }) }]),
     ...[
       ...add.map((c) => ({ c })),
       ...cut.flatMap(({ wall, rest }) => rest.map((c) => {
@@ -193,7 +205,7 @@ export async function revealDoor(args: CommandArgs<'reveal_door'>): Promise<Comm
   if (!scene) throw new Rejection('There is no such secret door');
   if ('door' in args) {
     const there = await openWay(scene, args);
-    return { at: besideWall(scene, { c: args.door }), locked: there?.ds === LOCKED };
+    return { at: besideWall(scene, { c: args.door }), locked: there ? there.ds === LOCKED : args.locked === true };
   }
   const wall = scene.walls.get(args.doorId);
   if (!wall || (wall.door !== SECRET_DOOR && wall.door !== DOOR)) throw new Rejection('There is no such secret door');

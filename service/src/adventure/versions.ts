@@ -72,6 +72,8 @@ export interface MapRow extends Measured {
 export type Told = MapRow & {
   /** The grid is not what was measured, but was given by a person. */
   gridGiven?: boolean;
+  /** A person said that it is only to look at. */
+  pictureGiven?: boolean;
 };
 
 /** How many pixels a square is for a picture on which none is known, if it is not made smaller. It is no scale. */
@@ -150,7 +152,7 @@ const isScene = ({ columns, rows }: Pick<Shown, 'columns' | 'rows'>) => Math.max
  * The squares that a map has in Foundry, and what it is for. `versions` are surely the same map. On one for play a person fills one square, so a
  * drawn one of 10 feet becomes two by two. It is for play only if its scale is known: by squares that are drawn on
  * it or on another version, or that a person gave. Else it is held back, so that a person can tell, or only to look
- * at if nothing says that it is for play.
+ * at if nothing says that it is for play, or a person says that it is not.
  */
 export function squaresOf(versions: readonly Told[], map: Told, usual = USUAL_SQUARE): Squares | HeldBack {
   const { measured, ...squares } = drawnOn(versions, map, usual);
@@ -158,7 +160,7 @@ export function squaresOf(versions: readonly Told[], map: Told, usual = USUAL_SQ
   const feet = measured ? (measured.feet ?? map.feet) : (map.feet ?? others.find((other) => other.feet !== null)?.feet ?? null);
   const isProven = measured !== undefined && proofOf(measured) > 0;
   const areDrawn = [map, ...others].some(({ gridDrawn }) => gridDrawn);
-  if (feet === null ? !areDrawn : feet > MOST_FEET) {
+  if (map.pictureGiven || (feet === null ? !areDrawn : feet > MOST_FEET)) {
     const isKnown = isProven && isScene(squares);
     return { ...(isKnown ? squares : { columns: map.width / usual, rows: map.height / usual, crop: [0, 0] }), feet: isKnown ? feet : null, use: 'picture' };
   }

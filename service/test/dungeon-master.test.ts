@@ -89,7 +89,7 @@ function fakeTable() {
         return { at: { col: 1, row: 1 }, locked: false };
       }
       case 'read_scene':
-        return { scene: map && { id: 'scene00000000001', name: 'Map 000000', columns: 20, rows: 10, perSquare: 5, units: 'ft', map: map.file, secretDoors: [], lockedDoors: [], doors: map.walls.filter(({ kind }) => kind === 'door').map(({ c }) => c) }, scenes: [], creatures: CREATURES, leftOut: 0, fight };
+        return { scene: map && { id: 'scene00000000001', name: 'Map 000000', columns: 20, rows: 10, perSquare: 5, units: 'ft', map: map.file, secretDoors: [], lockedDoors: [], doors: map.walls.filter((wall) => 'kind' in wall && wall.kind === 'door').map(({ c }) => c) }, scenes: [], creatures: CREATURES, leftOut: 0, fight };
       case 'use_item':
         return USED;
       case 'next_turn': {

@@ -279,11 +279,12 @@ export const commands = {
   /**
    * Makes a secret door an ordinary one, which players see and can open. One that is ordinary already stays so.
    * Nothing in the walls of a map of a book tells of one, so what makes the way through comes with the command:
-   * what is cut out of the walls (`open`), the walls to add, and where the door is. What is done already stays so.
+   * what is cut out of the walls (`open`), the walls to add, where the door is, and whether it is `locked`. What is
+   * done already stays so, also a door that was unlocked since.
    */
   reveal_door: {
     args: z.union([z.strictObject({ sceneId: foundryIdSchema, doorId: foundryIdSchema }), z.strictObject({
-      sceneId: foundryIdSchema, open: z.array(wallPlaceSchema).min(1).max(LIMITS.doors), add: z.array(wallPlaceSchema).max(LIMITS.doors), door: wallPlaceSchema,
+      sceneId: foundryIdSchema, open: z.array(wallPlaceSchema).min(1).max(LIMITS.doors), add: z.array(wallPlaceSchema).max(LIMITS.doors), door: wallPlaceSchema, locked: z.literal(true).optional(),
     })]),
     data: z.strictObject({ at: placeSchema, locked: z.boolean() }),
   },

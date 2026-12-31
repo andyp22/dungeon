@@ -331,6 +331,26 @@ describe('reading the maps of an adventure', () => {
     expect((await stored()).map(({ shown }) => shown)).toMatchObject([{ feet: 1_000, use: 'picture' }, { feet: null, use: 'picture' }]);
   });
 
+  it('has a map for play, or one that is held back, only to look at while a person says so, without asking', async () => {
+    const [play, held] = [put('a.png', { grid: 50 }), put('b.png', { seed: 4 })];
+    await run([says({ gridDrawn: true, feetPerSquare: 10 }), says({ feetPerSquare: 5 }), checks(true), checks(true)]);
+    const before = await stored();
+    expect(before).toMatchObject([{ hash: play, shown: { columns: 40, drawn: 10, use: 'play' } }, { hash: held, shown: null }]);
+
+    writeFileSync(join(root, 'corrections.json'), JSON.stringify({ [play]: { use: 'picture' }, [held]: { use: 'picture' } }));
+    const { printed, said, requests } = await run([]);
+    expect(requests).toEqual([]);
+    expect(said).not.toMatch(/Held back|without a scale/);
+    expect(printed).toContain(`Only to look at, as you said by hand: 2 maps (numbers ${(await numbers()).join(', ')}).`);
+    const now = await stored();
+    expect(now).toMatchObject([{ shown: { file: before[0]!.shown!.file, columns: 20, feet: 10, use: 'picture' } }, { shown: { feet: null, use: 'picture' } }]);
+    expect(now[0]!.shown).not.toHaveProperty('drawn');
+
+    rmSync(join(root, 'corrections.json'));
+    expect(await run([])).toMatchObject({ requests: [] });
+    expect(await stored()).toEqual(before);
+  });
+
   it('holds a map for play without drawn squares back, until a person gives them for it or for another version', async () => {
     const large = { width: 2_000, height: 1_600 };
     const hash = put('a.png', large);

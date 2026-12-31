@@ -104,6 +104,17 @@ describe('a map that is only to look at', () => {
     expect(squaresOf([row], row)).not.toHaveProperty('drawn');
   });
 
+  it.each<[string, MadeUp, Partial<Told>, object]>([
+    ['its squares are for play', { grid: 50 }, { feet: 10 }, { columns: 20, rows: 16, feet: 10, crop: [0, 0], use: 'picture' }],
+    ['it would be held back', {}, { feet: 5, gridDrawn: true }, { columns: 1_000 / 72, rows: 800 / 72, feet: null, crop: [0, 0], use: 'picture' }],
+  ])('is so when a person says it, also if %s', async (_case, made, said, squares) => {
+    const row = await map(made, { ...said, pictureGiven: true });
+    expect(squaresOf([row], row)).toEqual(squares);
+    // It holds for that picture only.
+    const other = await map({ grid: 50 }, { feet: 5 });
+    expect(squaresOf([row], other)).toMatchObject({ use: 'play' });
+  });
+
   it('may have more squares than a scene can, as none are put on it', () => {
     expect(squaresOf([], testRow('x', { width: 4_000, grid: { size: 9, x: 3, y: 3 }, gridDrawn: true, feet: 100 }))).toEqual({ columns: 4_000 / 72, rows: 800 / 72, feet: null, crop: [0, 0], use: 'picture' });
   });

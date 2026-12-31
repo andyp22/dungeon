@@ -5,7 +5,7 @@ import { LIMITS, QUIET_SECONDS } from './limits';
 import { creatureIdSchema, fightSchema, hpSchema, placeSchema } from './scene';
 
 /** Raise this when a change to these messages or to a command would break the other side. */
-export const PROTOCOL_VERSION = 14;
+export const PROTOCOL_VERSION = 15;
 
 /** The WebSocket close code when a newer DM client takes over. The older one must not come back. */
 export const CLOSE_REPLACED = 4001;

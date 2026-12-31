@@ -48,6 +48,12 @@ describe('how much room there is around a square', () => {
     expect(roomAround(scene(doored), { col: 5, row: 5 })).toEqual({ squares: 100, atEdge: true });
   });
 
+  it('goes through the doors of walls that a person drew, and past what stops nobody', () => {
+    const drawn = (more: { door?: 'closed' | 'locked'; move?: 0 }): Walls => box(4, 4, 7, 6).map(({ c }) => ({ c, move: 20, sight: 20, light: 20, sound: 20, ...more }));
+    expect(roomAround(scene(drawn({})), { col: 5, row: 5 }).squares).toBe(6);
+    for (const more of [{ door: 'closed' }, { door: 'locked' }, { move: 0 }] as const) expect(roomAround(scene(drawn(more)), { col: 5, row: 5 }).squares).toBe(100);
+  });
+
   it('counts slanted walls, and not what can be walked past', () => {
     expect(roomAround(scene([wall(0, 10, 10, 0)]), { col: 0, row: 0 }).squares).toBeLessThan(60);
     expect(roomAround(scene(box(4, 4, 7, 6).map((each) => ({ ...each, kind: 'object' }))), { col: 5, row: 5 }).squares).toBe(100);

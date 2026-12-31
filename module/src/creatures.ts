@@ -82,6 +82,7 @@ export const DOOR = 1;
 export const SECRET_DOOR = 2;
 /** `CONST.WALL_DOOR_STATES` */
 export const CLOSED = 0;
+export const OPEN = 1;
 export const LOCKED = 2;
 /** A square that touches the middle of a wall. */
 export function besideWall(scene: FoundryScene, { c: [fromX = 0, fromY = 0, toX = 0, toY = 0] }: Pick<FoundryWall, 'c'>) {

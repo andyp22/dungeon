@@ -309,7 +309,7 @@ describe('a secret door of a map that is in no way in its walls', () => {
   const map = { 'claude-dungeon-master': { map: `${'0a'.repeat(16)}.webp` } };
   type C = [number, number, number, number];
   type Way = { open: C[]; add: C[]; door: C };
-  function vault(walls: { c: number[]; door?: number; sight?: number }[]) {
+  function vault(walls: { c: number[]; door?: number; sight?: number; move?: number }[]) {
     const scene = makeScene({ flags: map, walls });
     stubWorld({ scenes: [scene] });
     return { scene, sceneId: scene.id, now: () => [...as(scene).walls].map(({ c, door }) => (door ? `door ${c.join()}` : c.join())).sort() };
@@ -355,6 +355,30 @@ describe('a secret door of a map that is in no way in its walls', () => {
     const { sceneId, now } = vault([...FACES, { c: [950, 600, 950, 500], door: 1 }]);
     await revealDoor({ sceneId, ...one });
     expect(now()).toEqual(WITH_ONE.map((wall) => (wall.startsWith('door') ? 'door 950,600,950,500' : wall)).sort());
+  });
+
+  it('leaves what is kept of a wall with settings of its own as that was', async () => {
+    const own = { move: 20, sight: 10, light: 30, sound: 0, dir: 1, threshold: { light: 10, sight: null, sound: null, attenuation: true } };
+    const { scene, sceneId, now } = vault([{ c: [900, 1_000, 900, 400], ...own }, { c: [1_000, 400, 1_000, 1_000], move: 0 }]);
+    await revealDoor({ sceneId, ...one });
+    expect(now()).toEqual(WITH_ONE.filter((wall) => wall !== '500,400,900,400'));
+    const made = scene.createEmbeddedDocuments.mock.calls[0]?.[1];
+    // The same way round, as a wall can stop from one side only.
+    expect(made).toEqual(expect.arrayContaining([
+      { door: 0, ds: 0, c: [900, 1_000, 900, 600], ...own }, { door: 0, ds: 0, c: [900, 500, 900, 400], ...own }, { door: 0, ds: 0, c: [1_000, 400, 1_000, 500], move: 0 },
+    ]));
+  });
+
+  it('is locked when it is found if it was said to be, and not again once it was unlocked', async () => {
+    const { scene, sceneId } = vault(FACES);
+    const args = { sceneId, ...one, locked: true as const };
+    expect(await revealDoor(args)).toEqual({ at: { col: 4, row: 1 }, locked: true });
+    expect(await revealDoor(args)).toEqual({ at: { col: 4, row: 1 }, locked: true });
+    const { lockedDoors = [] } = readScene().scene ?? {};
+    expect(lockedDoors).toMatchObject([{ at: { col: 4, row: 1 } }]);
+    await unlockDoor({ sceneId, doorId: lockedDoors[0]!.id });
+    expect(await revealDoor(args)).toEqual({ at: { col: 4, row: 1 }, locked: false });
+    expect([...as(scene).walls].filter(({ door }) => door).map(({ ds }) => ds)).toEqual([0]);
   });
 
   it('leaves what is kept of a wall as that was, and doors alone', async () => {
@@ -506,6 +530,20 @@ describe('a map from the library', () => {
       walls: [{ c: [0, 0, 100, 0], door: 2 }, { c: [100, 0, 200, 0], door: 1, ds: 2 }],
       flags: { 'claude-dungeon-master': { map: file, start: { col: 3, row: 2 } } },
     });
+  });
+
+  it('has walls, doors and lights with the settings that they were drawn with, and a darkness', async () => {
+    const { create } = stubWorld({ scenes: [makeScene()] });
+    served();
+    const terrain = { c: [0, 0, 100, 0] as [number, number, number, number], move: 20 as const, sight: 10 as const, light: 10 as const, sound: 0 as const };
+    const far = { dir: 2 as const, threshold: { light: null, sight: 15, sound: null, attenuation: false } };
+    const light = { x: 50, y: 60, rotation: 90, walls: false, vision: true, config: { dim: 40, bright: 20, angle: 60, color: null, animation: { type: 'torch', speed: 3 }, darkness: { min: 0.3, max: 1 } } };
+    await activateScene({ map: { ...map, feet: 10, darkness: 0.7, walls: [terrain, { ...terrain, ...far }, { ...terrain, door: 'closed' }, { ...terrain, door: 'open' }, { ...terrain, ...far, door: 'locked' }], lights: [light, ...map.lights] } }, from(GOBLIN));
+    expect(create.scene.mock.calls[0]?.[0]).toMatchObject({ environment: { darknessLevel: 0.7, globalLight: { enabled: false } } });
+    const { walls, lights } = create.scene.mock.calls[0]?.[0] as { walls: object[]; lights: object[] };
+    expect(walls).toEqual([terrain, { ...terrain, ...far }, { ...terrain, door: 1, ds: 0 }, { ...terrain, door: 1, ds: 1 }, { ...terrain, ...far, door: 1, ds: 2 }]);
+    // Their ranges are in feet already.
+    expect(lights).toEqual([light, { x: 50, y: 60, config: { dim: 40, bright: 20, color: '#ffaa00', alpha: 0.5 } }]);
   });
 
   it('makes no scene when Foundry does not have the picture', async () => {

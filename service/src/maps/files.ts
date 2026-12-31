@@ -2,7 +2,7 @@
  * Reading the files of the map library. They are somebody else's work and are not trusted. A problem
  * names what is wrong and never quotes the file, which can be story text.
  */
-import { MAP_LIMITS, type MapScene } from '@dungeon/shared';
+import { MAP_LIMITS, type MapScene, type WallKind } from '@dungeon/shared';
 import { readFile, stat } from 'node:fs/promises';
 import { z } from 'zod';
 import { type Place, clipped } from './clip';
@@ -117,7 +117,7 @@ function sceneOf(file: z.infer<typeof uvttSchema>): { columns: number; rows: num
   const on = ({ x, y }: Point) => x >= origin.x && y >= origin.y && x <= origin.x + size.x && y <= origin.y + size.y;
 
   const walls: MapScene['walls'] = [];
-  const wall = (from: Point, to: Point, kind: MapScene['walls'][number]['kind']) => {
+  const wall = (from: Point, to: Point, kind: WallKind) => {
     // What is off the map was cut away with it.
     const part = clipped(from, to, { x: origin.x, y: origin.y, width: size.x, height: size.y });
     if (!part) return;

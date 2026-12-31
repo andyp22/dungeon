@@ -248,7 +248,10 @@ export async function runMaps({ argv, env, cwd, pictures, corrections: file, ope
       };
     }
     /** As a person put it right. */
-    const corrected = (row: MapRow): Told => ({ ...row, gridGiven: corrections.get(row.hash)?.grid !== undefined, feet: corrections.get(row.hash)?.feet ?? row.feet });
+    const corrected = (row: MapRow): Told => {
+      const { grid, feet = row.feet, use } = corrections.get(row.hash) ?? {};
+      return { ...row, gridGiven: grid !== undefined, pictureGiven: use === 'picture', feet };
+    };
     /** By a map without squares of its own that are known: the picture that surely is the same map and has some. */
     const sizedBy = new Map<string, NonNullable<Shown['sizedBy']>>();
     const compared = new Map<string, boolean>();
@@ -517,12 +520,15 @@ export async function runMaps({ argv, env, cwd, pictures, corrections: file, ope
       const pictures = fit.filter(({ hash, shown }) => {
         const use = uses.get(hash);
         return shown && typeof use === 'object' && use.use === 'picture';
-      }).map(({ hash }) => numbers.get(hash));
+      });
+      const numbersOf = (isGiven: boolean) => pictures.filter(({ hash }) => (corrections.get(hash)?.use === 'picture') === isGiven).map(({ hash }) => numbers.get(hash));
+      const [unscaled, given] = [numbersOf(false), numbersOf(true)];
       if (unknown.length) log(`Held back: ${count(unknown.length, 'map')} with squares drawn whose size or feet nobody knows (${numbered(unknown)}). The README says how to give them by hand.`);
       if (bare.length) log(`Held back: ${count(bare.length, 'map')} for play on which no squares are drawn (${numbered(bare)}). The README says how to give them by hand.`);
       if (unsure.length) log(`Held back: ${count(unsure.length, 'map')} with lines that only code found, which may be something else, such as a floor of tiles. If they are its squares, confirm them as the README says with ${unsure.join('; ')}.`);
       if (large.length) log(`Held back: ${count(large.length, 'map')} with too many squares for a scene, or fewer than one (${numbered(large)}).`);
-      if (pictures.length) log(`Only to look at: ${count(pictures.length, 'map')} without a scale for play (${numbered(pictures)}).`);
+      if (unscaled.length) log(`Only to look at: ${count(unscaled.length, 'map')} without a scale for play (${numbered(unscaled)}).`);
+      if (given.length) log(`Only to look at, as you said by hand: ${count(given.length, 'map')} (${numbered(given)}).`);
     }
 
     /** Those with marks for the DM that are there without them as well. */

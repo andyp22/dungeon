@@ -340,8 +340,10 @@ export const FIGHT_TOOLS: readonly ToolDefinition[] = [
     },
     run: async ({ id, change }, { prepared }) => {
       const found = await change(id, 'reveal_door', prepared);
+      // A door that was just made has an id of its own.
+      const its = 'door' in prepared ? 'that read_scene now gives with the locked doors' : 'you gave here';
       return {
-        value: { ...found, note: found.locked ? 'Everyone sees the door now. It is locked: once the characters get it open, use unlock_door with the id you gave here.' : 'Everyone sees the door now, and players can open it.' },
+        value: { ...found, note: found.locked ? `Everyone sees the door now. It is locked: once the characters get it open, use unlock_door with the id ${its}.` : 'Everyone sees the door now, and players can open it.' },
         events: [shared('door_found', {})],
       };
     },

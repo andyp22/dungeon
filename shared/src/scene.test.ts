@@ -7,7 +7,7 @@ const accepts = (name: string, args: unknown) => parseCommand({ type: 'command',
 const reads = (message: object) => parseModuleMessage(JSON.stringify(message)).ok;
 
 it('has a protocol of its own', () => {
-  expect(PROTOCOL_VERSION).toBe(14);
+  expect(PROTOCOL_VERSION).toBe(15);
 });
 
 it.each([[ACTOR, true], [TOKEN, true], ['Goblin', false], [`${TOKEN}.${ACTOR}`, false], [`${ACTOR}.`, false]])('whether %s names a creature: %s', (id, valid) => {
@@ -101,6 +101,9 @@ it('has a door revealed by its id or by what to do to the walls, and not by both
   const [sceneId, doorId, door] = ['scene00000000001', 'wall000000000001', [1, 2, 3, 4]];
   const way = { open: [door], add: [], door };
   expect(accepts('reveal_door', { sceneId, ...way })).toBe(true);
+  // One that is there knows itself whether it is locked.
+  expect(accepts('reveal_door', { sceneId, ...way, locked: true })).toBe(true);
+  expect(accepts('reveal_door', { sceneId, doorId, locked: true })).toBe(false);
   for (const args of [{ sceneId }, { sceneId, doorId, ...way }, { sceneId, door }, { sceneId, ...way, open: [] }, { sceneId, ...way, door: [1, 2, 3] }, { sceneId, ...way, add: [[1, 2, 3, 0.5]] }]) expect(accepts('reveal_door', args)).toBe(false);
 });
 
@@ -127,5 +130,59 @@ describe('a map of the library to make a scene of', () => {
     ['words', { name: 'The traitor' }],
   ])('is refused with %s', (_case, changes) => {
     expect(parse(changes).ok).toBe(false);
+  });
+
+  const c = [0, 0, 100, 0];
+  const terrain = { c, move: 20, sight: 10, light: 10, sound: 0 };
+  const window = { c, move: 20, sight: 30, light: 40, sound: 20, dir: 1, threshold: { light: 10, sight: 2.5, sound: null, attenuation: true } };
+  const torch = {
+    x: 50, y: 60, rotation: 90, walls: true, vision: false,
+    config: {
+      dim: 40, bright: 20.5, angle: 57, alpha: 0.4, color: null, coloration: 10, luminosity: 0.5, attenuation: 0.5, saturation: -1, contrast: 1, shadows: 0, negative: false, priority: 0,
+      animation: { type: 'torch', speed: 0, intensity: 1, reverse: false }, darkness: { min: 0.2, max: 1 },
+    },
+  };
+
+  it.each<[string, object]>([
+    ['walls with settings of their own', { walls: [terrain, window, { ...window, door: 'closed' }, { ...terrain, door: 'open' }, { ...terrain, door: 'locked' }, map.walls[0]] }],
+    ['lights with settings of their own', { lights: [torch, { x: 1, y: 2, config: { dim: 10, bright: 0, animation: { type: null } } }, map.lights[0]] }],
+    ['a darkness', { darkness: 0.6 }],
+  ])('may have %s', (_case, changes) => {
+    expect(parse(changes)).toMatchObject({ ok: true, command: { args: { map: { ...map, ...changes } } } });
+  });
+
+  it.each<[string, object]>([
+    ['a kind as well', { ...terrain, kind: 'wall' }],
+    ['a movement that Foundry does not have', { ...terrain, move: 10 }],
+    ['a sight that Foundry does not have', { ...terrain, sight: 15 }],
+    ['not all that it stops', { c, move: 20, sight: 10, light: 10 }],
+    ['a direction that Foundry does not have', { ...terrain, dir: 3 }],
+    ['a distance of nothing', { ...window, threshold: { ...window.threshold, sight: 0 } }],
+    ['a secret door, which players would be sent', { ...terrain, door: 'secret' }],
+    ['a sound', { ...terrain, doorSound: 'woodBasic' }],
+    ['a picture for its door', { ...terrain, animation: { texture: 'traitor.webp' } }],
+    ['notes', { ...terrain, flags: { x: 'traitor' } }],
+  ])('has no wall with %s', (_case, wall) => {
+    expect(parse({ walls: [wall] }).ok).toBe(false);
+  });
+
+  it.each<[string, object]>([
+    ['a range as well', { ...torch, range: 4 }],
+    ['that it is hidden', { ...torch, hidden: true }],
+    ['notes', { ...torch, flags: {} }],
+    ['words for an animation', { ...torch, config: { ...torch.config, animation: { type: 'the traitor' } } }],
+    ['a long word for an animation', { ...torch, config: { ...torch.config, animation: { type: 'a'.repeat(21) } } }],
+    ['a speed that Foundry does not have', { ...torch, config: { ...torch.config, animation: { type: 'torch', speed: 11 } } }],
+    ['a colour in words', { ...torch, config: { ...torch.config, color: 'traitor' } }],
+    ['a range below nothing', { ...torch, config: { ...torch.config, dim: -5 } }],
+    ['a range without end', { ...torch, config: { ...torch.config, bright: 1e9 } }],
+    ['a darkness that ends before it begins', { ...torch, config: { ...torch.config, darkness: { min: 0.7, max: 0.2 } } }],
+    ['another setting', { ...torch, config: { ...torch.config, note: 1 } }],
+  ])('has no light with %s', (_case, light) => {
+    expect(parse({ lights: [light] }).ok).toBe(false);
+  });
+
+  it.each([-0.1, 1.1, '0.5'])('has no darkness of %o', (darkness) => {
+    expect(parse({ darkness }).ok).toBe(false);
   });
 });

@@ -341,6 +341,13 @@ describe('a drawn map', () => {
       expect(foundry.sent('reveal_door')).toHaveLength(1);
     });
 
+    it('has the DM told where the id is that opens one that is locked, as the one it gave is of no door', async () => {
+      foundry.answers.reveal_door = () => ({ at: { col: 2, row: 0 }, locked: true });
+      const [door] = await secrets();
+      const found = json(await executor().call('reveal_secret_door', { door: door?.id }));
+      expect(found).toMatchObject({ locked: true, note: expect.stringMatching(/locked.*unlock_door with the id that read_scene now gives/) as string });
+    });
+
     it('has the DM told of its rooms when it is put on the table, and not of the doors', async () => {
       foundry.answers.activate_scene = () => ({ id: SCENE, name: 'Map 000000' });
       maps.scene.mockImplementation(() => Promise.resolve({ file: FILE_OF_BOOK, ...MAP_SCENE }));

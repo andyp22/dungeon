@@ -39,6 +39,6 @@ describe('the walls of a map of a book', () => {
 
   it('have no wall where a door is, as that would stay when it is opened', () => {
     const { walls } = wallsOfBook({ ...WALLS, lines: [[4, 0, 3, 0], [3, 0, 4, 0], [0, 0, 1, 0], [1, 0, 0, 0]] }, 50);
-    expect(walls.filter(({ kind }) => kind === 'wall')).toEqual([{ c: [0, 0, 50, 0], kind: 'wall' }]);
+    expect(walls.filter((wall) => 'kind' in wall && wall.kind === 'wall')).toEqual([{ c: [0, 0, 50, 0], kind: 'wall' }]);
   });
 });
