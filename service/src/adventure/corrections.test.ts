@@ -29,6 +29,14 @@ describe('the corrections made by hand', () => {
     expect(await readCorrections(path)).toEqual(new Map([[HASH, { marks: { circles: [circle], rects: [], lines: [] } }], [other, { grid }]]));
   });
 
+  it('can copy parts of a map over others, and put these marks in place of those of the model', async () => {
+    const copies = [{ x: 10, y: 20, width: 30, height: 40, from: { x: 500, y: 600 } }];
+    writeFileSync(path, JSON.stringify({ [HASH]: { marks: { copies, instead: true } } }));
+    expect((await readCorrections(path)).get(HASH)).toEqual({ marks: { circles: [], rects: [], lines: [], copies, instead: true } });
+    writeFileSync(path, JSON.stringify({ [HASH]: { marks: { copies: [{ ...copies[0], from: { x: 980, y: 600 } }] } } }));
+    await expect(readCorrections(path)).rejects.toThrow(/right form/);
+  });
+
   it('can say no more than that a map is to have no walls', async () => {
     writeFileSync(path, JSON.stringify({ [HASH]: { walls: false } }));
     expect(await readCorrections(path)).toEqual(new Map([[HASH, { walls: false }]]));

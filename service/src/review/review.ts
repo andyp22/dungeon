@@ -3,7 +3,7 @@
  * play: the library gives the scene, and the module makes it over the bridge. Maps are only ever called by
  * their number: the user is also the player.
  */
-import type { Command, CommandArgs, CommandData, CommandName, CommandResult, MapScene, Square } from '@dungeon/shared';
+import { type Command, type CommandArgs, type CommandData, type CommandName, type CommandResult, type MapScene, type Square, mapFileSchema, soundFileSchema, tileFileSchema } from '@dungeon/shared';
 import { randomInt, randomUUID } from 'node:crypto';
 import { isAbsolute, join, relative, resolve } from 'node:path';
 import type { MapRow } from '../adventure/versions';
@@ -41,6 +41,9 @@ export function shotsFolder(given: string, repository: string): string {
   if (isIn(repository) && !isIn(join(repository, 'data'))) throw new Error('The pictures could be committed from there. Give a folder under data/, or one outside of the repository.');
   return path;
 }
+
+/** Whether it is the name of a copy in Foundry's data folder: of a map, or of its tiles and sounds. Only such a name is made into a path. */
+export const isCopy = (file: string) => [mapFileSchema, tileFileSchema, soundFileSchema].some((schema) => schema.safeParse(file).success);
 
 /** Without those that are easily taken for another. */
 const LETTERS = 'abcdefghjkmnpqrstuvwxyz23456789';
@@ -159,7 +162,8 @@ export async function makeScenes({ numbers, rows, maps, nameFor, tester, execute
     let sceneId: string;
     try {
       scene = await maps.scene(id, (hash, kind, book) => {
-        known = book?.known;
+        // The files of its tiles and sounds are named too, and nothing is known of those.
+        known = book?.known ?? known;
         return nameFor(hash, kind, book);
       });
       sceneId = (await send('activate_scene', { map: scene })).id;

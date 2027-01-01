@@ -44,10 +44,14 @@ describe('the rooms of a map', () => {
   });
 
   it('leave to a corridor its squares, and that is no remark', () => {
-    const { map, findings } = read(two([]), [label('1', 1.5, 2.5), label('-', 8.5, 2.5), label('–', 8.5, 4.5)]);
+    const { map, findings, floor } = read(two([]), [label('1', 1.5, 2.5), label('-', 8.5, 2.5), label('–', 8.5, 4.5)]);
     expect(map.rooms).toHaveLength(1);
     // The square in the corner is nearer to the second corridor label.
     expect(squaresOf(map, map.rooms[0]!)).toHaveLength(15);
+    // All of the space in the walls but for those. What lies outside has no label.
+    const sure = [...floor.kinds.keys()].filter((at) => floor.kinds[at] === 'joined');
+    expect(sure).toHaveLength(32);
+    expect(sure).toContain(2 * 12 + 8);
     expect(map.ways).toEqual([{ between: ['1', null], by: 'open', at: expect.any(Object), passages: [1] }]);
     expect(findings).toEqual([]);
   });

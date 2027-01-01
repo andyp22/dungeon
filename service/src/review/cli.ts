@@ -16,6 +16,7 @@ process.exitCode = await runReview({
   env: process.env,
   repository: pathOf(''),
   pictures: pathOf('data/adventures'),
+  kept: pathOf('data/prepared-maps/files'),
   build: () => {
     // Built here and not by the npm script: one that begins with npm garbles a name with spaces on Windows.
     execFileSync(process.execPath, [pathOf('node_modules/vite/bin/vite.js'), 'build', '--config', 'build/vite.config.ts', '--logLevel', 'error'], { cwd: pathOf('module'), stdio: 'inherit' });

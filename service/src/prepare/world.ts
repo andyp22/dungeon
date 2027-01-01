@@ -4,7 +4,7 @@ import type { Browser, Page } from 'playwright';
 import { type Folders, startServer } from '../review/foundry';
 import { launch, shutWorld, usersOf, visit } from '../review/session';
 import type { MadeFrom } from './from-foundry';
-import { addButton, addScene, buttonData, flagsOfScenes, removeFirstUser, sceneAt, sceneData, setUpUsers } from './in-page';
+import { type SceneAt, addButton, addScene, buttonData, flagsOfScenes, removeFirstUser, sceneAt, sceneData, setUpUsers } from './in-page';
 import type { SignIn } from './sign-in';
 import { PREPARE_WORLD } from './world-folder';
 
@@ -16,8 +16,8 @@ export interface PrepareWorld {
   addButton: () => Promise<void>;
   /** Makes the scene of a map, unless it has one. `original` is the picture that is laid over it, hidden. */
   add: (made: MadeFrom, original: string | undefined) => Promise<boolean>;
-  /** All that one scene has. */
-  read: (id: string) => Promise<object | null>;
+  /** All that one scene has, and what the journal says at its notes. */
+  read: (id: string) => Promise<SceneAt | null>;
   /** Closes the world, so that all is written, and ends its Foundry. */
   close: () => Promise<void>;
 }

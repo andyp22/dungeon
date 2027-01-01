@@ -41,6 +41,18 @@ export interface Way {
   passages?: number[];
 }
 
+/** On what one can stand. Only to find out where the party arrives: it is not stored. */
+export interface Floor {
+  /** Of each square, counted by row and then by column: `outside` reaches the edge of the map and has no label, `shut` has neither a label nor a door, as a pillar. */
+  kinds: ('joined' | 'shut' | 'outside')[];
+  /** By a number for each room, yard and passage. */
+  areas: ArrayLike<number>;
+  /** The squares on both sides of each door but the secret ones. */
+  doors: [number, number][];
+  /** Those that one can walk to in one step. */
+  next: (at: number) => number[];
+}
+
 /** As it is stored. */
 export interface RoomsOfMap {
   columns: number;
@@ -105,7 +117,7 @@ function runsOf(areas: Int32Array, count: number): number[][] {
 }
 
 /** `width` and `height` are those of the picture. */
-export function roomsOf({ width, height, gridSize, walls, labels }: { width: number; height: number; gridSize: number; walls: readonly RoomWall[]; labels: readonly DrawnLabel[] }): { map: RoomsOfMap; findings: Finding[] } {
+export function roomsOf({ width, height, gridSize, walls, labels }: { width: number; height: number; gridSize: number; walls: readonly RoomWall[]; labels: readonly DrawnLabel[] }): { map: RoomsOfMap; findings: Finding[]; floor: Floor } {
   const doors = walls.filter(({ door }) => door !== 0);
   const bounds = walls.filter(({ door, move }) => door !== 0 || move !== 0).map(({ c }) => c);
   const map = walkable({ width, height, gridSize, lines: bounds, aside: true, diagonal: true });
@@ -223,6 +235,8 @@ export function roomsOf({ width, height, gridSize, walls, labels }: { width: num
   });
 
   const found: { from: number; to: number; by: Way['by']; at: number }[] = [];
+  const doorways: Floor['doors'] = [];
+  const joined = new Set(seeds.map(({ at }) => spaces[at]!));
   /** By how each door joins two areas. */
   for (const { c: [x1, y1, x2, y2], door, ds } of doors) {
     const long = Math.hypot(x2 - x1, y2 - y1);
@@ -230,7 +244,10 @@ export function roomsOf({ width, height, gridSize, walls, labels }: { width: num
     const [across, down] = [(-(y2 - y1) / long) * gridSize * BESIDE_DOOR, ((x2 - x1) / long) * gridSize * BESIDE_DOOR];
     const sides = [1, -1].map((side) => squareAt((x1 + x2) / 2 + side * across, (y1 + y2) / 2 + side * down));
     const [one, other] = sides.filter((at) => at !== undefined).sort((a, b) => areas[a]! - areas[b]!);
-    if (one === undefined || other === undefined || areas[one] === areas[other]) continue;
+    if (one === undefined || other === undefined) continue;
+    for (const at of [one, other]) joined.add(spaces[at]!);
+    if (door === 1) doorways.push([one, other]);
+    if (areas[one] === areas[other]) continue;
     const way = { from: areas[one]!, to: areas[other]!, by: door === 2 ? 'secret' : ds === 2 ? 'locked' : 'door', at: one } as const;
     const isNear = (at: number) => Math.max(Math.abs(squareOf(at).col - squareOf(one).col), Math.abs(squareOf(at).row - squareOf(one).row)) <= 1;
     // The other wing of the same door.
@@ -290,10 +307,13 @@ export function roomsOf({ width, height, gridSize, walls, labels }: { width: num
     findings.push({ kind: 'no label', beside: [...(byDoor.size ? byDoor : beside)].slice(0, BESIDE), at: squareOf(at) });
   }
 
+  const labelled = new Set(seeds.map(({ at }) => spaces[at]!));
+  const outside = new Set(seeds.length ? map.edge.map((at) => spaces[at]!).filter((space) => !labelled.has(space)) : []);
   const runs = runsOf(areas, rooms.length);
   return {
     map: { columns, rows, rooms: rooms.map(({ label, ats }, i) => ({ label, middle: squareOf(Math.min(...ats)), squares: runs[i]! })), ways, ...(start !== undefined && { start: squareOf(start) }) },
     findings,
+    floor: { kinds: [...spaces].map((space) => (outside.has(space) ? 'outside' : joined.has(space) ? 'joined' : 'shut')), areas, doors: doorways, next },
   };
 }
 

@@ -3,7 +3,7 @@ import { vi } from 'vitest';
 import type { BookSection } from '../adventure/reading';
 import { type Maps, MapProblem, type NameFor } from '../maps/library';
 import type { Agreement } from './campaign';
-import type { DoneAction, DrawnMap, Exchange, GameChanges, GameEvent, Npc, KnownPlace, OpenStep, SavedPlan, SettledStep, Step } from '../db/store';
+import type { DoneAction, DrawnMap, Exchange, GameChanges, GameEvent, Npc, KnownPlace, OpenStep, PreparedMap, SavedPlan, SettledStep, Step } from '../db/store';
 
 export const ANN = 'player0000000001';
 export const SCENE = 'scene00000000001';
@@ -62,6 +62,9 @@ export function memory() {
     /** Of the imported adventure that the campaign runs, if it runs one. */
     book: [] as BookSection[],
     bookSections: () => Promise.resolve(store.book),
+    /** The prepared maps of that adventure. */
+    prepared: [] as PreparedMap[],
+    preparedMaps: vi.fn(() => Promise.resolve(store.prepared)),
     /** The names of the imported adventures. */
     imported: [] as string[],
     mapFile: vi.fn((_hash: string, kind: string) => Promise.resolve(`${'0'.repeat(32)}.${kind}`)),

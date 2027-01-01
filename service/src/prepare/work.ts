@@ -1,7 +1,7 @@
 /** What `maps:prepare` and `maps:collect` have in common. The user is also the player: both speak of maps by their number only. */
 import { stat } from 'node:fs/promises';
 import { join } from 'node:path';
-import { asc, eq, sql } from 'drizzle-orm';
+import { asc, eq, isNotNull, sql } from 'drizzle-orm';
 import type { BookSection } from '../adventure/reading';
 import type { MapRow } from '../adventure/versions';
 import { loadDatabaseUrl } from '../config';
@@ -10,7 +10,7 @@ import type { Database } from '../db/client';
 import { describeError } from '../db/errors';
 import { holdAlone } from '../db/lock';
 import { openDatabase } from '../db/open';
-import { adventureFiles, adventureSections } from '../db/schema';
+import { adventureFiles, adventureMaps, adventureSections } from '../db/schema';
 import { type Folders, assertClosed as assertFoundryClosed, foldersOf } from '../review/foundry';
 import { type Asked, asksOf } from './asks';
 import { filesOf } from './book-link';
@@ -54,6 +54,8 @@ export interface Work extends PrepareRun {
   numbers: ReadonlyMap<string, number>;
   files: BookFile[];
   sections: () => Promise<BookSection[]>;
+  /** The files of tiles and sounds that any prepared map has, of this adventure or another. */
+  filesInUse: () => Promise<Set<string>>;
 }
 
 /** An adventure belongs to no game, so these name it. */
@@ -71,6 +73,12 @@ const textOf = (db: Database, adventure: number) => ({
       .where(eq(adventureFiles.adventure, adventure))
       .orderBy(sql`${adventureFiles.role} <> 'book'`, asc(adventureFiles.path), asc(adventureSections.number)),
 });
+
+async function filesInUse(db: Database): Promise<Set<string>> {
+  const { prepared } = adventureMaps;
+  const rows = await db.select({ names: sql<string>`concat(${prepared}->'scene'->>'tiles', ${prepared}->'scene'->>'sounds')` }).from(adventureMaps).where(isNotNull(prepared));
+  return new Set(rows.flatMap(({ names }) => names.match(/[a-f0-9]{64}\.[a-z0-9]+/g) ?? []));
+}
 
 /** Of the copies for players only a name that the maps command gave is made into a path. */
 export async function copyOf(pictures: string, file: string | undefined): Promise<string | undefined> {
@@ -103,11 +111,12 @@ export async function withWork(command: 'maps:prepare' | 'maps:collect', given: 
     // What is read of the maps is to stay so until this has ended.
     hold(await holdAlone(databaseUrl), 'npm run adventure:maps');
     await (given.assertClosed ?? assertFoundryClosed)(folders.dataPath);
-    const store = adventureStore(connection.db);
+    const { db } = connection;
+    const store = adventureStore(db);
     const adventure = await store.find(asked.adventure);
     if (adventure === undefined) throw new Error('No adventure of that name was imported.');
-    const text = textOf(connection.db, adventure);
-    return await run({ ...given, asked, folders, adventure, store, rows: await store.maps(adventure), numbers: await store.numbers(adventure), files: await text.files(), sections: text.sections });
+    const text = textOf(db, adventure);
+    return await run({ ...given, asked, folders, adventure, store, rows: await store.maps(adventure), numbers: await store.numbers(adventure), files: await text.files(), sections: text.sections, filesInUse: () => filesInUse(db) });
   } catch (error) {
     // Of a browser that waited in vain the first line says it.
     given.fail(given.signal?.aborted ? 'Stopped. What was done until then is kept: run the command again to go on.' : describeError(error).split('\n')[0]!);

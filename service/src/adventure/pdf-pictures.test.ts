@@ -28,11 +28,16 @@ const ordinary = () => ({ lines, images: [scan] });
 
 describe('the pictures in a PDF', () => {
   it('are those that lie on the scan of their page, if they are large and no strips', async () => {
-    const small = await of(900, 700, 1, [100, 0, 0, 80, 50, 50]);
+    const small = await of(899, 700, 1, [100, 0, 0, 80, 50, 50]);
     const strip = await of(2_000, 390, 2, [500, 0, 0, 90, 50, 50]);
     const long = await of(2_000, 450, 3, [500, 0, 0, 90, 50, 50]);
     const map = await of(1_000, 700, 4, [300, 0, 0, 210, 50, 50]);
     expect((await found(ordinary(), { lines, images: [scan, small, strip, long, map] }, ordinary())).pictures).toEqual([{ page: 2, size: '1000x700' }]);
+  });
+
+  it('are as small as the floor of a house, which is a small part of a page', async () => {
+    const floor = await of(952, 864, 9, [300, 0, 0, 270, 50, 50]);
+    expect((await found({ lines, images: [scan, floor] })).pictures).toEqual([{ page: 1, size: '952x864' }]);
   });
 
   it('are found on a page without a scan too, each once in a PDF', async () => {
@@ -52,6 +57,12 @@ describe('the pictures in a PDF', () => {
     const fine = await of(1_200, 1_600, 5);
     const map = await of(1_000, 700, 4, [300, 0, 0, 210, 50, 50]);
     expect((await found(ordinary(), { lines, images: [some] }, { lines, images: [fine, map] }, ordinary())).pictures).toEqual([{ page: 3, size: '1000x700' }]);
+  });
+
+  it('are a fine scan and a smaller map on it, as a map under 1000 pixels does not stand for its page', async () => {
+    const fine = await of(1_200, 1_600, 5);
+    const small = await of(950, 700, 4, [300, 0, 0, 210, 50, 50]);
+    expect((await found(ordinary(), { lines, images: [fine, small] }, ordinary())).pictures).toEqual([{ page: 2, size: '1200x1600' }, { page: 2, size: '950x700' }]);
   });
 
   it('are the scan of a page that has hardly any text', async () => {

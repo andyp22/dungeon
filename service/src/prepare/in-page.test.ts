@@ -52,8 +52,21 @@ describe('what is done in the page', () => {
   it('gives the flags of each scene, and one scene with all that it has', () => {
     page({ scenes: [{ _id: 's1', name: 'a', flags: { x: 1 }, walls: [1] }, { _id: 's2', name: 'b' }] });
     expect(flagsOfScenes()).toEqual([{ id: 's1', flags: { x: 1 } }, { id: 's2', flags: {} }]);
-    expect(sceneAt('s1')).toEqual({ _id: 's1', name: 'a', flags: { x: 1 }, walls: [1] });
+    expect(sceneAt('s1')).toEqual({ scene: { _id: 's1', name: 'a', flags: { x: 1 }, walls: [1] }, notes: {} });
     expect(sceneAt('s9')).toBeNull();
+  });
+
+  it('gives what the journal has for the notes of a scene, beside the scene and not in it', () => {
+    const notes = [{ _id: 'n1', entryId: 'e1', pageId: 'p2' }, { _id: 'n2', entryId: 'e1', pageId: null }, { _id: 'n3', entryId: 'gone', pageId: null }, { _id: 'n4', entryId: null }, { _id: 'n5', entryId: 'e2', pageId: null }];
+    page({ scenes: [{ _id: 's1', notes }] });
+    const text = (name: string, sort: number, content: string | null) => ({ name, sort, type: 'text', text: { content } });
+    const pages = { p3: { name: 'Map', sort: 0, type: 'image', text: { content: '' } }, p2: text('Loft', 2, '<p>High.</p>'), p1: text('Mill', 1, 'x'.repeat(30_000)) };
+    const entry = (name: string, all: Record<string, object>) => ({ name, pages: { [Symbol.iterator]: () => Object.values(all)[Symbol.iterator](), get: (id: string) => all[id] } });
+    const journal: Record<string, object> = { e1: entry('The mill', pages), e2: entry('Empty', {}) };
+    vi.stubGlobal('game', { ...(globalThis as unknown as { game: object }).game, journal: { get: (id: string) => journal[id] } });
+    const before = JSON.stringify(notes);
+    expect(sceneAt('s1')).toEqual({ scene: { _id: 's1', notes }, notes: { n1: { name: 'Loft', text: '<p>High.</p>' }, n2: { name: 'The mill', text: 'x'.repeat(20_000) }, n5: { name: 'Empty' } } });
+    expect(JSON.stringify(notes)).toBe(before);
   });
 
   it('makes a scene, but none of a map that has one', async () => {

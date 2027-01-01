@@ -2,7 +2,7 @@
  * Reading the files of the map library. They are somebody else's work and are not trusted. A problem
  * names what is wrong and never quotes the file, which can be story text.
  */
-import { MAP_LIMITS, type MapScene, type WallKind, mapSceneSchema } from '@dungeon/shared';
+import { MAP_LIMITS, type MapScene, SOUNDS, TILE_PICTURES, TILE_VIDEOS, type WallKind, mapSceneSchema, soundSchema, tileSchema } from '@dungeon/shared';
 import { readFile, stat } from 'node:fs/promises';
 import { z } from 'zod';
 import { type Place, clipped } from './clip';
@@ -195,11 +195,17 @@ export async function readSized(path: string, { columns, rows, ...how }: { colum
   return flat(await pictureAt(path), columns, rows, how);
 }
 
-/** What goes with a picture, and nothing besides: every player is sent it. */
-const drawnScene = mapSceneSchema.omit({ file: true, picture: true });
+/** The name of a file of a tile or a sound as `maps:collect` keeps it: by what is in it. */
+const keptFile = (kinds: readonly string[]) => z.string().regex(new RegExp(`^[a-f0-9]{64}\\.(${kinds.join('|')})$`));
+
+/** What goes with a picture, and nothing besides: every player is sent it. As it is stored, the files of its tiles and sounds have the names under which they are kept. */
+export const preparedSceneSchema = mapSceneSchema.omit({ file: true, picture: true }).extend({
+  tiles: z.array(tileSchema.extend({ file: keptFile([...TILE_PICTURES, ...TILE_VIDEOS]) })).max(MAP_LIMITS.tiles).optional(),
+  sounds: z.array(soundSchema.extend({ file: keptFile(SOUNDS) })).max(MAP_LIMITS.sounds).optional(),
+});
 
 /** A picture with the scene that the user drew on it in Foundry. */
 export async function readDrawnOn(path: string, { columns, rows }: { columns: number; rows: number }, scene: unknown): Promise<MapData> {
   const { image, picture } = await pictureAt(path);
-  return { columns, rows, picture, image: cleaned(image), scene: read(drawnScene, scene, 'What was drawn on it') };
+  return { columns, rows, picture, image: cleaned(image), scene: read(preparedSceneSchema, scene, 'What was drawn on it') };
 }

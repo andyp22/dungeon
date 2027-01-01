@@ -7,7 +7,7 @@ const accepts = (name: string, args: unknown) => parseCommand({ type: 'command',
 const reads = (message: object) => parseModuleMessage(JSON.stringify(message)).ok;
 
 it('has a protocol of its own', () => {
-  expect(PROTOCOL_VERSION).toBe(15);
+  expect(PROTOCOL_VERSION).toBe(16);
 });
 
 it.each([[ACTOR, true], [TOKEN, true], ['Goblin', false], [`${TOKEN}.${ACTOR}`, false], [`${ACTOR}.`, false]])('whether %s names a creature: %s', (id, valid) => {
@@ -149,6 +149,58 @@ describe('a map of the library to make a scene of', () => {
     ['a darkness', { darkness: 0.6 }],
   ])('may have %s', (_case, changes) => {
     expect(parse(changes)).toMatchObject({ ok: true, command: { args: { map: { ...map, ...changes } } } });
+  });
+
+  const named = (extension: string) => `${'0b'.repeat(16)}.${extension}`;
+  const tile = { file: named('webp'), x: -20, y: 30, width: 200, height: 100 };
+  const roof = {
+    ...tile, file: named('webm'), rotation: 359.5, elevation: 20, sort: 3, alpha: 0.9,
+    texture: { scaleX: -1, scaleY: 1.5, anchorX: 0.5, anchorY: 0.5, offsetX: 3, offsetY: -3, fit: 'contain', tint: '#ffaa00', alphaThreshold: 0.75 },
+    occlusion: { mode: 4, alpha: 0.2 }, restrictions: { light: true, weather: false }, video: { loop: true, autoplay: false, volume: 0.5 },
+  };
+  const sound = { file: named('ogg'), x: 100, y: 200, radius: 30.5, volume: 0.5 };
+  const stream = {
+    ...sound, file: named('opus'), easing: false, walls: true, repeat: true, darkness: { min: 0.2, max: 1 },
+    effects: { base: { type: 'lowpass', intensity: 1 }, muffled: { type: 'reverb', intensity: 10 } },
+  };
+
+  it('may have tiles and sounds with their settings', () => {
+    const changes = { tiles: [tile, roof, ...['png', 'jpg', 'svg', 'gif', 'avif', 'mp4'].map((kind) => ({ ...tile, file: named(kind) }))], sounds: [sound, stream, ...['mp3', 'wav', 'flac', 'm4a', 'webm'].map((kind) => ({ ...sound, file: named(kind) }))] };
+    expect(parse(changes)).toMatchObject({ ok: true, command: { args: { map: { ...map, ...changes } } } });
+  });
+
+  it.each<[string, object]>([
+    ['a name', { ...tile, name: 'The trapdoor' }],
+    ['what modules keep on it', { ...tile, flags: {} }],
+    ['the file name of the user', { ...tile, file: 'trapdoor.webp' }],
+    ['a path', { ...tile, file: `../${named('webp')}` }],
+    ['an address elsewhere', { ...tile, file: `https://example.com/${named('webp')}` }],
+    ['a sound as its picture', { ...tile, file: named('ogg') }],
+    ['words in its texture', { ...tile, texture: { src: 'trapdoor.webp' } }],
+    ['a way to fit that Foundry does not have', { ...tile, texture: { fit: 'the traitor' } }],
+    ['a way to fade that Foundry does not have', { ...tile, occlusion: { mode: 2, alpha: 0 } }],
+    ['no size', { ...tile, width: 0 }],
+    ['no end to its size', { ...tile, width: 1_000_000 }],
+  ])('is refused when a tile has %s', (_case, wrong) => {
+    expect(parse({ tiles: [wrong] }).ok).toBe(false);
+  });
+
+  it.each<[string, object]>([
+    ['a name', { ...sound, name: 'The ambush' }],
+    ['the path of the user', { ...sound, path: 'sounds/ambush.ogg' }],
+    ['a picture as its file', { ...sound, file: named('png') }],
+    ['an effect that Foundry does not have', { ...sound, effects: { base: { type: 'the ambush', intensity: 5 } } }],
+    ['a darkness the wrong way round', { ...sound, darkness: { min: 1, max: 0 } }],
+    ['a radius without end', { ...sound, radius: 100_000 }],
+  ])('is refused when a sound has %s', (_case, wrong) => {
+    expect(parse({ sounds: [wrong] }).ok).toBe(false);
+  });
+
+  it('is refused with more tiles or sounds than a map can have', () => {
+    const many = (count: number, of: object) => Array.from({ length: count }, () => of);
+    expect(parse({ tiles: many(500, tile), sounds: many(200, sound) }).ok).toBe(true);
+    expect(parse({ tiles: many(501, tile) }).ok).toBe(false);
+    expect(parse({ sounds: many(201, sound) }).ok).toBe(false);
   });
 
   it.each<[string, object]>([

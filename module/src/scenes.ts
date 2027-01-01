@@ -58,16 +58,25 @@ function lighting({ globalLight, ...environment }: { globalLight?: { enabled?: b
   return { ...environment, globalLight: { ...globalLight, enabled: Boolean(globalLight?.enabled) || !lights.length } };
 }
 
+const isServed = async (src: string) => (await fetch(src, { method: 'HEAD' })).ok;
+
+/** A tile or a sound that Foundry does not have would be an empty frame or an error for every player. A map is as good to play on without it. */
+async function withFile<Part extends { file: string }>(parts: readonly Part[]): Promise<(Omit<Part, 'file'> & { src: string })[]> {
+  const files = [...new Set(parts.map(({ file }) => file))];
+  const served = new Map(await Promise.all(files.map(async (file) => [file, await isServed(`${MAPS_FOLDER}/${file}`)] as const)));
+  return parts.flatMap(({ file, ...part }) => (served.get(file) ? [{ ...part, src: `${MAPS_FOLDER}/${file}` }] : []));
+}
+
 /**
  * The scene of a map, made when it is first shown and found again by the random name of its picture.
  * Nothing that players are sent of it says what it is.
  */
-async function sceneOfMap({ file, width, height, gridSize, feet = USUAL_FEET, walls, lights, lit, darkness, picture, start }: MapScene): Promise<FoundryScene> {
+async function sceneOfMap({ file, width, height, gridSize, feet = USUAL_FEET, walls, lights, tiles, sounds, lit, darkness, picture, start }: MapScene): Promise<FoundryScene> {
   const made = [...game.scenes].find((scene) => flagOf(scene, 'map') === file);
   if (made) return made;
   const src = `${MAPS_FOLDER}/${file}`;
   // A service that copies into another folder than this Foundry's would give an empty scene.
-  if (!(await fetch(src, { method: 'HEAD' })).ok) {
+  if (!(await isServed(src))) {
     throw new Rejection('Foundry does not have the picture of that map. Is FOUNDRY_DATA_PATH the user data folder of this Foundry?');
   }
   const scene = await Scene.implementation.create({
@@ -84,6 +93,8 @@ async function sceneOfMap({ file, width, height, gridSize, feet = USUAL_FEET, wa
     environment: { globalLight: { enabled: lit }, ...(darkness !== undefined && { darknessLevel: darkness }) },
     walls: walls.map(wallOf),
     lights: lights.map((light) => lightOf(light, feet)),
+    ...(tiles && { tiles: (await withFile(tiles)).map(({ src, texture, ...tile }) => ({ ...tile, texture: { ...texture, src }, locked: true, hidden: false })) }),
+    ...(sounds && { sounds: (await withFile(sounds)).map(({ src, ...sound }) => ({ ...sound, path: src, hidden: false })) }),
     flags: { [MODULE_ID]: { map: file, ...(picture && { picture }), ...(start && { start }) } },
   });
   if (!scene) throw new Error('Foundry did not make the scene');

@@ -15,7 +15,9 @@ export interface PdfPicture {
 }
 
 /** A map is at least this long and this wide, in pixels, and no longer than so many times its width. */
-const LEAST = { long: 1_000, short: 400, shape: 4 };
+const LEAST = { long: 900, short: 400, shape: 4 };
+/** One of these takes the place of the scan of its page. With smaller ones, which may be a part of it, both are taken. */
+const INSTEAD = 1_000;
 /** How much of its page the first picture covers when it is the page's own scan. */
 const COVERS = 0.85;
 /** The scan of a page with art in it is this many times as wide as the usual one. */
@@ -143,12 +145,13 @@ export async function openPictures(data: Uint8Array) {
           const isScan = first && Math.abs(first.matrix[0] * first.matrix[3] - first.matrix[1] * first.matrix[2]) >= COVERS * width * height;
           if (isScan) widths.push(first.width);
           const separate = drawn.map((picture, index) => ({ picture, index })).filter(({ picture, index }) => usable(picture) && !(isScan && index === 0));
-          const taken = separate.length ? separate : isScan && usable(first) ? [{ picture: first, index: 0 }] : [];
+          const isInstead = separate.some(({ picture: { width: across, height: down } }) => Math.max(across, down) >= INSTEAD);
+          const taken = [...(!isInstead && isScan && usable(first) ? [{ picture: first, index: 0 }] : []), ...separate];
           for (const { picture, index } of taken) {
             const canvas = await canvasOf(page, picture);
             const hash = pixelHash(canvas);
             see(hash, whiten(canvas));
-            all.push({ hash, page: number, index, ...(!separate.length && { scan: { width: picture.width, text: await hasText(page) } }) });
+            all.push({ hash, page: number, index, ...(isScan && index === 0 && { scan: { width: picture.width, text: await hasText(page) } }) });
           }
         } catch (error) {
           failed.push(error);

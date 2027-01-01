@@ -4,7 +4,14 @@
  * (`common/documents/{scene,tile,user,macro}.mjs`, `client/documents/{scene,user,macro}.mjs`, `client/canvas/placeables/tile.mjs`).
  */
 import { MODULE_ID } from '@dungeon/shared';
-import type { MadeFrom } from './from-foundry';
+import type { MadeFrom, NoteTexts } from './from-foundry';
+
+interface JournalPage {
+  name: string;
+  sort: number;
+  type: string;
+  text?: { content?: string | null };
+}
 
 interface InPage {
   game: {
@@ -12,6 +19,7 @@ interface InPage {
     users: Iterable<{ name: string; hotbar: Record<string, string>; delete: () => Promise<unknown>; assignHotbarMacro: (macro: unknown, slot: number) => Promise<unknown> }>;
     macros: Iterable<{ flags: Record<string, { original?: boolean } | undefined> }>;
     user: unknown;
+    journal: { get: (id: string) => { name: string; pages: Iterable<JournalPage> & { get: (id: string) => JournalPage | undefined } } | undefined };
   };
   Scene: { implementation: { create: (data: object) => Promise<unknown> } };
   Macro: { implementation: { create: (data: object) => Promise<unknown> } };
@@ -70,8 +78,28 @@ export function flagsOfScenes(): { id: string; flags: object }[] {
   return [...(globalThis as unknown as InPage).game.scenes].map(({ id, flags }) => ({ id, flags }));
 }
 
-export function sceneAt(id: string): object | null {
-  return (globalThis as unknown as InPage).game.scenes.get(id)?.toObject() ?? null;
+/** A scene as Foundry exports it, and beside it what its notes lead to, which is no part of it. */
+export interface SceneAt {
+  scene: object;
+  notes: NoteTexts;
+}
+
+/** A note is called as Foundry calls it: by its page, or by its journal entry if it is of no page. The text is that of this page or of the first. */
+export function sceneAt(id: string): SceneAt | null {
+  const { game } = globalThis as unknown as InPage;
+  const scene = game.scenes.get(id)?.toObject();
+  if (!scene) return null;
+  const notes: NoteTexts = {};
+  for (const { _id, entryId, pageId } of (scene as { notes?: { _id: string; entryId?: string | null; pageId?: string | null }[] }).notes ?? []) {
+    const entry = entryId ? game.journal.get(entryId) : undefined;
+    if (!entry) continue;
+    const page = pageId ? entry.pages.get(pageId) : undefined;
+    const told = page ?? [...entry.pages].filter(({ type }) => type === 'text').sort((a, b) => a.sort - b.sort)[0];
+    // Far more than is taken of it once it is plain text.
+    const text = told?.text?.content?.slice(0, 20_000);
+    notes[_id] = { name: page?.name ?? entry.name, ...(text && { text }) };
+  }
+  return { scene, notes };
 }
 
 /** False if a scene of that map is there, which is left as it is. */

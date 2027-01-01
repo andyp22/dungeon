@@ -343,8 +343,8 @@ describe('the maps of the book that a game runs', () => {
   const mill = (shown: Partial<NonNullable<BookMap['shown']>>): BookMap => ({ ...MILL, shown: { ...MILL.shown!, ...shown } });
   const ID = `book:${'a'.repeat(16)}`;
   const picture = png(1_440, 700, [pngChunk('tEXt', 'note\0the old mill')]);
-  const library = ({ maps = [MILL], files = { [FILE]: picture }, data, own, log }: { maps?: BookMap[]; files?: Record<string, Buffer>; data?: string; own?: Record<string, object | Buffer>; log?: (line: string) => void } = {}) =>
-    createMaps({ folder: folder(own), bookFolder: folder(files), foundryData: data, ...(log && { log }) }).forGame({ book: () => Promise.resolve(maps) });
+  const library = ({ maps = [MILL], files = { [FILE]: picture }, data, own, log, kept }: { maps?: BookMap[]; files?: Record<string, Buffer>; kept?: string; data?: string; own?: Record<string, object | Buffer>; log?: (line: string) => void } = {}) =>
+    createMaps({ folder: folder(own), bookFolder: folder(files), keptFolder: kept, foundryData: data, ...(log && { log }) }).forGame({ book: () => Promise.resolve(maps) });
 
   it('are not offered as an earlier version left them, which could guess the scale', async () => {
     const maps = library({ maps: [mill({ use: undefined })] });
@@ -470,6 +470,69 @@ describe('the maps of the book that a game runs', () => {
       const first = await file({});
       expect(await file({ known: { ...PREPARED.known, map: { ...PREPARED.known.map, rooms: [] }, book: { file: 'x', from: 1, to: 1 } } })).toBe(first);
       expect(await file({ scene: { ...PREPARED.scene, walls: [] } })).not.toBe(first);
+    });
+
+    it('keep the scene that they had before maps could have tiles and sounds', async () => {
+      const nameFor = vi.fn(names());
+      await library({ maps: [prepared()], files, data: foundry() }).scene(ID, nameFor);
+      expect(nameFor.mock.calls.map(([hash]) => hash)).toEqual(['11477e16b6225afbf3acce334df6eaabd983a8efa00daaa39e9ee62b7419c10a']);
+    });
+
+    describe('with tiles and sounds', () => {
+      const [ROOF, FIRE, BROOK] = [`${'1'.repeat(64)}.svg`, `${'2'.repeat(64)}.webm`, `${'3'.repeat(64)}.webm`];
+      const place = { x: 10, y: 20, width: 100, height: 50 };
+      const sound = { x: 10, y: 20, radius: 30, volume: 0.5 };
+      const WITH: Prepared = { ...PREPARED, scene: { ...PREPARED.scene, tiles: [{ file: ROOF, ...place, elevation: 20 }, { file: FIRE, ...place }, { file: ROOF, ...place }], sounds: [{ file: BROOK, ...sound }] } };
+      const keptFiles = { [ROOF]: 'roof', [FIRE]: 'fire', [BROOK]: 'brook' };
+      const show = async ({ map = WITH, kept = folder(keptFiles), data = foundry(), nameFor = names(), log }: { map?: Prepared; kept?: string | undefined; data?: string; nameFor?: ReturnType<typeof names>; log?: (line: string) => void } = {}) =>
+        mapSceneSchema.parse(await library({ maps: [prepared({ prepared: map })], files, data, kept, ...(log && { log }) }).scene(ID, nameFor));
+
+      it('have their files in Foundry under random names, each the same every time', async () => {
+        const [data, nameFor] = [foundry(), names()];
+        const scene = await show({ data, nameFor });
+        expect(scene.tiles).toEqual([{ file: expect.stringMatching(/^0{31}\d\.svg$/) as string, ...place, elevation: 20 }, { file: expect.stringMatching(/\.webm$/) as string, ...place }, { file: scene.tiles?.[0]?.file, ...place }]);
+        expect(scene.sounds).toEqual([{ file: expect.stringMatching(/\.webm$/) as string, ...sound }]);
+        const [roof, fire, brook] = [scene.tiles![0]!.file, scene.tiles![1]!.file, scene.sounds![0]!.file];
+        expect(copies(data)).toEqual([scene.file, roof, fire, brook].sort());
+        const at = (file: string) => readFileSync(join(data, 'Data', 'assets', 'claude-dungeon-master', 'maps', file), 'utf8');
+        expect([roof, fire, brook].map(at)).toEqual(['roof', 'fire', 'brook']);
+        expect(JSON.stringify(scene)).not.toMatch(/1{64}|2{64}|3{64}/);
+        expect(await show({ data, nameFor })).toEqual(scene);
+      });
+
+      it('are another scene when a tile changed, which has the same files', async () => {
+        const nameFor = names();
+        const first = await show({ nameFor });
+        const next = await show({ nameFor, map: { ...WITH, scene: { ...WITH.scene, tiles: [{ file: ROOF, ...place, x: 11 }] } } });
+        expect(next.file).not.toBe(first.file);
+        expect(next.tiles?.[0]?.file).toBe(first.tiles?.[0]?.file);
+      });
+
+      it('have another name for a file of another kind with the same in it', async () => {
+        const both = { [`${'4'.repeat(64)}.mp4`]: 'x', [`${'4'.repeat(64)}.m4a`]: 'x' };
+        const scene = await show({ kept: folder(both), map: { ...WITH, scene: { ...WITH.scene, tiles: [{ file: `${'4'.repeat(64)}.mp4`, ...place }], sounds: [{ file: `${'4'.repeat(64)}.m4a`, ...sound }] } } });
+        expect([scene.tiles?.[0]?.file, scene.sounds?.[0]?.file].map((file) => file?.split('.')[1])).toEqual(['mp4', 'm4a']);
+      });
+
+      it('are shown without those whose file is gone, which is said, and whole again once it is back', async () => {
+        const [nameFor, log] = [names(), vi.fn()];
+        const without = await show({ nameFor, log, kept: folder({ [ROOF]: 'roof' }) });
+        expect(without.tiles).toHaveLength(2);
+        expect(without).not.toHaveProperty('sounds');
+        expect(log.mock.calls).toEqual([[expect.stringMatching(/^2 files .*maps:collect/)]]);
+        expect((await show({ nameFor })).file).not.toBe(without.file);
+      });
+
+      it('are shown without them if it is not known where they are kept', async () => {
+        const scene = await show({ kept: undefined, map: WITH, log: vi.fn() });
+        expect(scene).toHaveProperty('tiles');
+        const maps = createMaps({ folder: folder(), bookFolder: folder(files), foundryData: foundry() }).forGame({ book: () => Promise.resolve([prepared({ prepared: WITH })]) });
+        expect(await maps.scene(ID, names())).not.toHaveProperty('tiles');
+      });
+
+      it.each([`../${ROOF}`, 'roof.svg', `${'1'.repeat(64)}.html`, `${'1'.repeat(32)}.svg`])('are never shown with a file by a name that no command gave: %s', async (file) => {
+        await expect(show({ map: { ...WITH, scene: { ...WITH.scene, tiles: [{ file, ...place }] } } })).rejects.toThrow(MapProblem);
+      });
     });
 
     it('are not shown if there is more in the scene than a map has', async () => {

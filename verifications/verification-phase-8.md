@@ -81,11 +81,16 @@ Before you begin, close Foundry, set `FOUNDRY_APP_PATH` in `.env` (the folder Fo
 - [ ] Draw the walls, doors and lights, and at least one secret door if the map has one. Terrain Walls as a closed ring are for what is seen from outside but not past, such as a building or a pillar.
 - [ ] Put a label into every room, `-` into corridors, and `start` where the party arrives. Letters that mark a thing inside a room, such as a lever or a statue, need none.
 - [ ] If the book has one number in several places of the map, write it in each. When you collect, the map should be taken, with the remark that this room is in so many places. They are one room for the DM.
+- [ ] Mark one or two places with Region Controls, such as `2A Tables`, and one with a note. If the map has stairs to another floor, name the region there like `2A Stairs to 2C`, with the labels of your own rooms. Leave one region with the name that Foundry gave it.
+- [ ] Add two tiles with pictures that come with Foundry, such as `icons/svg/barrel.svg`, and hide one of them. Add a sound with a radius that reaches into a room, and another that you switch off with a right-click.
 - [ ] Add the pages to the name of the scene, such as `Map 12 p71-79`, or `ready` if the book has no text on it. Then close Foundry.
 
 **Collect it**
 
 - [ ] Run `npm run maps:collect -- "<name of the adventure>"`. It should say "Map 12: taken" with the number of rooms that you labelled, or what is wrong, by number, label or square only. Is each message clear enough to know what to do? If not, note it.
+- [ ] It should say that one region without a name was not taken, and nothing of the others. If you take the label `start` away and name a region `Main entrance`, it should say that the party arrives there. That also holds if it lies outside on the ground before a door. If it is smaller than 4 squares there and touches the door, it should say that the party arrives behind that door.
+- [ ] It should say that 1 tile is not taken, as it is hidden, and that 1 sound is not taken, as it is switched off. It should name no file.
+- [ ] With labels such as `2A` and `2B`, it should name only numbers that go with these, such as 2C, and none that another map you prepared has.
 - [ ] Put right what it says, and run it again until the map is taken. In Foundry, everything should still be as you drew it.
 - [ ] There should be a file `data/prepared-maps/map-12.json`, the backup of your work.
 - [ ] Run `npm run maps:prepare` for map 12 again. It should say that it is already there, and change nothing in it.
@@ -94,6 +99,7 @@ Before you begin, close Foundry, set `FOUNDRY_APP_PATH` in `.env` (the folder Fo
 
 - [ ] With Foundry closed, run `npm run maps:review -- "<name of the adventure>" --maps=12`. Then open the world "Maps to check (disposable)" and join as Checker, with the password that the command printed. Press the space bar if the game is paused. Join as Player in a private window.
 - [ ] As Player, walk Tester along the walls and through the doors. Walls and lights should be where you drew them, and doors should open.
+- [ ] The tile that you did not hide should lie where you put it, and the other should be nowhere. Near the sound you should hear it, and not the one that you switched off. Click into the page first: browsers play nothing before that.
 - [ ] Go to the place of the secret door as Player. It should be plain wall: no icon, no gap, and no light or sight through it.
 - [ ] Close Foundry. `npm run maps:review -- --remove` takes that world away. Your own world with the prepared maps should still be there.
 
@@ -101,8 +107,11 @@ Before you begin, close Foundry, set `FOUNDRY_APP_PATH` in `.env` (the folder Fo
 
 - [ ] Start Foundry with the world in which you play the book, run `npm start` and join as your Player user. Ask as a private note: `/w [Dungeon Master] For a test, take us to the place of map 12 and show me its map.` If the DM does not know which that is, name the place in your own words.
 - [ ] The party should stand where you put `start`, and you should see only what your character could see.
+- [ ] Your tile and your sound should be there too.
 - [ ] Walk into a room and ask what you see. The DM should describe that very room as the book has it, and should know which one you are in without being told.
 - [ ] Go into another room and do the same. Those who are in the room should be put there, and not next door.
+- [ ] Ask who is at a place that you marked, or have your character go there. The DM should know where that is. Nothing of your regions and notes should be seen on the map, and the DM should not read their names or texts out to you.
+- [ ] If you prepared two floors, take the stairs between them. The DM should show the other map and put the party at the stairs there. If the other floor is not prepared, it should go on without a map, or with a picture.
 - [ ] Until you find it, nothing on the map or in what the DM says should tell of the secret door. Search for it. When it is found, an ordinary door should appear there and open. If you drew it locked, it should be locked.
 - [ ] Ask for a map of the book that you did not prepare. It should be only a picture to look at, with nobody on it.
 

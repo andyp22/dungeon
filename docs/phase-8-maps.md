@@ -1,6 +1,6 @@
 # Phase 8, step 6b: a book's maps, prepared by the user in Foundry
 
-*Approved by the user on 2026-12-31. It takes the place of the plan of 2026-12-30, in which the service made the walls (see "What came before" at the end). Status: steps 1 to 6 are built, and the guide of step 9 is in the README. Tried in the real Foundry with made-up walls and labels. The trial (step 7) is with the user: map 12, which has no original with numbers, and map 373, which has one. Step 8 waits for it.*
+*Approved by the user on 2026-12-31. It takes the place of the plan of 2026-12-30, in which the service made the walls (see "What came before" at the end). Status: steps 1 to 6 are built, and the guide of step 9 is in the README. The user prepared the first map, number 360, on 2027-01-01, and `maps:collect` took it. What came of that is step 6c, which is built. The trial in play (step 7) is still to come, and step 8 waits for it.*
 
 Maps are named here by their number in the database, so that nothing is given away.
 
@@ -62,10 +62,33 @@ Each step test first, on made-up maps; build and verifier agents for application
 8. **Take out what is not needed any more**, only after the trial works: `adventure:maps --walls` and the code behind it (`walls-run.ts`, `floor-plan.ts`, most of `walls.ts`), and `walls` in the corrections file. The answers that were paid for stay in the database. `maps:review` stays, as the way to see a prepared map as a player would.
 9. **Documents.** `README.md`: the whole process from start to finish, as a guide to follow for each map (prepare, draw in Foundry, label the rooms, name the scene, collect, fix what the check says, look at it as a player, play), with both commands, the labels, the scene names, what each message of the check means and what to do about it, how to change a map later, and how to get a scene back from its backup. The old text on generated walls and review rounds goes with step 8. The README is written along with steps 3 to 6, so that the guide is there for the trial with map 12, and is put right after it. `.env.example` (`FOUNDRY_APP_PATH` is needed), and the checklist.
 
+## Step 6c: what else the user puts in a scene
+
+Decided by the user on 2027-01-01, after the first map was taken: they had marked places with **regions** and named them. So regions, notes, sounds and tiles are taken too, and a floor that the import had left out is added.
+
+**Regions and notes are places, and for the DM alone.** They stay in the service; Foundry and players are never sent them.
+
+- A region's name is its text. Its squares are those whose middle lies in its shapes, without the holes. A region without a name is left out, with a remark.
+- A note is a place of one square. Its text is its own label, or else the name of its journal entry, with the plain text of its page (at most 1,000 characters).
+- A label of a room at the front (`2A Tables`) ties it to that room. Without one it is in the room in which it lies. The name is given to the DM as it was written.
+- `to` and a label at the end (`2A Stairs to 2C`) makes it a way to that room: on this map if the label is there, else on another prepared map of the same adventure, one that is linked to the same pages first. `read_scene` and `show_scene` give the id of that map and the square at which one comes out: the region there that leads back, or else the middle of the room. Without such a map the DM is told that there is none yet.
+- The party arrives at the label `start`; without one at a region called `start`, then `main entrance`, then the only one with `entrance` in its name. It can lie outside, before a door that is no more than 6 steps away. The command says which it took.
+- `read_scene` tells for each creature in which of these places it stands.
+
+**Tiles and sounds are for players**, so what is hidden in Foundry is not taken, with a remark, and the DM cannot bring it out later.
+
+- Their files are copied under random names, as the pictures of maps are, as a path can tell what something is. `maps:collect` keeps its own copy, so that a file that is moved later does no harm.
+- Only files of the user's Foundry (its data folder or those that come with it), never an address on the internet. Pictures: png, jpg, webp, svg, gif, avif. Videos as tiles: webm, mp4. Sounds: mp3, ogg, wav, flac, m4a, webm, opus. Anything else is left out with a remark.
+- No names, flags or macros of them are sent.
+
+**Numbers without a label** are said only for the numbers of this map: with 2A and 2B on it, 2C is said and 4D is not. Those that another prepared map has, or to which a region leads, are not said. The rest are said as possibly on another map.
+
+**The floor that was left out** was 952 pixels long, and the import took pictures from 1,000. It takes them from 900. `adventure:maps --page=<n>` has the model look at one page of the book only, so that a missing map does not cost a look at every other new picture. Its marks could not be painted over well by code, so the file with corrections can also say from where a part is to be copied (`copies`), and that the marks by hand take the place of the model's (`instead`), after which the map is checked anew. The 7 maps that were not made fit before can be put right in the same way.
+
 ## Not in this step
 
 - The 7 maps with DM marks still on them stay out. They can be painted over by hand later.
-- Sounds, tiles, regions and notes of the user's scenes.
+- Tokens, templates, weather, music and drawings without text in the user's scenes.
 - Your own maps in `data/maps/` and maps the DM draws: unchanged.
 - Monsters and guides of the book (phase 8, steps 7 to 9).
 

@@ -2,7 +2,7 @@
 import { draw, summarise, toScene, type RoomsSummary } from '@dungeon/mapgen';
 import { MAPS_FOLDER, type MapScene, mapFileSchema } from '@dungeon/shared';
 import { createHash, randomUUID } from 'node:crypto';
-import { mkdir, readdir, rename, rm, stat, writeFile } from 'node:fs/promises';
+import { mkdir, readFile, readdir, rename, rm, stat, writeFile } from 'node:fs/promises';
 import { extname, join } from 'node:path';
 import type { BookMap, DrawnMap, MapWish } from '../db/store';
 import { bookId, drawnId, paintedId } from '../db/store';
@@ -136,12 +136,14 @@ async function filesIn(root: string, under = '', depth = 0): Promise<string[]> {
   return found;
 }
 
-export function createMaps({ folder, paintedFolder, bookFolder, foundryData, log = () => {} }: {
+export function createMaps({ folder, paintedFolder, bookFolder, keptFolder, foundryData, log = () => {} }: {
   folder: string;
   /** Where the painted maps are. */
   paintedFolder?: string | undefined;
   /** Where the copies of the pictures of the imported adventures are. */
   bookFolder?: string | undefined;
+  /** Where `maps:collect` keeps the files of the tiles and sounds of prepared maps. */
+  keptFolder?: string | undefined;
   /** The Foundry user data folder, the one that holds `Data` and `Config`. */
   foundryData?: string | undefined;
   log?: (message: string) => void;
@@ -247,6 +249,37 @@ export function createMaps({ folder, paintedFolder, bookFolder, foundryData, log
       await rm(partial, { force: true }).catch(() => {});
       throw new MapProblem(`The map could not be copied into Foundry's data folder (${code(error) ?? 'unknown error'})`);
     }
+  }
+
+  /**
+   * The scene without the tiles and sounds whose file is gone: a map is as good to play on without them. It is named as it is
+   * then, so that it is another scene, and whole, once they are back.
+   */
+  async function withFiles(scene: MapData['scene']): Promise<MapData['scene']> {
+    const { tiles = [], sounds = [], ...rest } = scene;
+    if (!tiles.length && !sounds.length) return scene;
+    const gone = new Set<string>();
+    for (const file of new Set([...tiles, ...sounds].map((each) => each.file))) {
+      if (!keptFolder || !(await stat(join(keptFolder, file)).catch(() => null))?.isFile()) gone.add(file);
+    }
+    if (!gone.size) return scene;
+    log(`${gone.size} file${gone.size === 1 ? '' : 's'} of the tiles and sounds of a map ${gone.size === 1 ? 'is' : 'are'} gone, so it is shown without them. npm run maps:collect takes them anew`);
+    const there = <Part extends { file: string }>(parts: Part[]) => parts.filter(({ file }) => !gone.has(file));
+    const [withTiles, withSounds] = [there(tiles), there(sounds)];
+    return { ...rest, ...(withTiles.length && { tiles: withTiles }), ...(withSounds.length && { sounds: withSounds }) };
+  }
+
+  /** Copies the files of its tiles and sounds into Foundry's data folder, and gives the scene with the names of the copies. */
+  async function publishFiles({ tiles, sounds, ...scene }: MapData['scene'], nameFor: NameFor): Promise<MapData['scene']> {
+    const names = new Map<string, string>();
+    for (const file of new Set([...(tiles ?? []), ...(sounds ?? [])].map((each) => each.file))) {
+      // With its kind: what is in a video and in a sound can be the same, and only one of them may be called so.
+      const name = await nameFor(createHash('sha256').update(file).digest('hex'), extname(file).slice(1));
+      await publish(name, () => readFile(join(keptFolder ?? '', file)));
+      names.set(file, name);
+    }
+    const named = <Part extends { file: string }>(parts: Part[]) => parts.map((part) => ({ ...part, file: names.get(part.file) ?? '' }));
+    return { ...scene, ...(tiles && { tiles: named(tiles) }), ...(sounds && { sounds: named(sounds) }) };
   }
 
   /** The painted maps of a game that have their file here. */
@@ -378,16 +411,17 @@ export function createMaps({ folder, paintedFolder, bookFolder, foundryData, log
           log(`A map could not be shown: its file cannot be used. ${found.remedy}`);
           throw new MapProblem(`That map cannot be used: ${why(error)}`);
         }
-        const { image, picture, scene, book: ofBook } = map;
+        const { image, picture, book: ofBook } = map;
+        const scene = await withFiles(map.scene);
         // The same map has the same name, and so its scene is made once. One that is changed gets another.
         const file = await nameFor(createHash('sha256').update(JSON.stringify(scene)).update(image).digest('hex'), picture.kind, ...(ofBook ? [ofBook] : []));
         try {
           await publish(file, image);
+          return { file, ...(await publishFiles(scene, nameFor)) };
         } catch (error) {
           if (error instanceof MapProblem) log(`A map could not be shown. ${error.message}`);
           throw error;
         }
-        return { file, ...scene };
       },
 
       async check() {

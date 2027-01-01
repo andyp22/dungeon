@@ -4,13 +4,13 @@ import { MAP_LIMITS } from '@dungeon/shared';
 import { z } from 'zod';
 import { kindOf, nothing } from './failure';
 import { marksSchema } from './look';
-import type { Marks } from './paint-out';
+import type { HandMarks } from './paint-out';
 import type { Grid } from './picture';
 
 /** All of it in thousandths of the part of the picture that is the map. */
 export interface Correction {
   /** What is painted over before the marks that the model finds. Without any, what was given before is taken away. Not there: that stays. */
-  marks?: Marks | undefined;
+  marks?: HandMarks | undefined;
   /** In place of the measured one. All three of the width, so that it does not depend on how large the picture is. */
   grid?: Grid | undefined;
   /** How many feet a square of it is, in place of what the model read. */
@@ -32,8 +32,18 @@ const MOST_FEET = 1_056_000;
 
 const hashSchema = z.string().regex(/^[a-f0-9]{64}$/);
 
+const place = z.number().min(0).max(1_000);
+const size = z.number().positive().max(1_000);
+const copySchema = z
+  .strictObject({ x: place, y: place, width: size, height: size, from: z.strictObject({ x: place, y: place }) })
+  .refine(({ x, y, width, height, from }) => Math.max(x, from.x) + width <= 1_000 && Math.max(y, from.y) + height <= 1_000);
+
 const correctionSchema = z.strictObject({
-  marks: marksSchema.partial().transform(({ circles = [], rects = [], lines = [] }) => ({ circles, rects, lines })).optional(),
+  marks: marksSchema
+    .partial()
+    .extend({ copies: z.array(copySchema).max(100).optional(), instead: z.literal(true).optional() })
+    .transform(({ circles = [], rects = [], lines = [], copies, instead }) => ({ circles, rects, lines, ...(copies?.length && { copies }), ...(instead && { instead }) }))
+    .optional(),
   grid: z.strictObject({ size: z.number().min(LEAST_SQUARE), x: z.number().min(0), y: z.number().min(0) }).refine(({ size, x, y }) => x < size && y < size).optional(),
   feet: z.number().min(1).max(MOST_FEET).optional(),
   use: z.literal('picture').optional(),

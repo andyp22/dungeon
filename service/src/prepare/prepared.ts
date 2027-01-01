@@ -2,6 +2,7 @@
 import type { MapScene } from '@dungeon/shared';
 import { createHash } from 'node:crypto';
 import type { KnownOfMap } from '../maps/book-walls';
+import type { PlaceOfMap } from './places';
 import type { RoomsOfMap } from './rooms';
 
 /** Where the book tells of the rooms. The section is found anew each time, as a new import may cut the sections in another way. */
@@ -22,6 +23,8 @@ export interface Prepared {
   known: {
     secretDoors: KnownOfMap['secretDoors'];
     map: RoomsOfMap;
+    /** What the user marked with regions and notes. Not there on a map that was taken before these were. */
+    places?: PlaceOfMap[];
     /** Not there if the book has no text on it. */
     book?: PagesOfMap;
   };
@@ -34,7 +37,7 @@ export function sceneOf({ scene, known: { map: { start } } }: Prepared): Prepare
 
 /** What only the DM may know of that scene. */
 export function knownOf(prepared: Prepared): KnownOfMap {
-  const { file, scene: { gridSize }, known: { secretDoors, map, book } } = prepared;
+  const { file, scene: { gridSize }, known: { secretDoors, map, places, book } } = prepared;
   const of = createHash('sha256').update(JSON.stringify([file, sceneOf(prepared)])).digest('hex');
-  return { secretDoors, rooms: map.rooms.map(({ label, middle }) => ({ label, middle })), prepared: { of, gridSize, map, ...(book && { book }) } };
+  return { secretDoors, rooms: map.rooms.map(({ label, middle }) => ({ label, middle })), prepared: { of, gridSize, map, ...(places?.length && { places }), ...(book && { book }) } };
 }

@@ -1,6 +1,6 @@
 import { type Canvas, createCanvas, loadImage } from '@napi-rs/canvas';
 import { describe, expect, it } from 'vitest';
-import { type Marks, joined, paintOut } from './paint-out';
+import { type Marks, copyParts, joined, paintOut } from './paint-out';
 import { resized } from './picture';
 import { testMap, testScan } from './test-map';
 
@@ -33,6 +33,23 @@ function plain(width = 1_200, height = 800): Canvas {
   for (let y = 0; y < height; y += 60) ctx.fillRect(0, y, width, 2);
   return canvas;
 }
+
+describe('copying parts of a map over others', () => {
+  it('goes in the order that was given, each from the picture as it is by then', () => {
+    const canvas = createCanvas(100, 50);
+    const ctx = canvas.getContext('2d');
+    for (const [x, color] of [[0, '#f00'], [50, '#00f']] as const) {
+      ctx.fillStyle = color;
+      ctx.fillRect(x, 0, 50, 50);
+    }
+    copyParts(canvas, [
+      { x: 100, y: 0, width: 100, height: 400, from: { x: 600, y: 0 } },
+      { x: 300, y: 400, width: 100, height: 400, from: { x: 100, y: 0 } },
+    ]);
+    const at = (x: number, y: number) => [...ctx.getImageData(x, y, 1, 1).data].slice(0, 3);
+    expect([at(10, 0), at(19, 19), at(9, 0), at(20, 0), at(10, 20), at(30, 20), at(39, 39), at(30, 19)]).toEqual([[0, 0, 255], [0, 0, 255], [255, 0, 0], [255, 0, 0], [255, 0, 0], [0, 0, 255], [0, 0, 255], [255, 0, 0]]);
+  });
+});
 
 describe('painting marks out', () => {
   it('leaves nothing of numbers, a legend and a dashed line, and has the grid go on through them', async () => {

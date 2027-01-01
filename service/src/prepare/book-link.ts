@@ -3,6 +3,7 @@
 import { LIMITS, pagesOf } from '@dungeon/shared';
 import type { BookSection } from '../adventure/reading';
 import type { Finding } from './findings';
+import type { PagesOfMap } from './prepared';
 import { labelKey } from './rooms';
 import type { Pages } from './scene-name';
 
@@ -171,8 +172,11 @@ function sectionsFor(sections: readonly BookSection[], { from, to, file }: BookP
   return wrong === undefined ? { file: found.file, own } : { problem: { kind: 'no page', page: wrong } };
 }
 
-/** `labels` are those of the rooms. The place of each is found anew whenever it is needed: a new import may cut the sections differently, so only the file and the pages are to be stored. */
-export function linkRooms(sections: readonly BookSection[], pages: BookPages, labels: readonly string[], { pages: last }: { pages?: number } = {}): { file?: string; places: PlaceInBook[]; findings: Finding[] } {
+/** Whether both tell of the same place, or may do so: one without pages may be of any, and a room can begin at the foot of the page before. */
+export const mayShare = (one: PagesOfMap | undefined, other: PagesOfMap | undefined): boolean => !one || !other || (one.file === other.file && one.from <= other.to + 1 && other.from <= one.to + 1);
+
+/** `labels` are those of the rooms. The place of each is found anew whenever it is needed: a new import may cut the sections differently, so only the file and the pages are to be stored. `elsewhere` are labels of rooms that are known to be on other maps. */
+export function linkRooms(sections: readonly BookSection[], pages: BookPages, labels: readonly string[], { pages: last, elsewhere = [] }: { pages?: number; elsewhere?: readonly string[] } = {}): { file?: string; places: PlaceInBook[]; findings: Finding[] } {
   const chosen = sectionsFor(sections, pages, last);
   if ('problem' in chosen) return { places: [], findings: [chosen.problem] };
   const { inPages, headings, inSequence } = findHeadings(chosen.own, pages);
@@ -195,8 +199,11 @@ export function linkRooms(sections: readonly BookSection[], pages: BookPages, la
     return { label, ...(headed(wholeOf(key)) ?? (inPages[0] && place(inPages[0]))), exact: false };
   });
 
-  const known = new Set(labels.map(keyOf).flatMap((key) => [key, wholeOf(key)]));
-  const numbers = [...new Set(inSequence.map(({ key }) => key))].filter((key) => !known.has(key)).map((key) => key.toUpperCase());
+  const known = new Set([...labels.map(keyOf).flatMap((key) => [key, wholeOf(key)]), ...elsewhere.map(keyOf)]);
+  // With 2A and 2B on a map, 2C may be missing there, and 4D is of another. The same goes for letters that stand before.
+  const groupOf = (key: string) => (/^([a-z]+)\d/.exec(key) ?? /^(\d+)/.exec(key))?.[1];
+  const groups = labels.some((label) => /^(?:\d+[a-z]|[a-z]{1,2}\d+[a-z]?)$/.test(labelKey(label).replace(/\s/g, ''))) ? new Set(labels.map((label) => groupOf(keyOf(label)))) : undefined;
+  const numbers = [...new Set(inSequence.map(({ key }) => key))].filter((key) => !known.has(key) && (!groups || groups.has(groupOf(key)))).map((key) => key.toUpperCase());
   const lost = places.filter(({ exact }) => !exact).map(({ label }) => label);
   return {
     file: chosen.file,

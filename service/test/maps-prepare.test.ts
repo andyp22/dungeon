@@ -1,4 +1,4 @@
-import { existsSync, mkdirSync, mkdtempSync, readFileSync, readdirSync, rmSync, writeFileSync } from 'node:fs';
+import { existsSync, mkdirSync, mkdtempSync, readFileSync, readdirSync, rmSync, utimesSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { MODULE_ID } from '@dungeon/shared';
@@ -13,7 +13,7 @@ import { loadTestDatabaseUrl } from '../src/config';
 import { adventureStore } from '../src/db/adventures';
 import { holdAlone } from '../src/db/lock';
 import { migrateDatabase } from '../src/db/migrate';
-import { type MadeFrom, madeFrom } from '../src/prepare/from-foundry';
+import { type MadeFrom, type NoteTexts, madeFrom } from '../src/prepare/from-foundry';
 import { sceneData } from '../src/prepare/in-page';
 import { runCollect } from '../src/prepare/collect';
 import { runPrepare } from '../src/prepare/run';
@@ -33,12 +33,15 @@ beforeAll(async () => {
 });
 afterAll(() => connection.close());
 
+/** What the journal has for the notes of any scene. */
+let journal: NoteTexts = {};
 type Scene = Record<string, unknown> & { _id: string; name: string; walls: object[]; lights: object[]; drawings: object[]; tiles: object[] };
 /** What the world holds. It outlives each run, as that of Foundry does. */
 let scenes: Scene[];
 const store = () => adventureStore(connection.db);
 const adventure = async () => (await store().find('SECRET Tale'))!;
 
+const SVG = '<svg xmlns="http://www.w3.org/2000/svg"/>';
 const BOOK = Buffer.from('book');
 beforeEach(async () => {
   root = mkdtempSync(join(tmpdir(), 'prepare-'));
@@ -50,6 +53,7 @@ beforeEach(async () => {
   writeFileSync(join(root, 'app', 'package.json'), '{"release":{"generation":13,"build":351}}');
   writeFileSync(join(folder, 'book.pdf'), BOOK);
   scenes = [];
+  journal = {};
   await connection.db.execute(sql`truncate adventures cascade`);
   await store().replace('SECRET Tale', [
     {
@@ -116,7 +120,10 @@ async function run(command: typeof runPrepare, argv: string[], { isOpen, fails, 
           scenes.push({ ...asFoundry(data), _id: `scene${scenes.length}` });
           return Promise.resolve(true);
         },
-        read: (id: string) => Promise.resolve(scenes.find(({ _id }) => _id === id) ?? null),
+        read: (id: string) => {
+          const scene = scenes.find(({ _id }) => _id === id);
+          return Promise.resolve(scene ? { scene, notes: journal } : null);
+        },
         close: () => {
           done.push('close');
           return Promise.resolve();
@@ -348,6 +355,122 @@ describe('npm run maps:collect', () => {
     expect(JSON.stringify(prepared.scene)).not.toMatch(/secret|label|start|book/i);
     expect(existsSync(join(kept, `map-${number}.json`))).toBe(true);
     expect(existsSync(join(kept, `map-${other}.json`))).toBe(false);
+  });
+
+  const region = (name: string, x: number, y: number, width: number, height: number) => ({ _id: name, name, shapes: [{ type: 'rectangle', hole: false, x, y, width, height, rotation: 0 }] });
+
+  it('takes the places that are marked with regions and notes, for the DM alone, and begins at one of them', async () => {
+    journal = { n1: { name: 'SECRET journal', text: '<p>SECRET words</p>' } };
+    drawOn(number, ' ready', {
+      ...ROOMS, drawings: ROOMS.drawings.slice(0, 2), notes: [{ _id: 'n1', x: 250, y: 250, text: null }],
+      regions: [region('1 Tables', 300, 300, 200, 100), region('Hatch to 7 and 8', 300, 300, 100, 100), region('Main entrance', 1_000, 400, 100, 100), region('Region', 0, 0, 100, 100), { _id: 'odd', name: 'odd', shapes: 7 }],
+    });
+    const before = JSON.stringify(scenes);
+    const { code, lines } = await run(runCollect, [TALE]);
+    expect(code).toBe(0);
+    expect(lines).toEqual(expect.arrayContaining([`Map ${number}: the party arrives behind the door beside the region "Main entrance", as that lies outside of the rooms. If that is wrong, write the label start where it arrives.`, `Map ${number}: "Hatch to 7 and 8" names more than one room to which it leads, and only one is understood. Draw a region for each.`, `Map ${number}: these are not taken: 1 region without a name, 1 region that is not known here.`]));
+    expect(JSON.stringify(scenes)).toBe(before);
+    const { scene, known } = (await preparedOf(MAP))!;
+    expect(known.places).toEqual([{ name: '1 Tables', squares: [63, 2] }, { name: 'Hatch to 7 and 8', squares: [63, 1] }, { name: 'Main entrance', squares: [90, 1] }, { name: 'SECRET journal', text: 'SECRET words', squares: [42, 1] }]);
+    // The region lies outside of the door, and the room begins behind it.
+    expect(known.map.start).toEqual({ col: 9, row: 4 });
+    expect(JSON.stringify(scene)).not.toMatch(/Tables|entrance|SECRET/i);
+    // The backup is the scene alone, as Foundry imports it.
+    const backup = readFileSync(join(kept, `map-${number}.json`), 'utf8');
+    expect(JSON.parse(backup)).toMatchObject({ name: `Map ${number} ready`, notes: [{ _id: 'n1' }] });
+    expect(backup).not.toMatch(/SECRET (journal|words)/);
+  });
+
+  describe('with tiles and sounds', () => {
+    const tile = (src: string, more: object = {}) => ({ _id: 't', x: 300, y: 300, width: 100, height: 100, hidden: false, flags: {}, texture: { src }, ...more });
+    const sound = (path: string, more: object = {}) => ({ _id: 's', x: 300, y: 300, radius: 20, volume: 0.5, hidden: false, path, flags: {}, ...more });
+    const [ROOF, BROOK, OLD] = [`${hashOf(Buffer.from(SVG))}.svg`, `${hashOf(Buffer.from('OggS brook'))}.ogg`, `${'9'.repeat(64)}.webp`];
+    const filesOf = () => readdirSync(join(kept, 'files')).sort();
+    beforeEach(() => {
+      mkdirSync(join(root, 'UserData', 'Data', 'SECRET'));
+      mkdirSync(join(root, 'app', 'resources', 'app', 'public', 'icons'), { recursive: true });
+      writeFileSync(join(root, 'UserData', 'Data', 'SECRET', 'brook.ogg'), 'OggS brook');
+      writeFileSync(join(root, 'app', 'resources', 'app', 'public', 'icons', 'SECRET.svg'), SVG);
+    });
+    const draws = (more: object = {}) => drawOn(number, ' ready', { ...ROOMS, tiles: [tile('icons/SECRET.svg'), tile('SECRET/gone.png'), tile('icons/SECRET.svg', { hidden: true })], sounds: [sound('SECRET/brook.ogg'), sound('SECRET/gone.ogg'), sound('SECRET/lost.ogg')], ...more });
+
+    it('takes those that players may see and hear, keeps their files, and says what it left out', async () => {
+      draws();
+      const before = JSON.stringify(scenes);
+      const { code, lines } = await run(runCollect, [TALE]);
+      expect(code).toBe(0);
+      expect(lines.filter((line) => /tile|sound/.test(line))).toEqual([
+        `Map ${number}: 1 tile is not taken, as it is hidden.`, `Map ${number}: 1 tile is not taken, as its file is gone.`, `Map ${number}: 2 sounds are not taken, as their files are gone.`,
+      ]);
+      const { scene } = (await preparedOf(MAP))!;
+      expect(scene).toMatchObject({ tiles: [{ file: ROOF, x: 300, y: 300 }], sounds: [{ file: BROOK, radius: 20 }] });
+      expect(JSON.stringify(scene)).not.toMatch(/SECRET/);
+      expect(filesOf()).toEqual([ROOF, BROOK].sort());
+      expect(JSON.stringify(scenes)).toBe(before);
+    });
+
+    it('refuses only the map whose files cannot be copied, and keeps what was taken of it before', async () => {
+      draws({ tiles: [], sounds: [] });
+      await run(runCollect, [TALE]);
+      const before = await preparedOf(MAP);
+      draws();
+      drawOn(other, ' ready');
+      // No folder can be made where there is a file.
+      writeFileSync(join(kept, 'files'), 'x');
+      const { code, lines } = await run(runCollect, [TALE]);
+      expect(code).toBe(1);
+      expect(lines).toEqual(expect.arrayContaining([
+        `Map ${number}: the files of its tiles and sounds could not be copied to data/prepared-maps/files. Is the disk full?`, `Map ${number}: not taken until this is put right. What was taken of it before stays.`,
+        `Map ${other}: taken, with 2 rooms.`, '1 map taken, 1 not taken, 0 not finished.',
+      ]));
+      expect(await preparedOf(MAP)).toEqual(before);
+    });
+
+    it('removes old files that no map of any adventure uses, once all went well', async () => {
+      draws();
+      await run(runCollect, [TALE]);
+      const isOld = () => {
+        writeFileSync(join(kept, 'files', OLD), 'x');
+        for (const file of filesOf()) utimesSync(join(kept, 'files', file), new Date(0), new Date(0));
+      };
+      isOld();
+      // The roof is used only by a map of another adventure now.
+      await store().replace('Another Tale', [{ path: 'b.pdf', hash: 'h', pages: 1, role: 'book', sections: [] }]);
+      const another = (await store().find('Another Tale'))!;
+      const before = (await preparedOf(MAP))!;
+      await store().saveMap(another, { ...(await store().maps(await adventure())).find(({ hash }) => hash === hashOf(MAP))! });
+      await store().savePrepared(another, hashOf(MAP), { ...before, scene: { ...before.scene, sounds: [] } });
+      draws({ tiles: [] });
+      drawOn(other, ' p3-50');
+      expect((await run(runCollect, [TALE])).code).toBe(1);
+      expect(filesOf()).toEqual([ROOF, BROOK, OLD].sort());
+      drawOn(other, '');
+      expect((await run(runCollect, [TALE])).code).toBe(0);
+      expect(filesOf()).toEqual([ROOF, BROOK].sort());
+      draws({ tiles: [], sounds: [] });
+      await run(runCollect, [TALE]);
+      expect(filesOf()).toEqual([ROOF]);
+    });
+  });
+
+  it('says of the numbers in the pages only those that are of no other map', async () => {
+    const text = ['2A. The Hall', '2B. The Shrine', '2C. The Loft', '2D. The Attic', '2E. The Roof', '3A. The Well'].map((heading) => `${heading}\nIt is cold and dark in here, and nobody has swept the floor since the thaw, as the dust on the sill tells.`).join('\n');
+    await store().replace(TALE, [{ path: 'book.pdf', hash: hashOf(BOOK), pages: 9, role: 'book', sections: [{ title: 'Cellar', above: [], also: [], page: 3, lastPage: 5, text }] }]);
+    const rooms = (one: string, two: string) => ({ ...ROOMS, drawings: [label(one, 350, 350), label(two, 750, 350)] });
+    const said = (lines: string[], map: number) => lines.filter((line) => line.startsWith(`Map ${map}: the pages have`));
+    drawOn(number, ' p3-5', { ...rooms('2A', '2B'), regions: [region('2A stairs to 2D', 300, 300, 100, 100)] });
+    const alone = `Map ${number}: the pages have the numbers 2C and 2E, and no room here has them as its label. That is right if they are on another map.`;
+    expect(said((await run(runCollect, [TALE])).lines, number)).toEqual([alone]);
+    // One that is taken after it in the same run.
+    drawOn(other, ' p3-5', rooms('2C', 'loft'));
+    const both = (await run(runCollect, [TALE])).lines;
+    expect(said(both, number)).toEqual([`Map ${number}: the pages have the number 2E, and no room here has it as its label. That is right if it is on another map.`]);
+    expect(said(both, other)).toEqual([expect.stringContaining('the numbers 2D and 2E')]);
+    // One that was taken before.
+    expect(said((await run(runCollect, [TALE, `--maps=${number}`])).lines, number)).toEqual([expect.stringContaining('the number 2E,')]);
+    // One of other pages has rooms of its own by these numbers.
+    drawOn(other, ' p8-9', rooms('2C', 'loft'));
+    expect(said((await run(runCollect, [TALE])).lines, number)).toEqual([alone]);
   });
 
   it('says what is wrong, takes the others, and keeps what was taken before', async () => {

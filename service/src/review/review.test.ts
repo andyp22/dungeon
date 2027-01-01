@@ -7,7 +7,7 @@ import { afterEach, beforeEach, describe, expect, it } from 'vitest';
 import type { MapRow } from '../adventure/versions';
 import { createMaps } from '../maps/library';
 import type { Prepared } from '../prepare/prepared';
-import { type NumberedMap, asksOf, easyPassword, lookAtAll, makeScenes, placeFor, roomAround, shotsFolder } from './review';
+import { type NumberedMap, asksOf, easyPassword, isCopy, lookAtAll, makeScenes, placeFor, roomAround, shotsFolder } from './review';
 
 describe('what is asked for', () => {
   it('is an adventure and the numbers of its maps, each once', () => {
@@ -30,6 +30,13 @@ describe('what is asked for', () => {
     expect(shotsFolder(join(repo, 'data', 'shots'), repo)).toBe(join(repo, 'data', 'shots'));
     expect(shotsFolder(join(tmpdir(), 'repo-shots'), repo)).toBe(join(tmpdir(), 'repo-shots'));
   });
+});
+
+it.each([
+  ['png', true], ['svg', true], ['webm', true], ['opus', true], ['html', false],
+])('whether a copy that is called .%s in the database is one that may be removed: %s', (kind, is) => {
+  expect(isCopy(`${'a'.repeat(32)}.${kind}`)).toBe(is);
+  expect(isCopy(`../${'a'.repeat(32)}.${kind}`)).toBe(false);
 });
 
 type Walls = MapScene['walls'];
@@ -148,7 +155,7 @@ describe('making the scenes', () => {
     const made = await makeScenes({
       numbers,
       rows,
-      maps: createMaps({ folder: join(root, 'none'), bookFolder: join(root, 'book'), foundryData: join(root, 'foundry') }).forGame({ book }),
+      maps: createMaps({ folder: join(root, 'none'), bookFolder: join(root, 'book'), keptFolder: join(root, 'kept'), foundryData: join(root, 'foundry') }).forGame({ book }),
       nameFor: (hash, kind) => {
         if (!files.has(hash)) files.set(hash, `${String(files.size + 1).padStart(32, '0')}.${kind}`);
         return Promise.resolve(files.get(hash)!);
@@ -187,6 +194,18 @@ describe('making the scenes', () => {
     expect(made.map(({ number, sceneId }) => [number, sceneId])).toEqual([[34, expect.stringMatching(/^scene-/)], [7, expect.stringMatching(/^scene-/)]]);
     expect(made[0]).toMatchObject({ isFree: true });
     expect(made[1]?.isFree).toBeUndefined();
+  });
+
+  it('shows the tiles and sounds of a prepared map, and still knows where its rooms are', async () => {
+    const file = `${'4'.repeat(64)}.svg`;
+    mkdirSync(join(root, 'kept'));
+    writeFileSync(join(root, 'kept', file), 'roof');
+    const at = { col: 6, row: 7 };
+    const map = row(34, {}, [{ c: [0, 250, 500, 250], kind: 'wall' }], { map: { columns: 10, rows: 10, rooms: [{ label: 'SECRET', middle: at, squares: [50, 50] }], ways: [] } });
+    map.prepared!.scene.tiles = [{ file, x: 0, y: 0, width: 100, height: 100 }];
+    const { sent } = await run([34], new Map([[34, map]]));
+    expect(sent[0]?.args.map).toMatchObject({ tiles: [{ file: `${'2'.padStart(32, '0')}.svg`, width: 100 }] });
+    expect(sent[1]?.args).toMatchObject({ at });
   });
 
   it('says by number why a map is not there, and goes on', async () => {

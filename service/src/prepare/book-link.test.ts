@@ -99,6 +99,28 @@ describe('the place of a room in the book', () => {
   });
 });
 
+describe('the numbers that no room has', () => {
+  const FLOORS = [section(1, told('1. Porch', '2A. Hall', '2B. Loft', '2C. Attic', '3. Yard', '3A. Shed', '4D. Well'))];
+  const missing = (labels: string[], elsewhere: string[] = [], sections = FLOORS) => linkRooms(sections, { from: 1, to: 1 }, labels, { elsewhere }).findings.flatMap((finding) => (finding.kind === 'not labelled' ? finding.numbers : []));
+
+  it('are only those that belong with its labels, where these have letters', () => {
+    expect(missing(['2A', '2b'])).toEqual(['2C']);
+    expect(missing(['2A', '3'])).toEqual(['2B', '2C', '3A']);
+    expect(missing(['B1', 'B3'], [], [section(1, told('A1. Quay', 'A2. Pier', 'B1. Porch', 'B2. Hall', 'B3. Attic'))])).toEqual(['B2']);
+  });
+
+  it('are all where these are plain numbers or words', () => {
+    expect(missing(['1', '3'])).toEqual(['2A', '2B', '2C', '3A', '4D']);
+    expect(missing(['kitchen'])).toContain('4D');
+  });
+
+  it('are not those that are known from elsewhere', () => {
+    expect(missing(['2A'], ['2c', 'kitchen'])).toEqual(['2B']);
+    expect(missing(['1', '3'], ['2A', '4D'])).toEqual(['2B', '2C', '3A']);
+    expect(missing(['1'], ['2'], [section(1, told('B1. Porch', 'B2. Hall', 'B3. Attic'))])).toEqual(['B3']);
+  });
+});
+
 describe('the pages that the user gave', () => {
   const sections = [section(1, told('1. Porch')), section(2, WORDS, { lastPage: 4 }), section(1, told('1. Den'), { file: OTHER, role: 'document' })];
 

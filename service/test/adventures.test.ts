@@ -342,6 +342,33 @@ describe('the adventure of a game', () => {
       expect(await files()).toEqual([[painted.file, painted.file]]);
     });
 
+    it('gives what the DM may know of each prepared map of the book that is offered, to the game that runs it alone', async () => {
+      const other = { worldId: 'w', userId: 'other' } as const;
+      const places = [{ name: '1 Stairs to 2', squares: [3, 1], text: 'Steep.' }];
+      const marked: Prepared = { ...PREPARED, known: { ...PREPARED.known, places } };
+      const before = knownOf((await kept())!);
+      await store().savePrepared(await tale(), 'm1', marked);
+      await store().saveMap(await tale(), map('m2', { shown: SHOWN, clean: true }));
+      const saga = (await store().find('Saga'))!;
+      await store().saveMap(saga, map('m3', { shown: DRAWN_ON, clean: true }));
+      await store().savePrepared(saga, 'm3', PREPARED);
+      expect(await game().preparedMaps()).toEqual([]);
+      await startCampaign('Tale');
+      await startCampaign('Saga', other);
+      expect(await game().preparedMaps()).toEqual([{ hash: 'm1', also: ['m9'], known: marked.known }]);
+      expect((await game(other).preparedMaps()).map(({ hash }) => hash)).toEqual(['m3']);
+      expect(await game({ worldId: 'other', userId: 'u' }).preparedMaps()).toEqual([]);
+      // Of the scene it is told which of them it is, and the places come with it.
+      const scene = await game().mapFile('scene', 'webp', { map: 'm1', known: knownOf(marked) });
+      expect(await game().mapKnown(scene)).toMatchObject({ prepared: { hash: 'm1', places } });
+      // One that was taken before there were places gets them once it is taken again.
+      const old = await game().mapFile('old', 'webp', { map: 'm1', known: before });
+      expect(await game().mapKnown(old)).toMatchObject({ prepared: { places } });
+      // As with the maps that are offered: not while it may show a mark.
+      await store().saveMap(await tale(), map('m1', { shown: DRAWN_ON, clean: false }));
+      expect(await game().preparedMaps()).toEqual([]);
+    });
+
     it('tells the DM at once of rooms, pages and secret doors that were put right, but only on the scene that they are of', async () => {
       const labelled = (label: string, more: object = {}): Prepared => ({ ...PREPARED, known: { ...PREPARED.known, map: { ...PREPARED.known.map, rooms: [{ ...PREPARED.known.map.rooms[0]!, label }] }, book: { file: 'h1', from: 5, to: 6 } }, ...more });
       await startCampaign('Tale');

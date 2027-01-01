@@ -38,6 +38,8 @@ export interface Acting {
   look: Look;
   /** The sections of the imported adventure of this game, as they are now. */
   bookSections: GameStore['bookSections'];
+  /** What only the DM may know of the prepared maps of that adventure, as they are now. */
+  preparedMaps: GameStore['preparedMaps'];
 }
 
 export type Asked = {
@@ -52,7 +54,7 @@ export type Asked = {
 export type Look = <Name extends CommandName>(name: Name, args: CommandArgs<Name>) => Promise<CommandData<Name>>;
 
 /** What a tool may read of the records, all of the same game, and of the map library. */
-export type Records = Pick<GameStore, 'plan' | 'places' | 'bookSections'> & { maps: Pick<Maps, 'search' | 'has' | 'rooms' | 'about'> & Partial<Pick<Maps, 'known'>> };
+export type Records = Pick<GameStore, 'plan' | 'places' | 'bookSections'> & Partial<Pick<GameStore, 'preparedMaps'>> & { maps: Pick<Maps, 'search' | 'has' | 'rooms' | 'about'> & Partial<Pick<Maps, 'known'>> };
 
 /** The fields that name creatures, one or a list, and who may be named. They are found before the tool runs. */
 type Refs = Record<string, 'any' | 'party' | 'player'>;

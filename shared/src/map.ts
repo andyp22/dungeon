@@ -1,7 +1,7 @@
 import { z } from 'zod';
 
 /** The largest map that is made into a scene. One of 320 squares on a side is as quick in Foundry 13.351 as one of 100 (`spikes/phase8/large-scene.ts`). */
-export const MAP_LIMITS = { squares: 320, walls: 20_000, lights: 500, minGrid: 50, maxGrid: 300 } as const;
+export const MAP_LIMITS = { squares: 320, walls: 20_000, lights: 500, tiles: 500, sounds: 200, minGrid: 50, maxGrid: 300 } as const;
 
 /** Under this folder of Foundry's `Data` the service puts the pictures, and nowhere else. */
 export const MAPS_FOLDER = 'assets/claude-dungeon-master/maps';
@@ -43,6 +43,7 @@ const color = z.string().regex(/^#[a-f0-9]{6}$/);
 const part = z.number().min(0).max(1);
 const angle = z.number().min(0).max(360);
 const change = z.number().min(-1).max(1);
+const between = z.strictObject({ min: part, max: part }).refine(({ min, max }) => min <= max);
 
 /** A light with settings of its own, by the names and values of Foundry. What is left out is as Foundry has it. */
 const drawnLightSchema = z.strictObject({
@@ -72,9 +73,68 @@ const drawnLightSchema = z.strictObject({
       reverse: z.boolean().optional(),
     }),
     /** How dark the scene has to be for it. */
-    darkness: z.strictObject({ min: part, max: part }).refine(({ min, max }) => min <= max),
+    darkness: between,
   }).partial().extend({ dim: distance, bright: distance }),
 });
+
+/** What a tile can show and a sound can play: those of Foundry 13.351 (`CONST.IMAGE_FILE_EXTENSIONS` and so on) that every browser can. */
+export const TILE_PICTURES = ['png', 'jpg', 'webp', 'svg', 'gif', 'avif'] as const;
+export const TILE_VIDEOS = ['webm', 'mp4'] as const;
+export const SOUNDS = ['mp3', 'ogg', 'wav', 'flac', 'm4a', 'webm', 'opus'] as const;
+/** As `mapFileSchema`: a random name that says nothing. */
+export const tileFileSchema = z.string().regex(new RegExp(`^[a-f0-9]{32}\\.(${[...TILE_PICTURES, ...TILE_VIDEOS].join('|')})$`));
+export const soundFileSchema = z.string().regex(new RegExp(`^[a-f0-9]{32}\\.(${SOUNDS.join('|')})$`));
+
+const size = z.int().min(1).max(100_000);
+const times = z.number().min(-100).max(100);
+
+/** Something laid on the map, by the names and values of Foundry (`common/documents/tile.mjs`). What is left out is as Foundry has it. */
+export const tileSchema = z.strictObject({
+  file: tileFileSchema,
+  x: pixel,
+  y: pixel,
+  width: size,
+  height: size,
+  rotation: angle.optional(),
+  /** In feet. What is above a creature can fade for it. */
+  elevation: z.number().min(-FARTHEST).max(FARTHEST).optional(),
+  sort: z.int().optional(),
+  alpha: part.optional(),
+  texture: z.strictObject({
+    scaleX: times, scaleY: times, anchorX: times, anchorY: times, offsetX: pixel, offsetY: pixel,
+    fit: z.enum(['fill', 'contain', 'cover', 'width', 'height']),
+    tint: color,
+    alphaThreshold: part,
+  }).partial().optional(),
+  /** How it fades for who is under it (`CONST.OCCLUSION_MODES`): not at all, all of it, around them, as far as they see. */
+  occlusion: z.strictObject({ mode: z.literal([0, 1, 3, 4]), alpha: part }).optional(),
+  /** What it keeps off: light, as a roof does, and weather. */
+  restrictions: z.strictObject({ light: z.boolean(), weather: z.boolean() }).optional(),
+  video: z.strictObject({ loop: z.boolean(), autoplay: z.boolean(), volume: part }).optional(),
+});
+export type MapTile = z.infer<typeof tileSchema>;
+
+/** Those of Foundry itself (`CONFIG.soundEffects`). */
+const effect = z.strictObject({ type: z.enum(['lowpass', 'highpass', 'reverb']), intensity: z.int().min(1).max(10) });
+
+/** A sound that is heard near its place, by the names and values of Foundry (`common/documents/ambient-sound.mjs`). */
+export const soundSchema = z.strictObject({
+  file: soundFileSchema,
+  x: pixel,
+  y: pixel,
+  /** In feet. */
+  radius: distance,
+  volume: part,
+  /** It is softer farther away. */
+  easing: z.boolean().optional(),
+  /** Walls keep it in. */
+  walls: z.boolean().optional(),
+  repeat: z.boolean().optional(),
+  /** How dark the scene has to be for it. */
+  darkness: between.optional(),
+  effects: z.strictObject({ base: effect, muffled: effect }).partial().optional(),
+});
+export type MapSound = z.infer<typeof soundSchema>;
 
 /**
  * What a scene of a map is made of. Every player's client is sent all of it, so it holds no name,
@@ -90,6 +150,9 @@ export const mapSceneSchema = z.strictObject({
   feet: z.number().min(1).max(1_000).optional(),
   walls: z.array(z.union([z.strictObject({ c: wallPlaceSchema, kind: wallKindSchema }), drawnWallSchema])).max(MAP_LIMITS.walls),
   lights: z.array(z.union([z.strictObject({ x: pixel, y: pixel, range: z.number().min(0).max(1_000), color, alpha: part }), drawnLightSchema])).max(MAP_LIMITS.lights),
+  /** Only those that players may see and hear. */
+  tiles: z.array(tileSchema).max(MAP_LIMITS.tiles).optional(),
+  sounds: z.array(soundSchema).max(MAP_LIMITS.sounds).optional(),
   /** All of it can be seen without a light, as far as walls let one see. */
   lit: z.boolean(),
   /** How dark it is, from day (0) to night (1). Day if it is not given. */

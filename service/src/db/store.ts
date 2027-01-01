@@ -198,6 +198,11 @@ export const paintedId = (name: string) => `painted:${name}`;
 /** A map of the book that players may be shown. The words are for the DM. */
 export type BookMap = Pick<MapRow, 'hash' | 'place' | 'description' | 'gridDrawn'> & { shown: Shown | null; prepared: Prepared | null };
 
+/** Of a map of the book that the user prepared, all but the scene. It is for the DM alone. */
+export interface PreparedMap extends Pick<Prepared, 'also' | 'known'> {
+  hash: string;
+}
+
 /** The id of a map of the book among the maps of the library. */
 export const bookId = (hash: string) => `book:${hash.slice(0, 16)}`;
 
@@ -976,6 +981,18 @@ export function gameStore(db: Database, { worldId, userId }: ModuleClient) {
         .orderBy(asc(adventureMaps.seq));
     },
 
+    /** What only the DM may know of the prepared maps of the adventure that the campaign runs, if they are offered (`bookMaps`). */
+    async preparedMaps(): Promise<PreparedMap[]> {
+      const { prepared } = adventureMaps;
+      return db
+        .select({ hash: adventureMaps.hash, also: sql<string[]>`${prepared}->'also'`, known: sql<Prepared['known']>`${prepared}->'known'` })
+        .from(campaigns)
+        .innerJoin(adventures, eq(adventures.key, campaigns.book))
+        .innerJoin(adventureMaps, eq(adventureMaps.adventure, adventures.seq))
+        .where(mine(campaigns, eq(adventureMaps.used, true), eq(adventureMaps.isMap, true), eq(adventureMaps.clean, true), isNotNull(prepared), eq(adventureMaps.preparedMarks, marksNow)))
+        .orderBy(asc(adventureMaps.seq));
+    },
+
     /** What has been saved of a plan that is not finished. */
     async planDraft(): Promise<Draft> {
       const [row] = await db.select({ draft: campaigns.draft }).from(campaigns).where(mine(campaigns));
@@ -1107,14 +1124,15 @@ export function gameStore(db: Database, { worldId, userId }: ModuleClient) {
      */
     async mapKnown(file: string): Promise<KnownOfMap | undefined> {
       const [row] = await db
-        .select({ known: mapFiles.known, prepared: adventureMaps.prepared })
+        .select({ known: mapFiles.known, hash: adventureMaps.hash, prepared: adventureMaps.prepared })
         .from(campaigns)
         .innerJoin(adventures, eq(adventures.key, campaigns.book))
         .innerJoin(adventureMaps, eq(adventureMaps.adventure, adventures.seq))
         .innerJoin(mapFiles, and(eq(mapFiles.bookMap, adventureMaps.hash), mine(mapFiles)))
         .where(mine(campaigns, eq(mapFiles.file, file)));
       const now = row?.known?.prepared && row.prepared && knownOf(row.prepared);
-      return (now && now.prepared?.of === row.known?.prepared?.of ? now : row?.known) ?? undefined;
+      const known = (now && now.prepared?.of === row.known?.prepared?.of ? now : row?.known) ?? undefined;
+      return known?.prepared ? { ...known, prepared: { ...known.prepared, hash: row!.hash } } : known;
     },
 
     /**

@@ -38,6 +38,12 @@ const KEPT = {
 
 export function adventureStore(db: Database) {
   return {
+    /** Of the book itself, from the folder that it was imported from. */
+    async bookPath(adventure: number): Promise<string | undefined> {
+      const [book] = await db.select({ path: adventureFiles.path }).from(adventureFiles).where(and(eq(adventureFiles.adventure, adventure), eq(adventureFiles.role, 'book')));
+      return book?.path;
+    },
+
     /** All or nothing: what fails leaves the earlier import as it was. */
     replace(name: string, files: AdventureFile[]): Promise<Saved> {
       const clean = storable(name);

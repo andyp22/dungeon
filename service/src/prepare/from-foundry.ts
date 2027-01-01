@@ -6,8 +6,10 @@ import { MAP_LIMITS, MODULE_ID, type MapScene } from '@dungeon/shared';
 import { z } from 'zod';
 import { clipped } from '../maps/clip';
 import type { Finding, FoundScene } from './findings';
+import { type DrawnPlace, type NoteTexts, placesIn } from './places';
 import type { DrawnLabel } from './rooms';
 import { type DrawnWall, type SecretDoor, hideSecretDoors } from './secret-doors';
+import { type Found, tilesAndSoundsIn } from './tiles-sounds';
 
 /** Kept on each scene that `maps:prepare` makes, so that it is known by it and not by its name. */
 export const madeFromSchema = z.object({
@@ -52,8 +54,11 @@ const sceneSchema = z.object({
   grid: z.object({ type: z.number(), size: z.number(), distance: z.number(), units: z.string() }),
   environment: z.object({ darknessLevel: z.number(), globalLight: z.object({ enabled: z.boolean(), darkness: z.object({ min: z.number().nullish(), max: z.number().nullish() }).nullish() }) }),
   walls: z.array(wallSchema), lights: z.array(lightSchema), drawings: z.array(drawingSchema),
-  tiles: z.array(z.object({ flags })), tokens: z.array(z.unknown()), sounds: z.array(z.unknown()), notes: z.array(z.unknown()), regions: z.array(z.unknown()),
+  /** One of these that is not understood is left out, and the scene is read all the same. */
+  tiles: z.array(z.unknown()), tokens: z.array(z.unknown()), sounds: z.array(z.unknown()), notes: z.array(z.unknown()), regions: z.array(z.unknown()),
 });
+
+export type { NoteTexts };
 
 export interface SceneRead {
   id: string;
@@ -81,7 +86,7 @@ export function readScene(given: unknown): SceneRead | undefined {
       grid: { square: grid.type === 1, size: grid.size, feet: /^(ft\.?|feet|foot|')$/i.test(grid.units.trim()) ? grid.distance : NaN },
       walls: data.walls.length,
       lights: data.lights.length,
-      others: { tokens: data.tokens.length, sounds: data.sounds.length, notes: data.notes.length, regions: data.regions.length, tiles: data.tiles.filter((tile) => !oursOf(tile.flags).original).length },
+      others: { tokens: data.tokens.length, drawings: data.drawings.filter(({ text }) => !text?.trim()).length },
     },
     data,
   };
@@ -135,11 +140,15 @@ export interface Drawn {
   /** As they were drawn, with the secret doors in their places, to find the rooms by. */
   drawn: DrawnWall[];
   labels: DrawnLabel[];
+  /** What the regions and notes mark, for the DM alone. */
+  places: DrawnPlace[];
+  /** The tiles and sounds, which are not in `scene` until their files are kept. */
+  forPlayers: Found;
   findings: Finding[];
 }
 
-/** All places are from the corner of the picture, as a map is shown without a margin. */
-export function drawnIn({ data }: SceneRead): Drawn {
+/** All places are from the corner of the picture, as a map is shown without a margin. `notes` is what the journal has for those of the scene. */
+export function drawnIn({ data }: SceneRead, notes: NoteTexts = {}): Drawn {
   const { width, height, padding, background, grid: { size: gridSize }, environment: { darknessLevel, globalLight } } = data;
   // As `SquareGrid#calculateDimensions` and `Scene#getDimensions` have it.
   const margin = (side: number, off: number) => Math.ceil(padding * side * (1 / gridSize)) * gridSize - off;
@@ -152,7 +161,9 @@ export function drawnIn({ data }: SceneRead): Drawn {
     const c = part.flatMap(({ x, y }) => [Math.round(x), Math.round(y)]) as [number, number, number, number];
     return c[0] === c[2] && c[1] === c[3] ? [] : [wallOf(wall, c)];
   });
-  const { walls, secretDoors, loose, shut } = hideSecretDoors(drawn, { gridSize, columns: Math.round(width / gridSize), rows: Math.round(height / gridSize), normal: NORMAL });
+  const [columns, rows] = [Math.round(width / gridSize), Math.round(height / gridSize)];
+  const { walls, secretDoors, loose, shut } = hideSecretDoors(drawn, { gridSize, columns, rows, normal: NORMAL });
+  const marked = placesIn(data, notes, { columns, rows, gridSize, left, top });
 
   const placed = data.lights.map((light) => ({ light, x: Math.round(light.x - left), y: Math.round(light.y - top) }));
   const shown = placed.filter(({ light }) => !light.hidden);
@@ -172,6 +183,8 @@ export function drawnIn({ data }: SceneRead): Drawn {
     secretDoors,
     drawn,
     labels: data.drawings.flatMap(({ text, x, y, shape }) => (text?.trim() ? [{ text, x: x - left + (shape.width ?? 0) / 2, y: y - top + (shape.height ?? 0) / 2 }] : [])),
-    findings: [...shut.map((at) => ({ kind: 'shut door', at }) as const), ...loose.map((at) => ({ kind: 'loose door', at }) as const), ...(hidden || outside ? [{ kind: 'lights', hidden, outside } as const] : []), ...(!lit && !inside.length ? [{ kind: 'dark' } as const] : [])],
+    places: marked.places,
+    forPlayers: tilesAndSoundsIn(data, { left, top, width, height }),
+    findings: [...shut.map((at) => ({ kind: 'shut door', at }) as const), ...loose.map((at) => ({ kind: 'loose door', at }) as const), ...(hidden || outside ? [{ kind: 'lights', hidden, outside } as const] : []), ...(!lit && !inside.length ? [{ kind: 'dark' } as const] : []), ...marked.findings],
   };
 }

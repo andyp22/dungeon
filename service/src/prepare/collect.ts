@@ -2,18 +2,20 @@
  * `npm run maps:collect`: reads the scenes that the user finished, checks them, and keeps those that are right for the
  * DM. Nothing in the world is changed. The user is also the player: maps are called by their number, rooms by their label.
  */
-import { mapSceneSchema } from '@dungeon/shared';
+import { join } from 'node:path';
 import type { BookSection } from '../adventure/reading';
 import type { MapRow } from '../adventure/versions';
-import { readSized } from '../maps/files';
+import { preparedSceneSchema, readSized } from '../maps/files';
 import { keepBackup } from './backup';
-import { filesOf, linkRooms } from './book-link';
+import { filesOf, linkRooms, mayShare } from './book-link';
 import { type Finding, checkScene, isProblem, wordsOf } from './findings';
-import { type MadeFrom, drawnIn, madeFrom, readScene } from './from-foundry';
+import { type MadeFrom, type NoteTexts, drawnIn, madeFrom, readScene } from './from-foundry';
+import { readName, startOf } from './places';
 import type { Prepared } from './prepared';
 import { roomsOf } from './rooms';
 import { type Pages, namesOf } from './scene-name';
 import { signInFor } from './sign-in';
+import { type Found, clearFiles, keepFiles, remarksOf } from './tiles-sounds';
 import { type PrepareRun, type Work, copyOf, filesSaid, withWork } from './work';
 import { PREPARE_WORLD, isPrepareWorldThere } from './world-folder';
 
@@ -23,6 +25,8 @@ interface Given {
   name: string;
   made: MadeFrom | undefined;
   data: object;
+  /** What the journal has for its notes. */
+  notes: NoteTexts;
 }
 
 /**
@@ -39,8 +43,8 @@ async function copyFor({ pictures }: Pick<Work, 'pictures'>, row: MapRow | undef
   return isFit ? shown.file : undefined;
 }
 
-/** What is to be said of a finished scene, and what is kept of it if nothing is wrong. */
-export function checkMap({ data, made }: { data: object; made: MadeFrom }, { file, also, pages, sections, lastPages }: {
+/** What is to be said of a finished scene, and what is kept of it if nothing is wrong. Its tiles and sounds come to that once their files are kept. */
+export function checkMap({ data, made, notes = {} }: { data: object; made: MadeFrom; notes?: NoteTexts }, { file, also, pages, sections, lastPages }: {
   /** The copy for players. */
   file: string;
   also: string[];
@@ -48,35 +52,57 @@ export function checkMap({ data, made }: { data: object; made: MadeFrom }, { fil
   sections: readonly BookSection[];
   /** By the hash of the file. */
   lastPages: ReadonlyMap<string, number>;
-}): { findings: Finding[]; prepared?: Prepared } {
+}): { findings: Finding[]; kept?: { prepared: Prepared; forPlayers: Found } } {
   const read = readScene(data);
   if (!read) return { findings: [{ kind: 'odd' }] };
   const first = checkScene(read.found, { ...made, file: made.picture });
   // Of other squares, or far too much, the rest would say nothing.
   if (first.some(isProblem)) return { findings: first };
 
-  const drawn = drawnIn(read);
+  const drawn = drawnIn(read, notes);
   const { width, height, gridSize } = drawn.scene;
   const rooms = roomsOf({ width, height, gridSize, walls: drawn.drawn, labels: drawn.labels });
+  const begins = startOf(rooms.map, drawn.places, rooms.floor);
+  const labels = rooms.map.rooms.map(({ label }) => label);
+  const unclear = drawn.places.filter(({ name }) => readName(name, labels).several).map(({ name }) => name);
+  const map = { ...rooms.map, ...(begins.start && { start: begins.start }) };
   const chosen = pages && filesOf(sections).find(({ number, role }) => (pages.file === undefined ? role === 'book' : number === pages.file));
   const last = chosen && lastPages.get(chosen.file);
-  const link = pages && linkRooms(sections, pages, rooms.map.rooms.map(({ label }) => label), last === undefined ? {} : { pages: last });
-  const findings = [...first, ...drawn.findings, ...rooms.findings, ...(link?.findings ?? [])];
+  const link = pages && linkRooms(sections, pages, labels, last === undefined ? {} : { pages: last });
+  const findings = [...first, ...drawn.findings, ...rooms.findings, ...begins.findings, ...(unclear.length ? [{ kind: 'several ways', names: unclear } as const] : []), ...(link?.findings ?? [])];
   if (findings.some(isProblem)) return { findings };
-  if (!mapSceneSchema.safeParse({ ...drawn.scene, file: `${'0'.repeat(32)}.png` }).success) return { findings: [{ kind: 'odd' }, ...findings] };
+  if (!preparedSceneSchema.safeParse(drawn.scene).success) return { findings: [{ kind: 'odd' }, ...findings] };
   return {
     findings,
-    prepared: {
-      file,
-      also,
-      scene: drawn.scene,
-      known: {
-        secretDoors: drawn.secretDoors.map(({ locked, ...door }) => ({ ...door, ...(locked && { locked }) })),
-        map: rooms.map,
-        ...(pages && link?.file && { book: { file: link.file, from: pages.from, to: pages.to } }),
+    kept: {
+      forPlayers: drawn.forPlayers,
+      prepared: {
+        file,
+        also,
+        scene: drawn.scene,
+        known: {
+          secretDoors: drawn.secretDoors.map(({ locked, ...door }) => ({ ...door, ...(locked && { locked }) })),
+          map,
+          ...(drawn.places.length && { places: drawn.places.map(({ name, squares, text }) => ({ name, squares, ...(text && { text }) })) }),
+          ...(pages && link?.file && { book: { file: link.file, from: pages.from, to: pages.to } }),
+        },
       },
     },
   };
+}
+
+/** Those without the numbers that another map has, or to which one of its own places leads. */
+function withoutOthers(findings: readonly Finding[], { known }: Prepared, others: readonly Prepared[], sections: readonly BookSection[]): Finding[] {
+  const { book } = known;
+  if (!book) return [...findings];
+  const labels = known.map.rooms.map(({ label }) => label);
+  const elsewhere = [
+    ...others.filter((other) => mayShare(book, other.known.book)).flatMap((other) => other.known.map.rooms.map(({ label }) => label)),
+    ...(known.places ?? []).flatMap(({ name }) => readName(name, labels).to ?? []),
+  ];
+  const isOfNumbers = ({ kind }: Finding) => kind === 'not labelled';
+  // That the pages are there is known by now.
+  return [...findings.filter((finding) => !isOfNumbers(finding)), ...linkRooms(sections, book, labels, { pages: book.to, elsewhere }).findings.filter(isOfNumbers)];
 }
 
 /** Of each scene on which something is drawn, whether or not it is finished. */
@@ -111,9 +137,9 @@ async function collect(work: Work): Promise<number> {
   try {
     for (const { id } of await world.scenes()) {
       signal?.throwIfAborted();
-      const data = await world.read(id);
-      const name = (data as { name?: unknown } | null)?.name;
-      if (data && typeof name === 'string') all.push({ id, name, made: madeFrom(data), data });
+      const { scene: data, notes = {} } = (await world.read(id)) ?? {};
+      const name = (data as { name?: unknown } | undefined)?.name;
+      if (data && typeof name === 'string') all.push({ id, name, made: madeFrom(data), data, notes });
     }
   } finally {
     await world.close();
@@ -144,10 +170,11 @@ async function collect(work: Work): Promise<number> {
   const hashesOf = (map: number | undefined) => all.filter(({ made }) => made?.map === map).map(({ made }) => made?.hash);
 
   for (const { map, finding } of names.problems) if (isAsked(map)) refuse(map, hashesOf(map), [finding]);
+  const checked: { map: number; hash: string; findings: Finding[]; prepared: Prepared; forPlayers: Found }[] = [];
   for (const { scene, map, pages } of [...names.finished].sort((a, b) => a.map - b.map)) {
     if (!isAsked(map)) continue;
     signal?.throwIfAborted();
-    const { made, data } = scene;
+    const { made, data, notes } = scene;
     if (made?.map !== map) {
       refuse(map, hashesOf(map), [{ kind: 'other scene', ...(made && { made: made.map }) }]);
       continue;
@@ -159,19 +186,29 @@ async function collect(work: Work): Promise<number> {
     }
     // A version that has a scene of its own is a map of its own.
     const also = made.also.filter((hash) => byHash.has(hash) && !withScene.has(hash));
-    const { findings, prepared } = checkMap({ data, made }, { file, also, pages, sections, lastPages });
-    if (!prepared) {
-      refuse(map, [made.hash], findings);
+    const { findings, kept } = checkMap({ data, made, notes }, { file, also, pages, sections, lastPages });
+    if (kept) checked.push({ map, hash: made.hash, findings, ...kept });
+    else refuse(map, [made.hash], findings);
+  }
+  // Only now is it known which numbers are on the other maps.
+  const now = new Map([...before, ...checked.map(({ hash, prepared }) => [hash, prepared] as const)]);
+  const keptFiles = join(work.kept, 'files');
+  for (const { map, hash, findings, prepared, forPlayers } of checked) {
+    signal?.throwIfAborted();
+    const copied = await keepFiles(forPlayers, { ...folders, folder: keptFiles }).catch(() => undefined);
+    if (!copied) {
+      refuse(map, [hash], [{ kind: 'not copied' }]);
       continue;
     }
-    if (!(await store.savePrepared(adventure, made.hash, prepared))) {
-      refuse(map, [made.hash], [{ kind: 'changed' }]);
+    const { leftOut, ...tilesAndSounds } = copied;
+    if (!(await store.savePrepared(adventure, hash, { ...prepared, scene: { ...prepared.scene, ...tilesAndSounds } }))) {
+      refuse(map, [hash], [{ kind: 'changed' }]);
       continue;
     }
     taken++;
     const count = prepared.known.map.rooms.length;
     log(`Map ${map}: taken, with ${count} room${count === 1 ? '' : 's'}.`);
-    say(map, findings);
+    say(map, [...withoutOthers(findings, prepared, [...now].flatMap(([other, its]) => (other === hash ? [] : [its])), sections), ...remarksOf(leftOut)]);
   }
 
   const open = names.open.filter((map) => isAsked(map) && !refused.has(map));
@@ -185,7 +222,10 @@ async function collect(work: Work): Promise<number> {
   if (isFileUnknown) for (const line of ['The files are:', ...filesSaid(sections, files)]) log(line);
   if (theirs) log(`${theirs} scene${theirs === 1 ? ' is' : 's are'} of other adventures and ${theirs === 1 ? 'was' : 'were'} only backed up.`);
   log(`${taken} map${taken === 1 ? '' : 's'} taken, ${refused.size} not taken, ${open.length} not finished.`);
-  return refused.size || failures ? 1 : 0;
+  if (refused.size || failures) return 1;
+  // All is taken by now: what cannot be tidied up waits for the next run.
+  if (taken) await work.filesInUse().then((used) => clearFiles(keptFiles, used)).catch(() => {});
+  return 0;
 }
 
 export const runCollect = (given: PrepareRun): Promise<number> => withWork('maps:collect', given, collect);

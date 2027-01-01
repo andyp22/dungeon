@@ -434,6 +434,53 @@ describe('a drawn map', () => {
       expect(ways(shown.rooms)[1]).toEqual(['R13', 'secret R12', 'locked R14']);
     });
 
+    describe('with places that are marked on it', () => {
+      const PLACES = [{ name: 'R12 SECRET stairs to R40', squares: [0, 2, 12, 2] }, { name: 'SECRET altar', squares: [17, 1], text: 'SECRET words.' }, { name: 'SECRET glow', squares: [16, 3] }];
+      const marked = (places = PLACES): Prepared => ({ ...PREPARED, known: { ...PREPARED.known, places } });
+      const told = [
+        { name: 'R12 SECRET stairs to R40', room: 'R12', at: { col: 0, row: 0 }, size: '2 x 2', leadsTo: { room: 'R40', map: `book:${'c'.repeat(16)}`, at: { col: 2, row: 0 } } },
+        { name: 'SECRET altar', room: 'R13', at: { col: 5, row: 1 }, text: 'SECRET words.' },
+        { name: 'SECRET glow', room: 'R13', at: { col: 5, row: 1 }, size: '3 x 1' },
+      ];
+      beforeEach(() => {
+        maps.known.mockImplementation((file) => Promise.resolve(file === FILE_OF_BOOK ? knownOf(marked()) : undefined));
+        maps.scene.mockImplementation(() => Promise.resolve({ file: FILE_OF_BOOK, ...sceneOf(marked()) }));
+        store.prepared = [{ hash: 'c'.repeat(64), also: [], known: { secretDoors: [], places: [{ name: 'R40 stairs to R12', squares: [2, 1] }], map: { columns: 4, rows: 1, ways: [], rooms: [{ label: 'R40', middle: { col: 0, row: 0 }, squares: [0, 4] }] } } }];
+      });
+
+      it('has the DM told of them, where they lead, and who stands in which', async () => {
+        foundry.creatures.splice(0, 9, { ...TORDEK, at: { col: 5, row: 1 } }, { ...MIRA, at: null }, { ...GOBLINS[0], at: { col: 1, row: 1 } }, { ...GOBLINS[0], name: 'Goblin 2', at: { col: 9, row: 2 } });
+        const { scene, creatures } = (await read()) as unknown as { scene: { places: object[] }; creatures: { places?: string[] }[] };
+        expect(scene.places).toEqual(told);
+        expect(creatures.map((creature) => creature.places)).toEqual([['SECRET altar', 'SECRET glow'], undefined, ['R12 SECRET stairs to R40'], undefined]);
+        expect(JSON.stringify(scene)).not.toMatch(/squares/);
+      });
+
+      it('has them told when it is put on the table, and neither the players nor Foundry', async () => {
+        expect(json(await executor().call('activate_scene', { map: 'book:1' }))).toMatchObject({ shown: 'Map 000000', places: told });
+        await read();
+        expect(JSON.stringify(foundry.execute.mock.calls)).not.toMatch(/SECRET|R12|R40/);
+        expect(JSON.stringify(store.events)).not.toMatch(/SECRET|R12|R40/);
+      });
+
+      it('asks for the other maps only if a place may lead to one, and says nothing where there are none', async () => {
+        store.preparedMaps.mockClear();
+        maps.known.mockResolvedValue(knownOf(marked([PLACES[1]!])));
+        expect((await read()).scene).toMatchObject({ places: [told[1]] });
+        maps.known.mockResolvedValue(knownOf(PREPARED));
+        expect((await read()).scene).not.toHaveProperty('places');
+        expect(store.preparedMaps).not.toHaveBeenCalled();
+      });
+
+      it('is told plainly what they are', () => {
+        const about = (name: string) => TOOLS.find((tool) => tool.name === name)?.description;
+        expect(about('read_scene')).toMatch(/places[^.]*marked/);
+        expect(about('read_scene')).toMatch(/leadsTo of a place[^.]*activate_scene/);
+        expect(about('read_scene')).toMatch(/For you alone:[^.]*places/);
+        expect(about('activate_scene')).toMatch(/rooms and places/);
+      });
+    });
+
     it('is told plainly how to use that', () => {
       const about = (name: string) => TOOLS.find((tool) => tool.name === name)?.description;
       expect(about('read_scene')).toMatch(/leadsTo[^.]*next/);

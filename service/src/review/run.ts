@@ -1,5 +1,5 @@
 // Makes a disposable world in which the maps of a book are checked by hand, and removes it. It prints numbers and nothing of what is on a map.
-import { MAPS_FOLDER, type Command, type CommandResult, mapFileSchema } from '@dungeon/shared';
+import { MAPS_FOLDER, type Command, type CommandResult } from '@dungeon/shared';
 import { mkdir, rm, rmdir, writeFile } from 'node:fs/promises';
 import { setImmediate } from 'node:timers/promises';
 import { join } from 'node:path';
@@ -10,7 +10,7 @@ import { openDatabase } from '../db/open';
 import { gameStore } from '../db/store';
 import { createMaps } from '../maps/library';
 import { type DisposableWorld, type Folders, assertClosed as assertFoundryClosed, folderOf, foldersOf, isWorldThere, removeWorld } from './foundry';
-import { type Made, type Seen, asksOf, easyPassword, makeScenes, shotsFolder } from './review';
+import { type Made, type Seen, asksOf, easyPassword, isCopy, makeScenes, shotsFolder } from './review';
 import { reviewStore } from './store';
 
 export const REVIEW_WORLD: DisposableWorld = { id: 'maps-review', title: 'Maps to check (disposable)' };
@@ -34,12 +34,14 @@ export interface ReviewWorld {
   close: () => Promise<void>;
 }
 
-export async function runReview({ argv, env, repository, pictures, build, install, open, assertClosed = assertFoundryClosed, log, fail, signal }: {
+export async function runReview({ argv, env, repository, pictures, kept, build, install, open, assertClosed = assertFoundryClosed, log, fail, signal }: {
   argv: string[];
   env: Record<string, string | undefined>;
   repository: string;
   /** Where the copies of the maps of adventures are. */
   pictures: string;
+  /** Where `maps:collect` keeps the files of their tiles and sounds. */
+  kept?: string | undefined;
   /** Builds the module, and puts it into Foundry's data folder. An older one with the same protocol could make other scenes than this version does. */
   build: () => void;
   install: (dataPath: string) => void;
@@ -65,7 +67,7 @@ export async function runReview({ argv, env, repository, pictures, build, instal
     /** The world goes first: if that is somebody else's, nothing is changed. A name stays known until its copy is gone. */
     const clear = async () => {
       const wasThere = removeWorld(dataPath, REVIEW_WORLD);
-      const files = (await store.files()).filter((file) => mapFileSchema.safeParse(file).success);
+      const files = (await store.files()).filter(isCopy);
       for (const file of files) await rm(join(dataPath, 'Data', ...MAPS_FOLDER.split('/'), file), { force: true });
       await store.forget();
       return { wasThere, files: files.length };
@@ -103,7 +105,7 @@ export async function runReview({ argv, env, repository, pictures, build, instal
     try {
       await store.begin(asked.adventure);
       const game = gameStore(db, REVIEW_GAME);
-      const maps = createMaps({ folder: join(pictures, 'none'), bookFolder: pictures, foundryData: dataPath }).forGame({ book: () => game.bookMaps() });
+      const maps = createMaps({ folder: join(pictures, 'none'), bookFolder: pictures, keptFolder: kept, foundryData: dataPath, log }).forGame({ book: () => game.bookMaps() });
       log('Starting Foundry on a world of its own. This takes a minute or two.');
       const world = await open(folders, signal);
       try {

@@ -3,6 +3,7 @@ import { type CommandArgs, type CommandData, type Fight, type HpChange, type Rol
 import { createHash, randomUUID } from 'node:crypto';
 import { z } from 'zod';
 import { drawnId } from '../db/store';
+import { mayLeadOn, placesNow, placesOf } from '../maps/book-places';
 import { roomOf, roomsNow } from '../maps/book-rooms';
 import type { KnownOfMap } from '../maps/book-walls';
 import { current, fightKey, waitsForPlayer } from './fight';
@@ -224,6 +225,12 @@ async function knownOf({ map, doors = [] }: { map: string | null; doors?: readon
 const roomsFor = async (known: KnownOfMap, bookSections: Records['bookSections'] | undefined, now?: Parameters<typeof roomsNow>[2]) =>
   roomsNow(known, known.prepared?.book && bookSections ? await bookSections() : [], now);
 
+/** What the user marked on it, for the DM. Where a place leads to is looked up each time, and the other maps are read only for that. */
+async function placesFor(known: KnownOfMap, preparedMaps: Records['preparedMaps']) {
+  const places = placesNow(known, mayLeadOn(known) ? ((await preparedMaps?.()) ?? []) : []);
+  return places.length ? { places } : {};
+}
+
 /** The middle of such a map can lie in a part that only a secret door leads to. */
 const NO_START = 'This map has no place to begin. Always say where on it you put the characters and everyone else (at): left out, they stand in the middle, which may be a place the characters have yet to find.';
 
@@ -240,7 +247,7 @@ export const FIGHT_TOOLS: readonly ToolDefinition[] = [
   look({
     name: 'read_scene',
     description:
-      'Reads what is on the map now, and everyone you can name in your tools: the party, and all who are here, with their id, position, hit points, armour class, speed and conditions; the secret doors nobody has found and the locked doors, each with its id and a square beside it; the scenes of this world; and the fight, with whose turn it is. For a drawn map also its rooms, doors and openings. For a map of the book its rooms, by the label that the book gives them, with a square to stand in (middle), and room with each creature that is in one. read is where the book tells of a room, for read_adventure; with exact false that is only the nearest that was found. leadsTo is what is next to it, by which way, as the doors are now, and a square beside that (at). One named corridor is a corridor, yard or other place without a label: corridors says what each of those leads to, by which way. A room that is null leads nowhere else. unmarkedWays are places on some maps where rooms would else be closed off (between: their labels), but no door could be read there: it may be a gate, a stair or an opening, or no way at all, or lead to a hidden room, so compare with the book. Players see a wall there. Squares are counted from 0,0 at the top left; on a hex map they are hexes, and hexes says how they lie. labels are the words written on the map; the players see only those marked shown. For you alone: how monsters stand, where a secret door or an unmarked way is and the rooms the characters have not seen are not for the players.',
+      'Reads what is on the map now, and everyone you can name in your tools: the party, and all who are here, with their id, position, hit points, armour class, speed and conditions; the secret doors nobody has found and the locked doors, each with its id and a square beside it; the scenes of this world; and the fight, with whose turn it is. For a drawn map also its rooms, doors and openings. For a map of the book its rooms, by the label that the book gives them, with a square to stand in (middle), and room with each creature that is in one. read is where the book tells of a room, for read_adventure; with exact false that is only the nearest that was found. leadsTo is what is next to it, by which way, as the doors are now, and a square beside that (at). One named corridor is a corridor, yard or other place without a label: corridors says what each of those leads to, by which way. A room that is null leads nowhere else. unmarkedWays are places on some maps where rooms would else be closed off (between: their labels), but no door could be read there: it may be a gate, a stair or an opening, or no way at all, or lead to a hidden room, so compare with the book. Players see a wall there. places are spots marked on such a map, such as tables or stairs, in the words of whoever drew it, with their room, a square in them (at), the size in squares and sometimes a text; places with a creature are those it stands in. leadsTo of a place is a way to another room: where one comes out (at), and the map to show with activate_scene if it is on another; note says what is not sure. Squares are counted from 0,0 at the top left; on a hex map they are hexes, and hexes says how they lie. labels are the words written on the map; the players see only those marked shown. For you alone: how monsters stand, where a secret door or an unmarked way is, the places and the rooms the characters have not seen are not for the players.',
     schema: z.strictObject({}),
     run: async (ask, _input, records) => {
       const answer = await ask('read_scene', {});
@@ -257,12 +264,14 @@ export const FIGHT_TOOLS: readonly ToolDefinition[] = [
         secretDoors: [...rest.secretDoors, ...secretDoors.map(({ id, at }) => ({ id, at }))],
         ...(unmarkedWays.length && { unmarkedWays: unmarkedWays.map(({ id, at, between }) => ({ id, at, ...(between.length && { between }) })) }),
         ...(known?.rooms.length && (await roomsFor(known, records?.bookSections, { doors: seen, lockedDoors: rest.lockedDoors }))),
+        ...(known && (await placesFor(known, records?.preparedMaps))),
       };
       if (known?.prepared) {
-        const room = roomOf(known);
+        const [room, placesAt] = [roomOf(known), placesOf(known)];
         const creatures = answer.creatures.map((creature) => {
-          const inside = creature.at && room(creature.at);
-          return inside ? { ...creature, room: inside } : creature;
+          if (!creature.at) return creature;
+          const [inside, places] = [room(creature.at), placesAt(creature.at, creature.size)];
+          return { ...creature, ...(inside && { room: inside }), ...(places.length && { places }) };
         });
         return { ...answer, scene, creatures };
       }
@@ -312,7 +321,7 @@ export const FIGHT_TOOLS: readonly ToolDefinition[] = [
   act({
     name: 'activate_scene',
     description:
-      'Shows a scene to everyone: one of this world by its name or id (scene), one from a compendium (entry), which is copied first, or a map that search_maps found (map), which becomes a scene the first time. Tokens stay on the scene they are on; put the party on the new one with spawn_tokens. For a drawn map the answer has its doors as they were drawn: read_scene says which are locked or secret now. For a map of the book it has the rooms as read_scene gives them, for you alone. If scale is given, it says how many feet a square of this map is. If lookOnly is, put nobody on it: show it, tell of it, and take another map for play.',
+      'Shows a scene to everyone: one of this world by its name or id (scene), one from a compendium (entry), which is copied first, or a map that search_maps found (map), which becomes a scene the first time. Tokens stay on the scene they are on; put the party on the new one with spawn_tokens. For a drawn map the answer has its doors as they were drawn: read_scene says which are locked or secret now. For a map of the book it has the rooms and places as read_scene gives them, for you alone. If scale is given, it says how many feet a square of this map is. If lookOnly is, put nobody on it: show it, tell of it, and take another map for play.',
     schema: z
       .strictObject({ scene: name.optional(), entry: entry.optional(), map: z.string().min(1).max(200).optional().describe('The id that search_maps gave') })
       .refine((input) => [input.scene, input.entry, input.map].filter((given) => given !== undefined).length === 1, 'give either scene, entry or map'),
@@ -328,7 +337,7 @@ export const FIGHT_TOOLS: readonly ToolDefinition[] = [
       if (!match) throw new Refused(`There is no scene called ${wanted}. There are: ${scenes.map((scene) => scene.name).join(', ') || 'none'}`);
       return { sceneId: match.id };
     },
-    run: async ({ id, change, mapScene, mapRooms, mapKnown, aboutMap, look: ask, bookSections }, { prepared }) => {
+    run: async ({ id, change, mapScene, mapRooms, mapKnown, aboutMap, look: ask, bookSections, preparedMaps }, { prepared }) => {
       const map = 'map' in prepared ? prepared.map : undefined;
       const args = 'map' in prepared ? { map: await mapScene(prepared.map) } : prepared;
       const scene = await change(id, 'activate_scene', args);
@@ -340,8 +349,9 @@ export const FIGHT_TOOLS: readonly ToolDefinition[] = [
       }))?.scene;
       const isThis = now && 'map' in args && now.map === args.map.file;
       const rooms = map === undefined ? undefined : ((await mapRooms(map)) ?? (known?.rooms.length ? await roomsFor(known, bookSections, isThis ? now : undefined) : undefined));
+      const places = known && (await placesFor(known, preparedMaps));
       const about = map === undefined ? undefined : await aboutMap(map);
-      return { value: { shown: scene.name, ...(map !== undefined && { map }), ...(scene.picture && { lookOnly: LOOK_ONLY }), ...about, ...rooms, ...(known && 'map' in args && !args.map.start && { note: NO_START }) }, events: [shared('scene', { scene: scene.name }, { map })] };
+      return { value: { shown: scene.name, ...(map !== undefined && { map }), ...(scene.picture && { lookOnly: LOOK_ONLY }), ...about, ...rooms, ...places, ...(known && 'map' in args && !args.map.start && { note: NO_START }) }, events: [shared('scene', { scene: scene.name }, { map })] };
     },
   }),
   act({

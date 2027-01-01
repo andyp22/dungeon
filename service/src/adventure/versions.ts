@@ -1,7 +1,7 @@
 // What is known of the pictures of an adventure, and which of them are offered as maps.
 import { MAP_LIMITS } from '@dungeon/shared';
 import type { FloorPlan } from './floor-plan';
-import { type Marks, type Part, isEmpty } from './paint-out';
+import { type HandMarks, type Marks, type Part, isEmpty } from './paint-out';
 import { type Measured, alike } from './picture';
 import type { Carried, Problem } from './walls';
 
@@ -58,7 +58,7 @@ export interface MapRow extends Measured {
   /** What each look found that players must not see, in the order of the looks. */
   marks: Marks[];
   /** What a person gave to be painted over before those. It is no look. Null if nothing. */
-  byHand: Marks | null;
+  byHand: HandMarks | null;
   /** The marks of all looks but the last were painted out, and the last, a check, found none: only then may players see it. */
   clean: boolean;
   shown: Shown | null;

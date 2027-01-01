@@ -87,6 +87,7 @@ async function run(argv: string[], { fails, lookFails, isOpen, opensWhileBuilt, 
     env: { DATABASE_URL: loadTestDatabaseUrl(process.env), FOUNDRY_APP_PATH: join(root, 'app'), FOUNDRY_DATA_PATH: join(root, 'UserData') },
     repository: join(root, 'repository'),
     pictures: join(root, 'book'),
+    kept: join(root, 'kept'),
     open,
     build: () => {
       if (opensWhileBuilt) isNowOpen = true;
@@ -120,6 +121,22 @@ describe('the world in which maps are checked', () => {
     // What only the DM may know stays in the database.
     expect(kept).toMatchObject({ ...REVIEW_GAME, bookMap: HASH, known: { secretDoors: [{ door: HIDDEN }] } });
     expect(readdirSync(copies)).toEqual([kept!.file]);
+  });
+
+  it('has copies of the files of tiles and sounds, which go with it', async () => {
+    const store = adventureStore(connection.db);
+    const adventure = (await store.find('SECRET Tale'))!;
+    const [roof, brook] = [`${'1'.repeat(64)}.svg`, `${'2'.repeat(64)}.ogg`];
+    mkdirSync(join(root, 'kept'));
+    for (const file of [roof, brook]) writeFileSync(join(root, 'kept', file), file);
+    const prepared = (await store.prepared(adventure)).get(HASH)!;
+    await store.savePrepared(adventure, HASH, { ...prepared, scene: { ...prepared.scene, tiles: [{ file: roof, x: 0, y: 0, width: 100, height: 100 }], sounds: [{ file: brook, x: 0, y: 0, radius: 20, volume: 0.5 }] } });
+    expect((await run(['SECRET Tale', `--maps=${number}`])).code).toBe(0);
+    expect(readdirSync(copies).map((file) => file.split('.')[1]).sort()).toEqual(['ogg', 'png', 'svg']);
+    expect(readdirSync(copies).sort()).toEqual((await files()).map(({ file }) => file).sort());
+    await run(['--remove']);
+    expect(readdirSync(copies)).toEqual([]);
+    expect(readdirSync(join(root, 'kept')).sort()).toEqual([roof, brook].sort());
   });
 
   it('leaves out what a prepared map stands for, and says so', async () => {

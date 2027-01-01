@@ -1,6 +1,7 @@
 // The walls of a map of a book as Foundry is sent them, which every player's client then has, and what only the DM may know of them.
 import type { MapScene, Square } from '@dungeon/shared';
 import type { Carried, Secret } from '../adventure/walls';
+import type { PlaceOfMap } from '../prepare/places';
 import type { PagesOfMap } from '../prepare/prepared';
 import type { RoomsOfMap } from '../prepare/rooms';
 
@@ -23,6 +24,9 @@ export interface KnownOfMap {
     /** How many pixels of the scene a square is. */
     gridSize: number;
     map: RoomsOfMap;
+    places?: PlaceOfMap[];
+    /** Of its picture, by which it is told from the other maps of the book. Only what the store gives has it. */
+    hash?: string;
     book?: PagesOfMap;
   };
 }

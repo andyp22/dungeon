@@ -20,7 +20,7 @@ export interface Table {
   turn: Pick<Turn, 'id' | 'privateTo' | 'fight'>;
   store: Pick<
     GameStore,
-    'runStep' | 'openStep' | 'openSteps' | 'closeStep' | 'dropStep' | 'addRollRequest' | 'rollPosted' | 'rollStatus' | 'spentFor' | 'closeRoll' | 'takeActions' | 'actionsFor' | 'settledInRound' | 'exchanges' | 'plan' | 'places' | 'bookSections' | 'mapFile' | 'drawnMaps'
+    'runStep' | 'openStep' | 'openSteps' | 'closeStep' | 'dropStep' | 'addRollRequest' | 'rollPosted' | 'rollStatus' | 'spentFor' | 'closeRoll' | 'takeActions' | 'actionsFor' | 'settledInRound' | 'exchanges' | 'plan' | 'places' | 'bookSections' | 'preparedMaps' | 'mapFile' | 'drawnMaps'
   >;
   /** The map library, if there is one. */
   maps?: (Pick<Maps, 'search' | 'has' | 'rooms' | 'about' | 'scene'> & Partial<Pick<Maps, 'known'>>) | undefined;
@@ -117,7 +117,7 @@ async function perform({ turn, store, maps = NO_MAPS, command, signal, timing }:
   let outcome: Outcome;
   try {
     if (!tool) throw new Uncertain('This cannot be finished any more');
-    outcome = await tool.run({ id, privateTo: turn.privateTo, change, ask, mapScene, mapRooms: (map) => maps.rooms(map), mapKnown: async (file) => maps.known?.(file), aboutMap: (map) => maps.about(map), look: lookWith(command), bookSections: () => store.bookSections() }, input);
+    outcome = await tool.run({ id, privateTo: turn.privateTo, change, ask, mapScene, mapRooms: (map) => maps.rooms(map), mapKnown: async (file) => maps.known?.(file), aboutMap: (map) => maps.about(map), look: lookWith(command), bookSections: () => store.bookSections(), preparedMaps: () => store.preparedMaps() }, input);
   } catch (error) {
     if (error instanceof Refused) await store.dropStep(turn.id, seq);
     if (!(error instanceof Uncertain)) throw error;
@@ -222,7 +222,7 @@ export function createToolExecutor({ onFatal, hold, earlier, ...table }: Table &
     onFatal(error);
     return refuse('The turn has ended.');
   };
-  const records = () => ({ plan: () => store.plan(), places: (limit: number) => store.places(limit), bookSections: () => store.bookSections(), maps: table.maps ?? NO_MAPS });
+  const records = () => ({ plan: () => store.plan(), places: (limit: number) => store.places(limit), bookSections: () => store.bookSections(), preparedMaps: () => store.preparedMaps(), maps: table.maps ?? NO_MAPS });
   const look = lookWith(command);
 
   async function act(tool: ActTool, step: { name: string; input: Record<string, unknown> }, key: string): Promise<unknown> {

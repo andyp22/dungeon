@@ -481,6 +481,37 @@ describe('a map from the library', () => {
     expect(inn).toMatchObject({ name: 'Inn', flags: {} });
   });
 
+  const named = (kind: string) => `${'0b'.repeat(16)}.${kind}`;
+  const inMaps = (kind: string) => `assets/claude-dungeon-master/maps/${named(kind)}`;
+  const tile = { file: named('webp'), x: 10, y: 20, width: 200, height: 100 };
+  const sound = { file: named('ogg'), x: 100, y: 200, radius: 30, volume: 0.5 };
+
+  it('has its tiles, which nobody moves by accident, and its sounds', async () => {
+    const { create } = stubWorld();
+    const fetched = served();
+    const roof = { ...tile, file: named('svg'), elevation: 20, texture: { scaleX: 2, fit: 'cover' as const }, occlusion: { mode: 1 as const, alpha: 0 } };
+    await activateScene({ map: { ...map, tiles: [tile, tile, roof], sounds: [{ ...sound, walls: false }] } }, from(GOBLIN));
+    const made = { x: 10, y: 20, width: 200, height: 100, locked: true, hidden: false };
+    expect(create.scene.mock.calls[0]?.[0]).toMatchObject({
+      tiles: [
+        { ...made, texture: { src: inMaps('webp') } },
+        { ...made, texture: { src: inMaps('webp') } },
+        { ...made, elevation: 20, texture: { scaleX: 2, fit: 'cover', src: inMaps('svg') }, occlusion: { mode: 1, alpha: 0 } },
+      ],
+      sounds: [{ path: inMaps('ogg'), x: 100, y: 200, radius: 30, volume: 0.5, walls: false, hidden: false }],
+    });
+    expect(JSON.stringify(create.scene.mock.calls[0]?.[0])).not.toContain('"file"');
+    // Each file is asked for once, also if it is there several times.
+    expect(fetched).toHaveBeenCalledTimes(4);
+  });
+
+  it('is made without a tile or sound whose file Foundry does not have', async () => {
+    const { create } = stubWorld();
+    vi.stubGlobal('fetch', vi.fn((src: string) => Promise.resolve({ ok: !/svg|ogg/.test(src) })));
+    await activateScene({ map: { ...map, tiles: [{ ...tile, file: named('svg') }, tile], sounds: [sound] } }, from(GOBLIN));
+    expect(create.scene.mock.calls[0]?.[0]).toMatchObject({ tiles: [{ texture: { src: inMaps('webp') } }], sounds: [] });
+  });
+
   it('that is only to look at has no grid, and says of itself that it is that', async () => {
     const { create } = stubWorld();
     served();

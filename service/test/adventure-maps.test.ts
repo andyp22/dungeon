@@ -996,9 +996,65 @@ describe('a run that is limited', () => {
   });
 });
 
+describe('marks by hand in place of those of the model', () => {
+  it('have a map that could not be made fit checked anew, once, without another first look', async () => {
+    const hash = put('a.png');
+    const bad = (x: number) => checks(false, { picture: 'whole', ...circle(x, 500) });
+    await run([says({ playersMaySee: false, marks: circle(200, 200) }), bad(300), bad(400), bad(500)]);
+    expect((await stored())[0]).toMatchObject({ clean: false, marks: { length: 4 } });
+
+    const copies = [{ x: 180, y: 180, width: 40, height: 40, from: { x: 600, y: 180 } }];
+    writeFileSync(join(root, 'corrections.json'), JSON.stringify({ [hash]: { marks: { copies, instead: true } } }));
+    const again = await run([checks(true)]);
+    expect(again.requests.map(({ tools }) => tools[0]?.name)).toEqual(['record_check']);
+    expect((await stored())[0]).toMatchObject({ clean: true, shown: { use: 'picture' }, marks: [NO_MARKS, NO_MARKS], byHand: { copies, instead: true } });
+    expect(again.printed).toContain('Kept: 1 picture, 1 of them maps. 1 map can be shown, 1 of them painted over.');
+
+    // Nothing is asked about it again, and it stays so without the file.
+    expect((await run([])).code).toBe(0);
+    rmSync(join(root, 'corrections.json'));
+    expect((await run([])).code).toBe(0);
+    expect((await stored())[0]).toMatchObject({ clean: true, byHand: { copies } });
+  }, 60_000);
+});
+
+describe('a run for one page of the book', () => {
+  const lines = Array.from({ length: 12 }, (_, i) => ({ text: `This is SECRET line ${i} of a page that tells of something`, y: 700 - 12 * i }));
+  const pdf = async (name: string, ...maps: Buffer[]) => writeFileSync(join(folder, name), testPdf(await Promise.all(maps.map(async (map) => ({ lines, images: [await testImage(map, [300, 0, 0, 240, 50, 50])] })))));
+  const asked = ({ requests }: { requests: { tools: readonly { name: string }[] }[] }) => requests.map(({ tools }) => tools[0]?.name);
+
+  it('looks at and checks only what is on that page, and leaves all others as they were', async () => {
+    // One that waits for its check from before.
+    const waiting = put('a.png', { seed: 1 });
+    await run([says(), [{ fail: 'SECRET' }]]);
+    put('b.png', { seed: 2 });
+    await pdf('book.pdf', testMap({ seed: 3 }), testMap({ seed: 4 }));
+    await pdf('other.pdf', testMap({ seed: 5 }), testMap({ seed: 6 }));
+
+    const counted = await run([], { argv: [folder, '--page=2', '--count'] });
+    expect(counted).toMatchObject({ code: 0, requests: [] });
+    expect(counted.printed[0]).toMatch(/1 to be looked at by some-model, each once and sent as 1 image\.$/);
+    expect(counted.printed).toContain('Left out, as they are not on page 2 of the book: 4 new pictures and 1 map that waits for its check.');
+
+    const one = await run([says(), checks(true)], { argv: [folder, '--page=2'] });
+    expect(one.code).toBe(0);
+    expect(asked(one)).toEqual(['record_picture', 'record_check']);
+    const rows = await stored();
+    expect(rows).toHaveLength(2);
+    expect(rows.find(({ hash }) => hash === waiting)).toMatchObject({ used: true, clean: false });
+    expect(rows.find(({ hash }) => hash !== waiting)).toMatchObject({ inPdf: true, used: true, clean: true });
+  }, 60_000);
+
+  it('refuses a page without a picture, or together with what leaves the book out', async () => {
+    await pdf('book.pdf', testMap({ seed: 3 }));
+    expect(await run([], { argv: [folder, '--page=7'] })).toMatchObject({ code: 1, requests: [], said: expect.stringMatching(/no picture that can be a map on page 7 of the book/i) as string });
+    for (const other of ['--images-only', '--walls']) expect(await run([], { argv: [folder, '--page=1', other] })).toMatchObject({ code: 1, said: expect.stringMatching(/^Usage/) as string });
+  }, 30_000);
+});
+
 describe('the command', () => {
-  it.each([[[]], [['a', 'b', 'c']], [['a', '--other']], [['a', '--at-most']], [['a', '--at-most=']], [['a', '--at-most=0']], [['a', '--at-most=-1']], [['a', '--at-most=1.5']], [['a', '--at-most=1e3']], [['a', '--at-most=ten']], [['a', '--at-most=1', '--at-most=2']]])('says how it is used, given %j', async (argv) => {
-    expect(await run([], { argv })).toMatchObject({ code: 1, said: 'Usage: npm run adventure:maps -- <folder> [name] [--count] [--images-only] [--at-most=<n>] [--walls]' });
+  it.each([[[]], [['a', 'b', 'c']], [['a', '--other']], [['a', '--at-most']], [['a', '--at-most=']], [['a', '--at-most=0']], [['a', '--at-most=-1']], [['a', '--at-most=1.5']], [['a', '--at-most=1e3']], [['a', '--at-most=ten']], [['a', '--at-most=1', '--at-most=2']], [['a', '--page=0']], [['a', '--page=x']], [['a', '--page=1', '--page=2']]])('says how it is used, given %j', async (argv) => {
+    expect(await run([], { argv })).toMatchObject({ code: 1, said: 'Usage: npm run adventure:maps -- <folder> [name] [--count] [--images-only] [--at-most=<n>] [--page=<n>] [--walls]' });
   });
 
   it('refuses an adventure that was not imported, and takes another name for the folder', async () => {
