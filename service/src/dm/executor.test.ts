@@ -313,20 +313,6 @@ describe('a drawn map', () => {
       expect(await secrets()).toEqual([]);
     });
 
-    it('has the DM told of the ways that the map does not show apart from them, and one opened like them', async () => {
-      const gate = way(300);
-      maps.known.mockResolvedValue({ secretDoors: [{ ...one, at: { col: 2, row: 0 } }], unmarkedWays: [{ ...gate, at: { col: 6, row: 0 }, between: ['12', '13'] }], rooms: [] });
-      type Ways = { scene: { secretDoors: object[]; unmarkedWays?: { id: string }[] } };
-      const read = async () => (json(await executor().call('read_scene', {})) as Ways).scene;
-      const { secretDoors, unmarkedWays } = await read();
-      expect(secretDoors).toHaveLength(1);
-      expect(unmarkedWays).toEqual([{ id: expect.any(String) as string, at: { col: 6, row: 0 }, between: ['12', '13'] }]);
-      expect(json(await executor().call('reveal_secret_door', { door: unmarkedWays?.[0]?.id }))).toMatchObject({ locked: false });
-      expect(foundry.sent('reveal_door')).toMatchObject([{ args: { sceneId: SCENE, ...gate } }]);
-      foundry.state.scene = scene({ doors: [gate.door] });
-      expect(await read()).not.toHaveProperty('unmarkedWays');
-    });
-
     it('has one that is found given its way through the walls, once, and no longer lists it', async () => {
       const [, door] = await secrets();
       const find = ['reveal_secret_door', { door: door?.id }] as const;
@@ -1153,7 +1139,7 @@ describe('a map from the library', () => {
   });
 
   it('says what the DM has to know to use it', async () => {
-    const about = { scale: '5 feet a square', lookOnly: 'only to look at', buildings: 'solid blocks' };
+    const about = { scale: '5 feet a square', lookOnly: 'only to look at' };
     maps.about.mockResolvedValueOnce(about);
     expect(json(await executor().call(...show))).toEqual({ shown: 'Map 000000', map: 'cellar.dd2vtt', ...about });
   });

@@ -11,7 +11,7 @@ import { type ChapterDetail, type ChapterPlan, type Clue, type Draft, type Encou
 import type { Agreement } from '../dm/campaign';
 import type { TokenCounts } from '../dm/providers/types';
 import type { AskedRoll, Verdict } from '../dm/rolls';
-import type { KnownOfMap } from '../maps/book-walls';
+import type { KnownOfMap } from '../maps/known';
 import { type Prepared, knownOf } from '../prepare/prepared';
 import type { OfBook } from '../maps/library';
 import type { Database } from './client';

@@ -1,6 +1,6 @@
 import { type WallPlace, withoutGaps } from '@dungeon/shared';
 import { describe, expect, it } from 'vitest';
-import type { KnownOfMap } from '../maps/book-walls';
+import type { KnownOfMap } from '../maps/known';
 import { type DrawnWall, hideSecretDoors } from './secret-doors';
 
 interface Drawn extends DrawnWall {

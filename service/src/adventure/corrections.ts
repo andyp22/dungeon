@@ -17,11 +17,6 @@ export interface Correction {
   feet?: number | undefined;
   /** It is only to look at, whatever its scale. That it is for play cannot be said, as that takes a scale. */
   use?: 'picture' | undefined;
-  /**
-   * `false`: the map is shown without walls, whatever a model said of it. `solid`: its buildings are seen from the roof, and nobody goes in. So are its other versions.
-   * `from`: it has those of the answer that is stored with that picture, by its hash, as a person knows that both are the same map.
-   */
-  walls?: false | 'solid' | { from: string } | undefined;
 }
 
 /** Smaller ones make more squares than a scene may have. */
@@ -47,7 +42,8 @@ const correctionSchema = z.strictObject({
   grid: z.strictObject({ size: z.number().min(LEAST_SQUARE), x: z.number().min(0), y: z.number().min(0) }).refine(({ size, x, y }) => x < size && y < size).optional(),
   feet: z.number().min(1).max(MOST_FEET).optional(),
   use: z.literal('picture').optional(),
-  walls: z.union([z.literal(false), z.literal('solid'), z.strictObject({ from: hashSchema })]).optional(),
+  /** Of an earlier version, which gave maps walls. Whatever it is, it is left out. */
+  walls: z.unknown().optional(),
 }).refine((correction) => Object.values(correction).some((value) => value !== undefined));
 /** By the hash of the picture, as `MapRow` has it. */
 const fileSchema = z.record(hashSchema, correctionSchema);
@@ -71,5 +67,8 @@ export async function readCorrections(path: string): Promise<ReadonlyMap<string,
   }
   const read = fileSchema.safeParse(content);
   if (!read.success) throw refused('does not have the right form');
-  return new Map(Object.entries(read.data).map(([hash, { marks, grid, feet, use, walls }]) => [hash, { ...(marks && { marks }), ...(grid && { grid }), ...(feet !== undefined && { feet }), ...(use && { use }), ...(walls !== undefined && { walls }) }]));
+  return new Map(Object.entries(read.data).flatMap(([hash, { marks, grid, feet, use }]) => {
+    const correction = { ...(marks && { marks }), ...(grid && { grid }), ...(feet !== undefined && { feet }), ...(use && { use }) };
+    return Object.keys(correction).length ? [[hash, correction] as const] : [];
+  }));
 }

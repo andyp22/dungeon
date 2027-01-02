@@ -1,7 +1,7 @@
 // Which pictures of a book are surely one map, so that the user prepares it once, and which of them shows it best.
 import { type MapRow, signs } from '../adventure/versions';
 
-/** What two have in common if one answer of a model serves both: that is only kept for what is surely the same map. */
+/** What two have in common if one answer of a model served both in an earlier version: that was only kept for what is surely the same map. */
 function keyOf(row: MapRow, rows: ReadonlyMap<string, MapRow>): string {
   const seen = new Set<string>();
   let at = row.hash;

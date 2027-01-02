@@ -1,6 +1,6 @@
 # Phase 8: checking adventures from PDFs by hand
 
-Phase 8 is done for now, with parts left for later. This list covers only the maps of an imported book: their walls and doors, their scale, and preparing them yourself in Foundry (phase-8-maps.md). **Sections 1 to 4 now need a map that you prepared, so do section 7 first.** What is ticked there was checked with walls that the service made. The rest is added when it is built.
+Phase 8 is done for now, with parts left for later. This list covers only the maps of an imported book: their walls and doors, their scale, and preparing them yourself in Foundry (phase-8-maps.md). **Sections 1 to 4 now need a map that you prepared, so do section 7 first.** What is ticked there was checked with walls that the service made; since 2027-01-01 it makes none, and only your own walls are used. The rest is added when it is built.
 
 **First check, 2026-12-30:** section 1 passed on a map with walls. Another map of the book had the wrong scale and no walls. The cause is known and maps are to be gone through later ([phase-8.md](../docs/phase-8.md), step 6b).
 
@@ -29,10 +29,15 @@ Do these as your Player user.
 - [x] Close the door again. The room behind it should be out of sight.
 - [x] The party should not have been put inside rock, or in a room by itself with no way out.
 
-## 2. Ways that look shut
+## 2. Without the walls that the service made
 
-- [ ] If you come to a gate, stair or opening that is drawn but stops you, say that you go through. The DM should open it or tell you why not. It should not need to be told how the map works.
-- [ ] The DM should never say by itself that a wall hides something, or that "the map" shows or does not show a way.
+The service made walls for these maps until 2027-01-01. That is taken out, so check that nothing else went with it.
+
+- [ ] `npm run adventure:maps -- <folder> --walls` should only print how the command is used, and `--walls` should not be in that text.
+- [ ] With `GM_PROVIDER=fake` set in the terminal, run `npm run adventure:maps -- <folder>`. It should take `data/adventure-corrections.json` as it is, also where it still says `walls`, say nothing of walls, and show at least as many maps as before. Pictures that still wait for a look fail on purpose.
+- [ ] `npm run maps:collect -- "<name of the adventure>"` should take your prepared maps as before.
+- [ ] Ask the DM for a map that you prepared. Your walls, doors and lights should be there, and the DM should still know in which room you are.
+- [ ] The DM should never say by itself that a wall hides something.
 
 ## 3. Secret doors
 

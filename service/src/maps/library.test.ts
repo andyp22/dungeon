@@ -568,9 +568,8 @@ describe('the maps of the book that a game runs', () => {
 
   it('are never for play for walls that the service once made', async () => {
     const walls = { of: 'x', from: 'x', lines: [[1, 1, 9, 1]] as [number, number, number, number][], doors: [], secrets: [], rooms: [], solid: true as const };
-    const maps = library({ maps: [mill({ walls })], data: foundry() });
+    const maps = library({ maps: [{ ...MILL, shown: { ...MILL.shown!, walls } as BookMap['shown'] }], data: foundry() });
     expect((await maps.search('', 1)).maps).toMatchObject([{ walls: false, lookOnly: expect.any(String) as string }]);
-    expect(await maps.about(ID)).not.toHaveProperty('buildings');
     expect(await maps.scene(ID, names())).toMatchObject({ picture: true, walls: [] });
   });
 

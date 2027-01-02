@@ -45,25 +45,25 @@ const box = (x: number, y: number, a: number, b: number) => [wall(x, y, a, y), w
 const scene = (walls: Walls, more: Partial<MapScene> = {}): MapScene => ({ file: `${'a'.repeat(32)}.png`, width: 500, height: 500, gridSize: 50, walls, lights: [], lit: true, ...more });
 
 describe('how much room there is around a square', () => {
-  it('is all that can be walked to, through doors as well, and says whether that is at the edge', () => {
-    expect(roomAround(scene([]), { col: 5, row: 5 })).toEqual({ squares: 100, atEdge: true });
-    expect(roomAround(scene(box(4, 4, 7, 6)), { col: 5, row: 5 })).toEqual({ squares: 6, atEdge: false });
-    expect(roomAround(scene(box(4, 4, 7, 6)), { col: 0, row: 0 })).toEqual({ squares: 94, atEdge: true });
+  it('is all that can be walked to, through doors as well', () => {
+    expect(roomAround(scene([]), { col: 5, row: 5 })).toBe(100);
+    expect(roomAround(scene(box(4, 4, 7, 6)), { col: 5, row: 5 })).toBe(6);
+    expect(roomAround(scene(box(4, 4, 7, 6)), { col: 0, row: 0 })).toBe(94);
     const [top, ...rest] = box(4, 4, 7, 6);
     const doored = [wall(4, 4, 5, 4), wall(6, 4, 7, 4), { c: [250, 200, 300, 200], kind: 'door' } as Walls[number], ...rest];
     expect(top).toBeDefined();
-    expect(roomAround(scene(doored), { col: 5, row: 5 })).toEqual({ squares: 100, atEdge: true });
+    expect(roomAround(scene(doored), { col: 5, row: 5 })).toBe(100);
   });
 
   it('goes through the doors of walls that a person drew, and past what stops nobody', () => {
     const drawn = (more: { door?: 'closed' | 'locked'; move?: 0 }): Walls => box(4, 4, 7, 6).map(({ c }) => ({ c, move: 20, sight: 20, light: 20, sound: 20, ...more }));
-    expect(roomAround(scene(drawn({})), { col: 5, row: 5 }).squares).toBe(6);
-    for (const more of [{ door: 'closed' }, { door: 'locked' }, { move: 0 }] as const) expect(roomAround(scene(drawn(more)), { col: 5, row: 5 }).squares).toBe(100);
+    expect(roomAround(scene(drawn({})), { col: 5, row: 5 })).toBe(6);
+    for (const more of [{ door: 'closed' }, { door: 'locked' }, { move: 0 }] as const) expect(roomAround(scene(drawn(more)), { col: 5, row: 5 })).toBe(100);
   });
 
   it('counts slanted walls, and not what can be walked past', () => {
-    expect(roomAround(scene([wall(0, 10, 10, 0)]), { col: 0, row: 0 }).squares).toBeLessThan(60);
-    expect(roomAround(scene(box(4, 4, 7, 6).map((each) => ({ ...each, kind: 'object' }))), { col: 5, row: 5 }).squares).toBe(100);
+    expect(roomAround(scene([wall(0, 10, 10, 0)]), { col: 0, row: 0 })).toBeLessThan(60);
+    expect(roomAround(scene(box(4, 4, 7, 6).map((each) => ({ ...each, kind: 'object' }))), { col: 5, row: 5 })).toBe(100);
   });
 });
 
@@ -71,18 +71,13 @@ describe('where the test character stands', () => {
   const known = (...middles: [number, number][]) => ({ secretDoors: [], rooms: middles.map(([col, row], i) => ({ label: String(i), middle: { col, row } })) });
 
   it('is left to the module where the map says it, or nothing else is known', () => {
-    expect(placeFor(scene(box(1, 1, 9, 9), { start: { col: 2, row: 2 } }), known([8, 8]), false)).toBeUndefined();
-    expect(placeFor(scene([]), undefined, false)).toBeUndefined();
-    expect(placeFor(scene(box(1, 1, 9, 9)), known(), false)).toBeUndefined();
+    expect(placeFor(scene(box(1, 1, 9, 9), { start: { col: 2, row: 2 } }), known([8, 8]))).toBeUndefined();
+    expect(placeFor(scene([]), undefined)).toBeUndefined();
+    expect(placeFor(scene(box(1, 1, 9, 9)), known())).toBeUndefined();
   });
 
   it('is in the room nearest to the middle', () => {
-    expect(placeFor(scene(box(1, 1, 9, 9)), known([1, 1], [7, 6], [9, 9]), false)).toEqual({ col: 7, row: 6 });
-  });
-
-  it('is outside of solid buildings', () => {
-    const at = placeFor(scene(box(3, 3, 8, 7)), known(), true)!;
-    expect(at).toEqual({ col: 5, row: 7 });
+    expect(placeFor(scene(box(1, 1, 9, 9)), known([1, 1], [7, 6], [9, 9]))).toEqual({ col: 7, row: 6 });
   });
 });
 

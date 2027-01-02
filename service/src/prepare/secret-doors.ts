@@ -1,6 +1,6 @@
 // The walls that the user drew, as Foundry is sent them. Every player's client then has them, so nothing in them may tell where a secret door is.
 import { type Square, type WallPlace, withoutGaps } from '@dungeon/shared';
-import type { KnownOfMap } from '../maps/book-walls';
+import type { KnownOfMap } from '../maps/known';
 import { crosses, distanceTo } from './walkable';
 
 /** A wall as Foundry has it, with all that is sent of it and nothing else. What is not named here is passed on as it is. */

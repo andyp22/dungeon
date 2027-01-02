@@ -3,7 +3,7 @@ import type { BookSection } from '../adventure/reading';
 import { knownOf } from '../prepare/prepared';
 import { type DrawnLabel, roomsOf } from '../prepare/rooms';
 import { type DrawnWall, hideSecretDoors } from '../prepare/secret-doors';
-import type { KnownOfMap } from './book-walls';
+import type { KnownOfMap } from './known';
 import { type DoorsNow, roomOf, roomsNow } from './book-rooms';
 
 const NORMAL = { move: 20, sight: 20, door: 0, ds: 0 } as const;

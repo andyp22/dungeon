@@ -3,7 +3,7 @@ import type { CommandData, Square, WallPlace } from '@dungeon/shared';
 import type { BookSection } from '../adventure/reading';
 import { linkRooms } from '../prepare/book-link';
 import { type Way, roomFinder } from '../prepare/rooms';
-import type { KnownOfMap } from './book-walls';
+import type { KnownOfMap } from './known';
 
 type By = Way['by'];
 

@@ -7,7 +7,7 @@ import { extname, join } from 'node:path';
 import type { BookMap, DrawnMap, MapWish } from '../db/store';
 import { bookId, drawnId, paintedId } from '../db/store';
 import { type Prepared, knownOf, sceneOf } from '../prepare/prepared';
-import type { KnownOfMap } from './book-walls';
+import type { KnownOfMap } from './known';
 import { type Described, MapProblem, type MapData, readDrawnOn, readExport, readPicture, readSized } from './files';
 
 export { MapProblem } from './files';
@@ -36,12 +36,10 @@ export interface MapHit extends Described {
   gridDrawn?: true;
   /** That nobody can be put on it, if that is so. */
   lookOnly?: string;
-  /** What the buildings on it are, where nobody can go in. No map has it any more: it goes with the walls that the service made. */
-  buildings?: string;
 }
 
 /** What the DM has to know of a map to use it. */
-export type AboutMap = Pick<MapHit, 'scale' | 'lookOnly' | 'buildings'>;
+export type AboutMap = Pick<MapHit, 'scale' | 'lookOnly'>;
 
 export interface MapCheck {
   usable: number;
@@ -97,7 +95,7 @@ export interface Maps {
   rooms(map: string): Promise<RoomsSummary | undefined>;
   /** Where the secret doors and the numbered rooms of a scene are, by the file of its picture, if it is of a map of the book that was prepared. */
   known(file: string): Promise<KnownOfMap | undefined>;
-  /** How many feet a square is, whether it is only to look at, and what its buildings are, as far as there is something to say. */
+  /** How many feet a square is, and whether it is only to look at, as far as there is something to say. */
   about(id: string): Promise<AboutMap>;
   /** Copies the picture into Foundry's data folder and gives what its scene is made of. Throws `MapProblem`. */
   scene(id: string, nameFor: NameFor): Promise<MapScene>;
@@ -395,8 +393,8 @@ export function createMaps({ folder, paintedFolder, bookFolder, keptFolder, foun
       },
 
       async about(id) {
-        const { scale, lookOnly, buildings } = (await bookMaps(book)).find(({ hit }) => hit.map === id)?.hit ?? {};
-        return { ...(scale && { scale }), ...(lookOnly && { lookOnly }), ...(buildings && { buildings }) };
+        const { scale, lookOnly } = (await bookMaps(book)).find(({ hit }) => hit.map === id)?.hit ?? {};
+        return { ...(scale && { scale }), ...(lookOnly && { lookOnly }) };
       },
 
       async scene(id, nameFor) {

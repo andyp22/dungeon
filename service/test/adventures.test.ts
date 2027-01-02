@@ -1,18 +1,20 @@
 import { mkdtempSync, rmSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { basename, join } from 'node:path';
-import { sql } from 'drizzle-orm';
+import { and, eq, sql } from 'drizzle-orm';
 import { afterAll, beforeAll, beforeEach, describe, expect, it } from 'vitest';
 import type { AdventureFile } from '../src/adventure/folder';
 import { runImport } from '../src/adventure/run';
 import type { Section } from '../src/adventure/sections';
 import { testRow as map } from '../src/adventure/test-map';
 import { textPdf } from '../src/adventure/test-pdf';
+import type { Shown } from '../src/adventure/versions';
 import { loadTestDatabaseUrl } from '../src/config';
 import { adventureStore } from '../src/db/adventures';
 import { migrateDatabase } from '../src/db/migrate';
+import { adventureMaps } from '../src/db/schema';
 import { gameStore } from '../src/db/store';
-import type { KnownOfMap } from '../src/maps/book-walls';
+import type { KnownOfMap } from '../src/maps/known';
 import { type Prepared, knownOf } from '../src/prepare/prepared';
 import { openEmptyTestDatabase } from './database';
 
@@ -41,6 +43,7 @@ const SHOWN = { file: `${'f'.repeat(64)}.webp`, columns: 12.5, rows: 10, feet: 1
 /** The picture that was drawn on. */
 const DRAWN_ON = { ...SHOWN, file: PREPARED.file };
 const store = () => adventureStore(connection.db);
+const showInstead = (adventure: number, hash: string, shown: Shown | null) => connection.db.update(adventureMaps).set({ shown }).where(and(eq(adventureMaps.adventure, adventure), eq(adventureMaps.hash, hash)));
 const rows = async (query: ReturnType<typeof sql>) => [...(await connection.db.execute(query))];
 const stored = () =>
   rows(sql`select a.name, f.path, f.role, s.number, s.title, s.above, s.also, s.page, s.last_page, s.text
@@ -250,11 +253,13 @@ describe('the adventure of a game', () => {
     expect(await game().mapKnown(await game().mapFile('plain', 'webp'))).toBeUndefined();
   });
 
-  it('keeps where the rooms and doors of a map are, without what Postgres refuses', async () => {
-    const tale = (await store().find('Tale')) ?? 0;
-    const floorPlan = { inside: true, rooms: [{ outline: [{ x: 1, y: 2.5 }], outdoors: false, label: '1\0', plan: 1 }, { outline: [], outdoors: true, label: null, plan: 2 }], doors: [] };
-    await store().saveMap(tale, map('m1', { floorPlan }));
-    expect(await store().maps(tale)).toMatchObject([{ floorPlan: { ...floorPlan, rooms: [{ label: '1' }, { label: null }] } }]);
+  it('keeps what was once paid for and is no longer read, whatever is saved of the picture, and gives no walls that it was shown with', async () => {
+    const tale = (await store().find('Tale'))!;
+    await store().saveMap(tale, map('m1', { shown: SHOWN, clean: true }));
+    await connection.db.execute(sql`update adventure_maps set floor_plan = '{"inside": true}', plan_of = 'm2', shown = shown || '{"walls": {"of": "m2"}}'`);
+    expect(JSON.stringify(await store().maps(tale))).not.toMatch(/floorPlan|inside/);
+    for (const planOf of [null, 'm3']) await store().saveMap(tale, map('m1', { shown: SHOWN, clean: true, place: 'Other', planOf }));
+    expect(await rows(sql`select place, floor_plan, plan_of, shown from adventure_maps`)).toEqual([{ place: 'Other', floor_plan: { inside: true }, plan_of: 'm2', shown: SHOWN }]);
   });
 
   describe('with a map that the user prepared', () => {
@@ -267,9 +272,9 @@ describe('the adventure of a game', () => {
 
     it('is not taken when its picture is another now, or has not passed its check, and what was kept stays', async () => {
       const other = { ...PREPARED, also: [] };
-      await store().saveShown(await tale(), 'm1', SHOWN);
+      await showInstead(await tale(), 'm1', SHOWN);
       expect(await store().savePrepared(await tale(), 'm1', other)).toBe(false);
-      await store().saveShown(await tale(), 'm1', null);
+      await showInstead(await tale(), 'm1', null);
       expect(await store().savePrepared(await tale(), 'm1', other)).toBe(false);
       await store().saveMap(await tale(), map('m1', { shown: DRAWN_ON, clean: false }));
       expect(await store().savePrepared(await tale(), 'm1', other)).toBe(false);
@@ -295,17 +300,16 @@ describe('the adventure of a game', () => {
       const better = { ...PREPARED, also: [] };
       await store().savePrepared(await tale(), 'm1', better);
       await store().saveMap(await tale(), before!);
-      await store().saveShown(await tale(), 'm1', { ...SHOWN, file: `${'d'.repeat(64)}.webp` });
-      await store().saveWalls(await tale(), 'm1', { of: 'x', from: 'y', problem: 'leaks' }, SHOWN);
-      await store().saveShown(await tale(), 'm1', null);
+      await showInstead(await tale(), 'm1', { ...SHOWN, file: `${'d'.repeat(64)}.webp` });
+      await showInstead(await tale(), 'm1', null);
       await store().replace('Tale', [file('book.pdf', 'h9', [section('Anew')], 'book')]);
       expect(await kept()).toEqual(better);
     });
 
     it('keeps its picture, though another is shown now', async () => {
-      await store().saveShown(await tale(), 'm1', SHOWN);
+      await showInstead(await tale(), 'm1', SHOWN);
       expect(await store().copies()).toEqual(new Set([SHOWN.file, PREPARED.file]));
-      await store().saveShown(await tale(), 'm1', null);
+      await showInstead(await tale(), 'm1', null);
       expect(await store().copies()).toEqual(new Set([PREPARED.file]));
     });
 
@@ -313,7 +317,7 @@ describe('the adventure of a game', () => {
       await startCampaign('Tale');
       const offered = async () => (await game().bookMaps()).map(({ hash, shown, prepared }) => ({ hash, shown, prepared }));
       expect(await offered()).toEqual([{ hash: 'm1', shown: DRAWN_ON, prepared: PREPARED }]);
-      await store().saveShown(await tale(), 'm1', null);
+      await showInstead(await tale(), 'm1', null);
       expect(await offered()).toEqual([{ hash: 'm1', shown: null, prepared: PREPARED }]);
       for (const not of [{ clean: false }, { used: false }, { isMap: false }]) {
         await store().saveMap(await tale(), map('m1', { clean: true, ...not }));
@@ -333,11 +337,11 @@ describe('the adventure of a game', () => {
       expect(await files()).toEqual([]);
       await store().saveMap(await tale(), map('m1', { ...found, shown: painted, clean: true }));
       expect(await files()).toEqual([[painted.file, undefined]]);
-      await store().saveShown(await tale(), 'm1', null);
+      await showInstead(await tale(), 'm1', null);
       expect(await files()).toEqual([]);
       // What was drawn is still there to be taken anew.
       expect(await kept()).toEqual(PREPARED);
-      await store().saveShown(await tale(), 'm1', painted);
+      await showInstead(await tale(), 'm1', painted);
       await store().savePrepared(await tale(), 'm1', { ...PREPARED, file: painted.file });
       expect(await files()).toEqual([[painted.file, painted.file]]);
     });

@@ -140,6 +140,8 @@ Answers that are refused or have to be repeated come on top. The two answers of 
 
 ### Run over all maps (2026-12-30)
 
+*The code for this was taken out on 2027-01-01, as the user now draws the walls ([phase-8-maps.md](../phase-8-maps.md)).*
+
 Built and run with `adventure:maps --walls`, with `claude-opus-5-6`. 43 maps were asked about, in two runs of 8 and 35, besides the two of the trial.
 
 | | Input tokens, all told | Output tokens |

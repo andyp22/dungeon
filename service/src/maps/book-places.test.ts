@@ -1,7 +1,7 @@
 import { describe, expect, it } from 'vitest';
 import type { PreparedMap } from '../db/store';
 import type { PlaceOfMap } from '../prepare/places';
-import type { KnownOfMap } from './book-walls';
+import type { KnownOfMap } from './known';
 import { placesNow, placesOf } from './book-places';
 
 /** Rooms of 4 by 4 in a row, by their labels, and a strip below them that is no room. */

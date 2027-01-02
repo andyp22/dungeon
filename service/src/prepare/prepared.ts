@@ -1,7 +1,7 @@
 // A map that the user prepared in Foundry, as it is kept. All of it but the scene is for the DM alone.
 import type { MapScene } from '@dungeon/shared';
 import { createHash } from 'node:crypto';
-import type { KnownOfMap } from '../maps/book-walls';
+import type { KnownOfMap } from '../maps/known';
 import type { PlaceOfMap } from './places';
 import type { RoomsOfMap } from './rooms';
 

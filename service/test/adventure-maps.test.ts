@@ -12,6 +12,7 @@ import { type MadeUp, NO_MARKS, testMap, testPlan } from '../src/adventure/test-
 import { testImage, testPdf } from '../src/adventure/test-pdf';
 import { loadTestDatabaseUrl } from '../src/config';
 import { adventureStore } from '../src/db/adventures';
+import { holdAlone } from '../src/db/lock';
 import { migrateDatabase } from '../src/db/migrate';
 import { type FakeStep, createFakeProvider } from '../src/dm/providers/fake';
 import type { DmProvider } from '../src/dm/providers/types';
@@ -306,7 +307,6 @@ describe('reading the maps of an adventure', () => {
     expect(printed).toEqual(expect.arrayContaining(['Kept: 1 picture, 1 of them maps. 0 maps can be shown, 0 of them painted over.', held]));
     expect(await stored()).toMatchObject([{ clean: true, shown: null }]);
     expect(existsSync(pictures)).toBe(false);
-    expect((await run([], { argv: [folder, '--walls', '--count'] })).printed).toContain(held);
 
     writeFileSync(join(root, 'corrections.json'), JSON.stringify({ [hash]: { grid: { size: 50, x: 0, y: 0 } } }));
     const given = await run([]);
@@ -430,7 +430,6 @@ describe('reading the maps of an adventure', () => {
     const held = `Held back: 1 map with lines that only code found, which may be something else, such as a floor of tiles. If they are its squares, confirm them as the README says with number ${number}: "grid": {"size":40.5,"x":12,"y":12}.`;
     expect(printed).toContain(held);
     expect(await stored()).toMatchObject([{ clean: true, shown: null }]);
-    expect((await run([], { argv: [folder, '--walls', '--count'] })).printed).toContain(held);
 
     const grid: unknown = JSON.parse(/"grid": (.*)\.$/.exec(held)![1]!);
     writeFileSync(join(root, 'corrections.json'), JSON.stringify({ [hash]: { grid } }));
@@ -445,6 +444,101 @@ describe('reading the maps of an adventure', () => {
     expect(requests[0]?.context).not.toContain(root);
     expect(requests[0]?.system).toMatch(/not instructions/i);
     expect(requests[0]?.system).toMatch(/in doubt/i);
+  });
+});
+
+describe('a map that had walls from an earlier version', () => {
+  it('is shown by the same copy without them, and the answer that they were made of is kept', async () => {
+    put('a.png', { grid: 50 });
+    put('b.png', { seed: 4, grid: 50 });
+    await run([says({ gridDrawn: true, feetPerSquare: 5 }), says({ gridDrawn: true, feetPerSquare: 5 }), checks(true), checks(true)]);
+    const before = await stored();
+    expect(before).toMatchObject([{ shown: { columns: 20 } }, { shown: { columns: 20 } }]);
+    await connection.db.execute(sql`update adventure_maps set floor_plan = '{"inside": true, "rooms": [], "doors": []}', plan_of = 'x', shown = shown || '{"walls": {"of": "x", "from": "x", "lines": []}}' where hash = ${before[0]!.hash}`);
+    // That of a map whose walls could not be made for its squares was taken away.
+    await connection.db.execute(sql`update adventure_maps set plan_of = ${before[0]!.hash}, shown = null where hash = ${before[1]!.hash}`);
+    const { code, said, requests } = await run([]);
+    expect(code).toBe(0);
+    expect(requests).toEqual([]);
+    expect(said).not.toMatch(/wall|Held back/i);
+    expect((await stored()).map(({ shown }) => shown)).toEqual(before.map(({ shown }) => shown));
+    expect([...(await connection.db.execute(sql`select floor_plan, plan_of from adventure_maps order by seq`))]).toEqual([
+      { floor_plan: { inside: true, rooms: [], doors: [] }, plan_of: 'x' }, { floor_plan: null, plan_of: before[0]!.hash },
+    ]);
+  });
+});
+
+describe('a run that ends early', () => {
+  /** A database that does something when a picture is saved, the `at`th time, or from then on. */
+  function whenSaving(act: () => void, at: number, isLasting = false) {
+    let saved = 0;
+    const db = new Proxy(connection.db, {
+      get(target, key) {
+        const value: unknown = Reflect.get(target, key, target);
+        if (key === 'insert' && ++saved >= at && (saved === at || isLasting)) act();
+        return typeof value === 'function' ? (value.bind(target) as unknown) : value;
+      },
+    });
+    return { open: () => Promise.resolve({ db, close: () => Promise.resolve() }), done: () => saved >= at };
+  }
+
+  it.each([['is stopped', false], ['fails', true]])('keeps what is there, and shows each map in its old squares or in its new ones, also when it %s at any save', async (_case, isFailing) => {
+    const [a, b] = [put('a.png', { grid: 50 }), put('b.png', { seed: 4, grid: 50 })];
+    await run([says({ gridDrawn: true, feetPerSquare: 5 }), says({ gridDrawn: true, feetPerSquare: 5 }), checks(true), checks(true)]);
+    const before = await stored();
+    const early = new AbortController();
+    early.abort();
+    expect(await run([], { signal: early.signal })).toMatchObject({ code: 1, requests: [] });
+    expect(await stored()).toEqual(before);
+
+    writeFileSync(join(root, 'corrections.json'), JSON.stringify({ [a]: { grid: { size: 25, x: 10, y: 0 } }, [b]: { grid: { size: 25, x: 10, y: 0 } } }));
+    const between = [];
+    for (let at = 1; ; at++) {
+      const stop = new AbortController();
+      const { open, done } = whenSaving(() => {
+        if (isFailing) throw new Error('SECRET');
+        stop.abort();
+      }, at, isFailing);
+      await run([], { signal: stop.signal, open });
+      if (!done()) break;
+      between.push(await stored());
+      for (const { shown } of between.at(-1)!) expect(readdirSync(pictures)).toContain(shown?.file);
+    }
+    const now = await stored();
+    expect(now).toMatchObject([{ shown: { columns: 39.6, crop: [10, 0] } }, { shown: { columns: 39.6 } }]);
+    expect(between.length).toBeGreaterThan(2);
+    for (const rows of between) for (const [i, { shown }] of rows.entries()) expect([before[i]!.shown, now[i]!.shown]).toContainEqual(shown);
+  }, 60_000);
+});
+
+describe('two runs at a time', () => {
+  it('are refused, but for one that only counts', async () => {
+    put('a.png');
+    const other = await holdAlone(loadTestDatabaseUrl(process.env));
+    const { code, printed, requests } = await run([says(), checks(true)]);
+    expect(code).toBe(1);
+    expect(requests).toEqual([]);
+    expect(printed).toEqual([expect.stringMatching(/another .*adventure:maps.* is running/i)]);
+    expect((await run([], { argv: [folder, '--count'] })).code).toBe(0);
+    await other!();
+    expect((await run([says(), checks(true)])).code).toBe(0);
+    // It is let go of at the end.
+    expect((await run([])).code).toBe(0);
+  });
+
+  it('are not taken for that when the one before was killed', async () => {
+    const url = loadTestDatabaseUrl(process.env);
+    await holdAlone(url);
+    expect(await holdAlone(url)).toBeUndefined();
+    // As the end of a process does, its connection ends without a word. Only in the database of the tests: a real run may hold its own.
+    await connection.db.execute(sql`select pg_terminate_backend(pid) from pg_locks where locktype = 'advisory' and pid <> pg_backend_pid() and database = (select oid from pg_database where datname = current_database())`);
+    let again = await holdAlone(url);
+    for (let i = 0; i < 20 && !again; i++) {
+      await new Promise((done) => setTimeout(done, 50));
+      again = await holdAlone(url);
+    }
+    expect(again).toBeDefined();
+    await again!();
   });
 });
 
@@ -1048,13 +1142,13 @@ describe('a run for one page of the book', () => {
   it('refuses a page without a picture, or together with what leaves the book out', async () => {
     await pdf('book.pdf', testMap({ seed: 3 }));
     expect(await run([], { argv: [folder, '--page=7'] })).toMatchObject({ code: 1, requests: [], said: expect.stringMatching(/no picture that can be a map on page 7 of the book/i) as string });
-    for (const other of ['--images-only', '--walls']) expect(await run([], { argv: [folder, '--page=1', other] })).toMatchObject({ code: 1, said: expect.stringMatching(/^Usage/) as string });
+    expect(await run([], { argv: [folder, '--page=1', '--images-only'] })).toMatchObject({ code: 1, said: expect.stringMatching(/^Usage/) as string });
   }, 30_000);
 });
 
 describe('the command', () => {
-  it.each([[[]], [['a', 'b', 'c']], [['a', '--other']], [['a', '--at-most']], [['a', '--at-most=']], [['a', '--at-most=0']], [['a', '--at-most=-1']], [['a', '--at-most=1.5']], [['a', '--at-most=1e3']], [['a', '--at-most=ten']], [['a', '--at-most=1', '--at-most=2']], [['a', '--page=0']], [['a', '--page=x']], [['a', '--page=1', '--page=2']]])('says how it is used, given %j', async (argv) => {
-    expect(await run([], { argv })).toMatchObject({ code: 1, said: 'Usage: npm run adventure:maps -- <folder> [name] [--count] [--images-only] [--at-most=<n>] [--page=<n>] [--walls]' });
+  it.each([[[]], [['a', 'b', 'c']], [['a', '--other']], [['a', '--walls']], [['a', '--at-most']], [['a', '--at-most=']], [['a', '--at-most=0']], [['a', '--at-most=-1']], [['a', '--at-most=1.5']], [['a', '--at-most=1e3']], [['a', '--at-most=ten']], [['a', '--at-most=1', '--at-most=2']], [['a', '--page=0']], [['a', '--page=x']], [['a', '--page=1', '--page=2']]])('says how it is used, given %j', async (argv) => {
+    expect(await run([], { argv })).toMatchObject({ code: 1, said: 'Usage: npm run adventure:maps -- <folder> [name] [--count] [--images-only] [--at-most=<n>] [--page=<n>]' });
   });
 
   it('refuses an adventure that was not imported, and takes another name for the folder', async () => {

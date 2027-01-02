@@ -5,7 +5,7 @@ import { z } from 'zod';
 import { drawnId } from '../db/store';
 import { mayLeadOn, placesNow, placesOf } from '../maps/book-places';
 import { roomOf, roomsNow } from '../maps/book-rooms';
-import type { KnownOfMap } from '../maps/book-walls';
+import type { KnownOfMap } from '../maps/known';
 import { current, fightKey, waitsForPlayer } from './fight';
 import { type Acting, type Asked, type Look, type Records, type Target, type ToolDefinition, Refused, act, isUse, character, further_to, look, save, shared, recall } from './tool';
 
@@ -210,14 +210,13 @@ function turnNow(fight: Fight | null) {
 /** Foundry knows nothing of the secret doors of a map of the book, so they are named by their scene and place. */
 const secretId = (file: string, c: readonly number[]) => `hidden-${createHash('sha256').update(`${file}/${c.join()}`).digest('hex').slice(0, 12)}`;
 
-/** What the service alone knows of the scene that is shown: its secret doors that nobody has found, and the ways that it does not show. */
+/** What the service alone knows of the scene that is shown: its secret doors that nobody has found. */
 async function knownOf({ map, doors = [] }: { map: string | null; doors?: readonly (readonly number[])[] | undefined }, records: Records | undefined) {
   const known = map === null ? undefined : await records?.maps.known?.(map);
   const found = new Set(doors.map((c) => c.join()));
   return {
     known,
     secretDoors: map === null ? [] : (known?.secretDoors ?? []).filter(({ door }) => !found.has(door.join())).map(({ at, locked, ...way }) => ({ id: secretId(map, way.door), at, way: { ...way, ...(locked && { locked: true as const }) } })),
-    unmarkedWays: map === null ? [] : (known?.unmarkedWays ?? []).filter(({ door }) => !found.has(door.join())).map(({ at, between, ...way }) => ({ id: secretId(map, way.door), at, between, way })),
   };
 }
 
@@ -247,7 +246,7 @@ export const FIGHT_TOOLS: readonly ToolDefinition[] = [
   look({
     name: 'read_scene',
     description:
-      'Reads what is on the map now, and everyone you can name in your tools: the party, and all who are here, with their id, position, hit points, armour class, speed and conditions; the secret doors nobody has found and the locked doors, each with its id and a square beside it; the scenes of this world; and the fight, with whose turn it is. For a drawn map also its rooms, doors and openings. For a map of the book its rooms, by the label that the book gives them, with a square to stand in (middle), and room with each creature that is in one. read is where the book tells of a room, for read_adventure; with exact false that is only the nearest that was found. leadsTo is what is next to it, by which way, as the doors are now, and a square beside that (at). One named corridor is a corridor, yard or other place without a label: corridors says what each of those leads to, by which way. A room that is null leads nowhere else. unmarkedWays are places on some maps where rooms would else be closed off (between: their labels), but no door could be read there: it may be a gate, a stair or an opening, or no way at all, or lead to a hidden room, so compare with the book. Players see a wall there. places are spots marked on such a map, such as tables or stairs, in the words of whoever drew it, with their room, a square in them (at), the size in squares and sometimes a text; places with a creature are those it stands in. leadsTo of a place is a way to another room: where one comes out (at), and the map to show with activate_scene if it is on another; note says what is not sure. Squares are counted from 0,0 at the top left; on a hex map they are hexes, and hexes says how they lie. labels are the words written on the map; the players see only those marked shown. For you alone: how monsters stand, where a secret door or an unmarked way is, the places and the rooms the characters have not seen are not for the players.',
+      'Reads what is on the map now, and everyone you can name in your tools: the party, and all who are here, with their id, position, hit points, armour class, speed and conditions; the secret doors nobody has found and the locked doors, each with its id and a square beside it; the scenes of this world; and the fight, with whose turn it is. For a drawn map also its rooms, doors and openings. For a map of the book its rooms, by the label that the book gives them, with a square to stand in (middle), and room with each creature that is in one. read is where the book tells of a room, for read_adventure; with exact false that is only the nearest that was found. leadsTo is what is next to it, by which way, as the doors are now, and a square beside that (at). One named corridor is a corridor, yard or other place without a label: corridors says what each of those leads to, by which way. A room that is null leads nowhere else. places are spots marked on such a map, such as tables or stairs, in the words of whoever drew it, with their room, a square in them (at), the size in squares and sometimes a text; places with a creature are those it stands in. leadsTo of a place is a way to another room: where one comes out (at), and the map to show with activate_scene if it is on another; note says what is not sure. Squares are counted from 0,0 at the top left; on a hex map they are hexes, and hexes says how they lie. labels are the words written on the map; the players see only those marked shown. For you alone: how monsters stand, where a secret door is, the places and the rooms the characters have not seen are not for the players.',
     schema: z.strictObject({}),
     run: async (ask, _input, records) => {
       const answer = await ask('read_scene', {});
@@ -258,11 +257,10 @@ export const FIGHT_TOOLS: readonly ToolDefinition[] = [
         const { id, name: called } = rest;
         return { ...answer, scene: { id, name: called, lookOnly: LOOK_ONLY } };
       }
-      const { known, secretDoors, unmarkedWays } = await knownOf({ map, doors: seen }, records);
+      const { known, secretDoors } = await knownOf({ map, doors: seen }, records);
       const scene = {
         ...rest,
         secretDoors: [...rest.secretDoors, ...secretDoors.map(({ id, at }) => ({ id, at }))],
-        ...(unmarkedWays.length && { unmarkedWays: unmarkedWays.map(({ id, at, between }) => ({ id, at, ...(between.length && { between }) })) }),
         ...(known?.rooms.length && (await roomsFor(known, records?.bookSections, { doors: seen, lockedDoors: rest.lockedDoors }))),
         ...(known && (await placesFor(known, records?.preparedMaps))),
       };
@@ -357,14 +355,14 @@ export const FIGHT_TOOLS: readonly ToolDefinition[] = [
   act({
     name: 'reveal_secret_door',
     description:
-      'Turns a secret door of the map into an ordinary one, which everyone then sees and can open. Until then players see a wall there. Use it at the moment a character finds the door, and not before. It opens one of the unmarkedWays in the same way, when the characters go through there.',
-    schema: z.strictObject({ door: z.string().min(1).max(100).describe('The id that read_scene gives with the secret doors or the unmarkedWays') }),
+      'Turns a secret door of the map into an ordinary one, which everyone then sees and can open. Until then players see a wall there. Use it at the moment a character finds the door, and not before.',
+    schema: z.strictObject({ door: z.string().min(1).max(100).describe('The id that read_scene gives with the secret doors') }),
     same: ({ door }) => ({ door }),
     prepare: async (ask, { door }, _turn, records): Promise<CommandArgs<'reveal_door'>> => {
       const { scene } = await ask('read_scene', {});
       if (scene?.secretDoors.some(({ id }) => id === door)) return { sceneId: scene.id, doorId: door };
-      const { secretDoors, unmarkedWays } = await knownOf(scene ?? { map: null }, records);
-      const known = scene && [...secretDoors, ...unmarkedWays].find(({ id }) => id === door);
+      const { secretDoors } = await knownOf(scene ?? { map: null }, records);
+      const known = scene && secretDoors.find(({ id }) => id === door);
       if (!known) throw new Refused('There is no secret door with that id on this map. See read_scene');
       return { sceneId: scene.id, ...known.way };
     },

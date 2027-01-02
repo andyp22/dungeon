@@ -37,9 +37,10 @@ describe('the corrections made by hand', () => {
     await expect(readCorrections(path)).rejects.toThrow(/right form/);
   });
 
-  it('can say no more than that a map is to have no walls', async () => {
-    writeFileSync(path, JSON.stringify({ [HASH]: { walls: false } }));
-    expect(await readCorrections(path)).toEqual(new Map([[HASH, { walls: false }]]));
+  it.each([false, 'solid', { from: 'b2'.repeat(32) }, null, ['other']])('can still have the walls that an earlier version read, which are left out, as is an entry with nothing else: %j', async (walls) => {
+    const other = 'b2'.repeat(32);
+    writeFileSync(path, JSON.stringify({ [HASH]: { walls }, [other]: { walls, feet: 10 } }));
+    expect(await readCorrections(path)).toEqual(new Map([[other, { feet: 10 }]]));
   });
 
   it('can give squares as small as a scene may have them, as those that were measured are said', async () => {
@@ -47,16 +48,10 @@ describe('the corrections made by hand', () => {
     expect(await readCorrections(path)).toEqual(new Map([[HASH, { grid: { size: 3.125, x: 0, y: 0 } }]]));
   });
 
-  it('can say how many feet a square is, or that the buildings are solid', async () => {
+  it('can say how many feet a square is', async () => {
     const other = 'b2'.repeat(32);
-    writeFileSync(path, JSON.stringify({ [HASH]: { feet: 10 }, [other]: { walls: 'solid', feet: 5_280 } }));
-    expect(await readCorrections(path)).toEqual(new Map<string, object>([[HASH, { feet: 10 }], [other, { walls: 'solid', feet: 5_280 }]]));
-  });
-
-  it('can give a map the walls of another picture', async () => {
-    const walls = { from: 'b2'.repeat(32) };
-    writeFileSync(path, JSON.stringify({ [HASH]: { walls } }));
-    expect(await readCorrections(path)).toEqual(new Map([[HASH, { walls }]]));
+    writeFileSync(path, JSON.stringify({ [HASH]: { feet: 10 }, [other]: { feet: 5_280 } }));
+    expect(await readCorrections(path)).toEqual(new Map([[HASH, { feet: 10 }], [other, { feet: 5_280 }]]));
   });
 
   it('can say that a map is only to look at', async () => {
@@ -75,10 +70,7 @@ describe('the corrections made by hand', () => {
     ['does not have the right form', { SECRET: { grid } }],
     ['does not have the right form', { [HASH.toUpperCase()]: { grid } }],
     ['does not have the right form', { [HASH]: {} }],
-    ['does not have the right form', { [HASH]: { walls: true } }],
-    ['does not have the right form', { [HASH]: { walls: 'SECRET' } }],
-    ['does not have the right form', { [HASH]: { walls: { from: 'SECRET' } } }],
-    ['does not have the right form', { [HASH]: { walls: { from: HASH, SECRET: 1 } } }],
+    ['does not have the right form', { [HASH]: { walls: false, SECRET: 1 } }],
     ['does not have the right form', { [HASH]: { use: 'play' } }],
     ['does not have the right form', { [HASH]: { feet: 0 } }],
     ['does not have the right form', { [HASH]: { feet: '10' } }],

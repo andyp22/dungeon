@@ -8,7 +8,7 @@ import { randomInt, randomUUID } from 'node:crypto';
 import { isAbsolute, join, relative, resolve } from 'node:path';
 import type { MapRow } from '../adventure/versions';
 import { bookId } from '../db/store';
-import type { KnownOfMap } from '../maps/book-walls';
+import type { KnownOfMap } from '../maps/known';
 import { type Maps, MapProblem, type NameFor } from '../maps/library';
 import { walkable } from '../prepare/walkable';
 
@@ -73,22 +73,21 @@ export async function lookAtAll<Map extends { number: number }>(maps: readonly M
 const isShut = (wall: MapScene['walls'][number]) => ('kind' in wall ? wall.kind !== 'door' && wall.kind !== 'locked' && wall.kind !== 'object' : wall.move !== 0 && !wall.door);
 const walks = ({ walls, ...scene }: MapScene) => walkable({ ...scene, lines: walls.filter(isShut).map(({ c }) => c) });
 
-/** How many squares can be walked to from one, with all doors open, and whether one of them is at the edge of the map. */
-export function roomAround(scene: MapScene, { col, row }: Square): { squares: number; atEdge: boolean } {
-  const { columns, from, edge } = walks(scene);
-  const reached = from([row * columns + col]);
-  return { squares: reached.size, atEdge: edge.some((at) => reached.has(at)) };
+/** How many squares can be walked to from one, with all doors open. */
+export function roomAround(scene: MapScene, { col, row }: Square): number {
+  const { columns, from } = walks(scene);
+  return from([row * columns + col]).size;
 }
 
 /**
  * Where the test character is put. Nothing if that is left to the module, which takes the place to begin of the map
  * or else its middle: with no such place, and floor that is known, it is the floor nearest to the middle.
  */
-export function placeFor(scene: MapScene, known: KnownOfMap | undefined, isSolid: boolean): Square | undefined {
+export function placeFor(scene: MapScene, known: KnownOfMap | undefined): Square | undefined {
   if (scene.start || !scene.walls.length) return undefined;
-  const map = walks(scene);
-  const floor = isSolid ? [...map.from(map.edge)].map((at) => ({ col: at % map.columns, row: Math.floor(at / map.columns) })) : (known?.rooms ?? []).map(({ middle }) => middle);
-  const far = ({ col, row }: Square) => Math.hypot(col - Math.floor(map.columns / 2), row - Math.floor(map.rows / 2));
+  const { columns, rows } = walks(scene);
+  const floor = (known?.rooms ?? []).map(({ middle }) => middle);
+  const far = ({ col, row }: Square) => Math.hypot(col - Math.floor(columns / 2), row - Math.floor(rows / 2));
   return floor.sort((a, b) => far(a) - far(b))[0];
 }
 
@@ -181,13 +180,11 @@ export async function makeScenes({ numbers, rows, maps, nameFor, tester, execute
       made.push({ number, sceneId, scene });
       continue;
     }
-    const isSolid = (await maps.about(id)).buildings !== undefined;
-    const at = placeFor(scene, known, isSolid);
+    const at = placeFor(scene, known);
     try {
       const { creatures } = await send('spawn', { creatureId: tester, count: 1, ...(at && { at }), disposition: 'friendly', onMap: true });
       const stands = creatures[0]?.at;
-      const room = stands ? roomAround(scene, stands) : undefined;
-      made.push({ number, sceneId, scene, isFree: room !== undefined && room.squares > 1 && (!isSolid || room.atEdge) });
+      made.push({ number, sceneId, scene, isFree: !!stands && roomAround(scene, stands) > 1 });
       log(`Map ${number}: made`);
     } catch (error) {
       log(`Map ${number}: made, but the test character could not be put on it: ${said(error)}`);

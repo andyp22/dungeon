@@ -1,4 +1,4 @@
-// Usage: npm run adventure:maps -- <folder> [name] [--count] [--images-only] [--at-most=<n>] [--page=<n>] [--walls]
+// Usage: npm run adventure:maps -- <folder> [name] [--count] [--images-only] [--at-most=<n>] [--page=<n>]
 import { fileURLToPath } from 'node:url';
 import { runMaps } from './maps';
 

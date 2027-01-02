@@ -7,14 +7,13 @@ import type { Dungeon, Layout } from '@dungeon/mapgen';
  */
 import type { PlayerAction, RollData, RollLacks } from '@dungeon/shared';
 import { sql } from 'drizzle-orm';
-import type { FloorPlan } from '../adventure/floor-plan';
 import type { AdventureFile } from '../adventure/folder';
 import type { HandMarks, Marks, Part } from '../adventure/paint-out';
 import type { Shown } from '../adventure/versions';
 import type { Agreement } from '../dm/campaign';
 import type { ChapterDetail, Draft, Goal, Monster, Outline, PaintShape } from '../dm/plan';
 import type { AskedRoll } from '../dm/rolls';
-import type { KnownOfMap } from '../maps/book-walls';
+import type { KnownOfMap } from '../maps/known';
 import type { Prepared } from '../prepare/prepared';
 import { bigint, boolean, doublePrecision, foreignKey, index, integer, jsonb, pgTable, text, timestamp, unique, uniqueIndex, uuid } from 'drizzle-orm/pg-core';
 
@@ -454,9 +453,9 @@ export const adventureMaps = pgTable('adventure_maps', {
   clean: boolean('clean').notNull().default(false),
   /** The copy that players may be shown. Nothing else of this table ever leaves the service, but for the scene and the picture of `prepared`. */
   shown: jsonb('shown').$type<Shown>(),
-  /** Where its rooms and doors are, as a model read them once. With one version of each map that was asked about. */
-  floorPlan: jsonb('floor_plan').$type<FloorPlan>(),
-  /** The hash of the version whose `floor_plan` serves this one as well, so that it is not asked about again. */
+  /** Where its rooms and doors are, as a model read them for an earlier version. Nothing reads it now, and it is kept as it was paid for. */
+  floorPlan: jsonb('floor_plan'),
+  /** The hash of the version whose `floor_plan` served this one as well: both are surely the same map, and that is what it still tells. */
   planOf: text('plan_of'),
   /** The walls, rooms and lights that the user drew for it. Only `npm run maps:collect` writes it. */
   prepared: jsonb('prepared').$type<Prepared>(),

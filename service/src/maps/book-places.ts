@@ -4,7 +4,7 @@ import { type PreparedMap, bookId } from '../db/store';
 import { mayShare } from '../prepare/book-link';
 import { type PlaceOfMap, beside, middleOf, readName, roomAround } from '../prepare/places';
 import { type RoomsOfMap, labelKey, roomFinder, squaresOf } from '../prepare/rooms';
-import type { KnownOfMap } from './book-walls';
+import type { KnownOfMap } from './known';
 
 export interface PlaceNow {
   /** As the user wrote it. */

@@ -1,9 +1,7 @@
 // What is known of the pictures of an adventure, and which of them are offered as maps.
 import { MAP_LIMITS } from '@dungeon/shared';
-import type { FloorPlan } from './floor-plan';
 import { type HandMarks, type Marks, type Part, isEmpty } from './paint-out';
 import { type Measured, alike } from './picture';
-import type { Carried, Problem } from './walls';
 
 /** A map as it is shown: the copy that was made for players. */
 export interface Shown {
@@ -24,19 +22,10 @@ export interface Shown {
   sizedBy?: { of: string; for: string };
   /** Says from what it was made: another is made if that changed. Not there on those of an earlier version. */
   from?: string;
-  /** Its walls and doors, if what a model read of it, or of the same map with its marks, gave some that work. */
-  walls?: ShownWalls;
 }
 
 /** On a picture stands nobody, and no fight takes place. */
 export type Use = 'play' | 'picture';
-
-export type ShownWalls = {
-  /** The picture whose `floorPlan` they are made of. */
-  of: string;
-  /** Says from what they were made: they are made again if that changed. */
-  from: string;
-} & (Carried | { problem: Problem });
 
 /** What is known of a picture: what the model said and what code measured. It is about the book, and so the DM's secret. */
 export interface MapRow extends Measured {
@@ -62,9 +51,7 @@ export interface MapRow extends Measured {
   /** The marks of all looks but the last were painted out, and the last, a check, found none: only then may players see it. */
   clean: boolean;
   shown: Shown | null;
-  /** Where its rooms and doors are, once a model was asked. It is asked once a map, and kept with one version of it. */
-  floorPlan: FloorPlan | null;
-  /** The version whose `floorPlan` serves this one as well, as they are surely the same map. It is kept once it is known. */
+  /** One that is surely the same map, as an earlier version found: one answer of a model served both. Nothing sets it any more. */
   planOf: string | null;
 }
 
@@ -87,7 +74,7 @@ export const CHECKS = 3;
 
 /**
  * The maps, with those together that look like versions of one. It can be wrong, as for floors of one house, so
- * it only serves to tell whether a map shows an inside. Squares and feet need more (`sameSquares`).
+ * it only serves to tell the user which may be one. Squares and feet need more (`sameSquares`).
  */
 export function versionsOf(rows: readonly MapRow[]): MapRow[][] {
   const groups: MapRow[][] = [];
@@ -135,7 +122,7 @@ export function drawnOn(versions: readonly Told[], map: Told, usual = USUAL_SQUA
   return { columns: (map.width - left) / size, rows: (map.height - top) / size, crop: [left, top], measured };
 }
 
-export type Squares = Omit<Shown, 'file' | 'from' | 'walls' | 'use' | 'sizedBy'> & { use: Use };
+export type Squares = Omit<Shown, 'file' | 'from' | 'use' | 'sizedBy'> & { use: Use };
 /** Why a map that players may see is not shown all the same. */
 export type HeldBack =
   /** Squares are drawn, but nobody knows how large they are, or how many feet. */
