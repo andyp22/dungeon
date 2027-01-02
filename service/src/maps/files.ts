@@ -2,7 +2,7 @@
  * Reading the files of the map library. They are somebody else's work and are not trusted. A problem
  * names what is wrong and never quotes the file, which can be story text.
  */
-import { MAP_LIMITS, type MapScene } from '@dungeon/shared';
+import { MAP_LIMITS, type MapScene, SOUNDS, TILE_PICTURES, TILE_VIDEOS, type WallKind, mapSceneSchema, soundSchema, tileSchema } from '@dungeon/shared';
 import { readFile, stat } from 'node:fs/promises';
 import { z } from 'zod';
 import { type Place, clipped } from './clip';
@@ -117,7 +117,7 @@ function sceneOf(file: z.infer<typeof uvttSchema>): { columns: number; rows: num
   const on = ({ x, y }: Point) => x >= origin.x && y >= origin.y && x <= origin.x + size.x && y <= origin.y + size.y;
 
   const walls: MapScene['walls'] = [];
-  const wall = (from: Point, to: Point, kind: MapScene['walls'][number]['kind']) => {
+  const wall = (from: Point, to: Point, kind: WallKind) => {
     // What is off the map was cut away with it.
     const part = clipped(from, to, { x: origin.x, y: origin.y, width: size.x, height: size.y });
     if (!part) return;
@@ -173,9 +173,9 @@ async function pictureAt(path: string): Promise<{ image: Buffer; picture: Pictur
 }
 
 /** The scene of a picture that is so many squares large. */
-function flat({ image, picture }: { image: Buffer; picture: Picture }, columns: number, rows: number, feet?: number): Omit<MapData, keyof Described> {
+function flat({ image, picture }: { image: Buffer; picture: Picture }, columns: number, rows: number, { feet, picture: isPicture }: { feet?: number | undefined; picture?: boolean | undefined } = {}): Omit<MapData, keyof Described> {
   const gridSize = gridFor(picture.width / columns);
-  const scene = { width: Math.round(columns * gridSize), height: Math.round(rows * gridSize), gridSize, ...(feet !== undefined && { feet }), walls: [], lights: [], lit: true };
+  const scene = { width: Math.round(columns * gridSize), height: Math.round(rows * gridSize), gridSize, ...(isPicture ? { picture: true as const } : feet !== undefined && { feet }), walls: [], lights: [], lit: true };
   return { columns, rows, picture, image: cleaned(image), scene };
 }
 
@@ -190,7 +190,22 @@ export async function readPicture(path: string, sidecar: string): Promise<MapDat
   return { ...described(about), ...flat({ image, picture }, columns, rows) };
 }
 
-/** A picture whose size in squares is known: a painted map, or one of a book, whose edge can cut a square. */
-export async function readSized(path: string, { columns, rows, feet }: { columns: number; rows: number; feet?: number | undefined }): Promise<MapData> {
-  return flat(await pictureAt(path), columns, rows, feet);
+/** A picture whose size in squares is known: a painted map, or one of a book, whose edge can cut a square. With `picture` it is only to look at. */
+export async function readSized(path: string, { columns, rows, ...how }: { columns: number; rows: number; feet?: number | undefined; picture?: boolean | undefined }): Promise<MapData> {
+  return flat(await pictureAt(path), columns, rows, how);
+}
+
+/** The name of a file of a tile or a sound as `maps:collect` keeps it: by what is in it. */
+const keptFile = (kinds: readonly string[]) => z.string().regex(new RegExp(`^[a-f0-9]{64}\\.(${kinds.join('|')})$`));
+
+/** What goes with a picture, and nothing besides: every player is sent it. As it is stored, the files of its tiles and sounds have the names under which they are kept. */
+export const preparedSceneSchema = mapSceneSchema.omit({ file: true, picture: true }).extend({
+  tiles: z.array(tileSchema.extend({ file: keptFile([...TILE_PICTURES, ...TILE_VIDEOS]) })).max(MAP_LIMITS.tiles).optional(),
+  sounds: z.array(soundSchema.extend({ file: keptFile(SOUNDS) })).max(MAP_LIMITS.sounds).optional(),
+});
+
+/** A picture with the scene that the user drew on it in Foundry. */
+export async function readDrawnOn(path: string, { columns, rows }: { columns: number; rows: number }, scene: unknown): Promise<MapData> {
+  const { image, picture } = await pictureAt(path);
+  return { columns, rows, picture, image: cleaned(image), scene: read(preparedSceneSchema, scene, 'What was drawn on it') };
 }

@@ -48,6 +48,20 @@ it('starts once, even if it was interrupted after the fight was made', async () 
   await expect(begin('another')).rejects.toThrow(Rejection);
 });
 
+it('starts while a map that is only to look at is shown, but not with anyone who stands on it', async () => {
+  const goblin = makeActor({ flags: { 'claude-dungeon-master': { spawn: 's1' } } });
+  const picture = makeScene({ flags: { 'claude-dungeon-master': { picture: true } } });
+  const fighters = [{ creatureId: hero.id, initiative: 12 }, { creatureId: goblin.id, initiative: 9 }];
+  world = stubWorld({ actors: [hero, goblin], scenes: [picture] });
+  expect((await startCombat('c1', { fighters, surprised: [] })).fight.order.map(({ creature }) => creature)).toEqual([hero.id, goblin.id]);
+  expect(world.create.combat.mock.calls[0]?.[0]).toMatchObject({ scene: null });
+
+  world = stubWorld({ actors: [hero, goblin], scenes: [picture] });
+  addToken(picture as unknown as FoundryScene, { actorId: hero.id, actorLink: true });
+  await expect(startCombat('c1', { fighters: fighters.slice(0, 1), surprised: [] })).rejects.toThrow(/only to look at/);
+  expect(world.combats).toHaveLength(0);
+});
+
 it('goes from one to the next, and into the next round', async () => {
   await begin();
   await end();

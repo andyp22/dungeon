@@ -148,6 +148,20 @@
       "when": 1798658804329,
       "tag": "0020_adventure_maps_plan_of",
       "breakpoints": true
+    },
+    {
+      "idx": 21,
+      "version": "7",
+      "when": 1798748007699,
+      "tag": "0021_adventure_maps_prepared",
+      "breakpoints": true
+    },
+    {
+      "idx": 22,
+      "version": "7",
+      "when": 1798749472093,
+      "tag": "0022_adventure_maps_prepared_marks",
+      "breakpoints": true
     }
   ]
 }

@@ -8,6 +8,7 @@ import { dungeonSchema, layOut, summarise } from '@dungeon/mapgen';
 import { type ChatEvent, type CommandData, type Creature, type Fight, MODULE_ID } from '@dungeon/shared';
 import { sql } from 'drizzle-orm';
 import type { Browser, Page } from 'playwright';
+import { createCanvas, loadImage } from '@napi-rs/canvas';
 import { afterAll, beforeAll, describe, expect, it, vi } from 'vitest';
 import { installModule } from '../module/build/install.ts';
 import { type Bridge, type ModuleClient, startBridge } from '../service/src/bridge/server';
@@ -954,6 +955,49 @@ describe('a map of the library', () => {
       });
       expect(seen).toEqual({ scenes: own + 1, width: 700, grid: 70, src: `assets/${MODULE_ID}/maps/${FILE}`, doors: [0, 1], lights: 1 });
     }, { timeout: 30_000, interval: 500 });
+  });
+
+  it('that is only to look at is seen whole by a player who stands nowhere on it, without squares, and takes nobody', async () => {
+    if (!bridge || !connected) throw new Error('no bridge');
+    const [link, client] = [bridge, connected];
+    const run = (name: string, args: object) => link.execute({ id: `look-${randomBytes(8).toString('hex')}`, name, args } as Parameters<Bridge['execute']>[0], client);
+    const region = `${randomBytes(16).toString('hex')}.png`;
+    const at = join(dataPath, 'Data', 'assets', MODULE_ID, 'maps', region);
+    writeFileSync(at, picture(800, 600));
+    try {
+      expect(await run('activate_scene', { map: { file: region, width: 800, height: 600, gridSize: 72, walls: [], lights: [], lit: true, picture: true } })).toMatchObject({ ok: true });
+      await vi.waitFor(async () => {
+        const seen = await player.evaluate(() => {
+          const { ready, scene, visibility } = (globalThis as unknown as { canvas: {
+            ready: boolean; scene: { grid: { type: number; units: string; distance: number }; background: { src: string } } | null; visibility: { visible: boolean };
+          } }).canvas;
+          return ready && scene && { src: scene.background.src, type: scene.grid.type, units: scene.grid.units, isDarkened: visibility.visible };
+        });
+        expect(seen).toEqual({ src: `assets/${MODULE_ID}/maps/${region}`, type: 0, units: '', isDarkened: false });
+        // The picture is grey all over, and what a player cannot see is black. Foundry's windows would lie over it.
+        const screen = await loadImage(await player.screenshot({ style: '#interface, .application { visibility: hidden !important; }' }));
+        const drawing = createCanvas(screen.width, screen.height).getContext('2d');
+        drawing.drawImage(screen, 0, 0);
+        const { data } = drawing.getImageData(0, 0, screen.width, screen.height);
+        let grey = 0;
+        for (let i = 0; i < data.length; i += 4) if ([0, 1, 2].every((channel) => Math.abs((data[i + channel] ?? 0) - 0x60) < 12)) grey++;
+        const zoom = await player.evaluate(() => (globalThis as unknown as { canvas: { stage: { scale: { x: number } } } }).canvas.stage.scale.x);
+        expect(grey / (800 * 600 * zoom ** 2)).toBeGreaterThan(0.9);
+      }, { timeout: 30_000, interval: 500 });
+      const read = await run('read_scene', {});
+      expect(read).toMatchObject({ ok: true, data: { scene: { map: region, picture: true } } });
+      const refused = { ok: false, error: { code: 'rejected', message: expect.stringMatching(/only to look at/) as string } };
+      const dwarf = (read as { data: CommandData<'read_scene'> }).data.creatures.find(({ name }) => name === 'Test Dwarf')?.id;
+      expect(await run('spawn', { creatureId: dwarf, count: 1, disposition: 'friendly', onMap: true })).toMatchObject(refused);
+      // A fight without a map goes on beside it.
+      const begun = await run('start_combat', { fighters: [{ creatureId: dwarf, initiative: 10 }], surprised: [] });
+      expect(begun).toMatchObject({ ok: true, data: { fight: { round: 1, order: [{ creature: dwarf }] } } });
+      expect(await run('end_combat', { fightId: (begun as { data: CommandData<'start_combat'> }).data.fight.id })).toMatchObject({ ok: true, data: { found: true } });
+      const { id } = (read as { data: CommandData<'read_scene'> }).data.scene!;
+      expect(await run('activate_scene', { sceneId: id })).toMatchObject({ ok: true, data: { id, picture: true } });
+    } finally {
+      rmSync(at, { force: true });
+    }
   });
 });
 

@@ -11,10 +11,11 @@ import { type ChapterDetail, type ChapterPlan, type Clue, type Draft, type Encou
 import type { Agreement } from '../dm/campaign';
 import type { TokenCounts } from '../dm/providers/types';
 import type { AskedRoll, Verdict } from '../dm/rolls';
-import type { KnownOfMap } from '../maps/book-walls';
+import type { KnownOfMap } from '../maps/known';
+import { type Prepared, knownOf } from '../prepare/prepared';
 import type { OfBook } from '../maps/library';
 import type { Database } from './client';
-import { type TurnKind, adventureFiles, adventureMaps, adventureSections, adventures, campaigns, chapters, clues, drawnMaps, encounters, events, gmNotes, mapFiles, mapWishes, npcs, places, playerActions, playerMessages, rollRequests, summaries, tokenUsage, toolCalls, turns } from './schema';
+import { type TurnKind, adventureFiles, adventureMaps, adventureSections, adventures, campaigns, chapters, clues, drawnMaps, encounters, events, gmNotes, mapFiles, mapWishes, marksNow, npcs, places, playerActions, playerMessages, rollRequests, summaries, tokenUsage, toolCalls, turns } from './schema';
 
 /** What waits beyond this is left to the next turn. */
 export const MESSAGES_PER_TURN = 20;
@@ -195,7 +196,12 @@ export const drawnId = (name: string) => `drawn:${name}`;
 export const paintedId = (name: string) => `painted:${name}`;
 
 /** A map of the book that players may be shown. The words are for the DM. */
-export type BookMap = Pick<MapRow, 'hash' | 'place' | 'description' | 'gridDrawn'> & { shown: Shown };
+export type BookMap = Pick<MapRow, 'hash' | 'place' | 'description' | 'gridDrawn'> & { shown: Shown | null; prepared: Prepared | null };
+
+/** Of a map of the book that the user prepared, all but the scene. It is for the DM alone. */
+export interface PreparedMap extends Pick<Prepared, 'also' | 'known'> {
+  hash: string;
+}
 
 /** The id of a map of the book among the maps of the library. */
 export const bookId = (hash: string) => `book:${hash.slice(0, 16)}`;
@@ -960,16 +966,31 @@ export function gameStore(db: Database, { worldId, userId }: ModuleClient) {
         .where(mine(campaigns))
         .orderBy(sql`${adventureFiles.role} <> 'book'`, asc(adventureFiles.path), asc(adventureSections.number)),
 
-    /** The maps of the adventure that the campaign runs, if players may be shown them. None if it runs none. */
+    /**
+     * The maps of the adventure that the campaign runs, if players may be shown them. None if it runs none.
+     * One is only given as prepared while the marks are those of then: else the copy that was drawn on may show one.
+     */
     async bookMaps(): Promise<BookMap[]> {
-      const rows = await db
-        .select({ hash: adventureMaps.hash, place: adventureMaps.place, description: adventureMaps.description, gridDrawn: adventureMaps.gridDrawn, shown: adventureMaps.shown })
+      const prepared = sql<Prepared | null>`case when ${adventureMaps.preparedMarks} = ${marksNow} then ${adventureMaps.prepared} end`.mapWith(adventureMaps.prepared);
+      return db
+        .select({ hash: adventureMaps.hash, place: adventureMaps.place, description: adventureMaps.description, gridDrawn: adventureMaps.gridDrawn, shown: adventureMaps.shown, prepared })
         .from(campaigns)
         .innerJoin(adventures, eq(adventures.key, campaigns.book))
         .innerJoin(adventureMaps, eq(adventureMaps.adventure, adventures.seq))
-        .where(mine(campaigns, eq(adventureMaps.used, true), eq(adventureMaps.isMap, true), isNotNull(adventureMaps.shown), eq(adventureMaps.clean, true)))
+        .where(mine(campaigns, eq(adventureMaps.used, true), eq(adventureMaps.isMap, true), eq(adventureMaps.clean, true), or(isNotNull(adventureMaps.shown), isNotNull(prepared))))
         .orderBy(asc(adventureMaps.seq));
-      return rows.flatMap(({ shown, ...map }) => (shown ? [{ ...map, shown }] : []));
+    },
+
+    /** What only the DM may know of the prepared maps of the adventure that the campaign runs, if they are offered (`bookMaps`). */
+    async preparedMaps(): Promise<PreparedMap[]> {
+      const { prepared } = adventureMaps;
+      return db
+        .select({ hash: adventureMaps.hash, also: sql<string[]>`${prepared}->'also'`, known: sql<Prepared['known']>`${prepared}->'known'` })
+        .from(campaigns)
+        .innerJoin(adventures, eq(adventures.key, campaigns.book))
+        .innerJoin(adventureMaps, eq(adventureMaps.adventure, adventures.seq))
+        .where(mine(campaigns, eq(adventureMaps.used, true), eq(adventureMaps.isMap, true), eq(adventureMaps.clean, true), isNotNull(prepared), eq(adventureMaps.preparedMarks, marksNow)))
+        .orderBy(asc(adventureMaps.seq));
     },
 
     /** What has been saved of a plan that is not finished. */
@@ -1097,16 +1118,21 @@ export function gameStore(db: Database, { worldId, userId }: ModuleClient) {
       return row.file;
     },
 
-    /** What only the DM may know of the scene with that file, if it is of a map of the adventure that the campaign runs. */
+    /**
+     * What only the DM may know of the scene with that file, if it is of a map of the adventure that the campaign runs.
+     * If the user has since put right what is known of that same scene, such as a label, it is that.
+     */
     async mapKnown(file: string): Promise<KnownOfMap | undefined> {
       const [row] = await db
-        .select({ known: mapFiles.known })
+        .select({ known: mapFiles.known, hash: adventureMaps.hash, prepared: adventureMaps.prepared })
         .from(campaigns)
         .innerJoin(adventures, eq(adventures.key, campaigns.book))
         .innerJoin(adventureMaps, eq(adventureMaps.adventure, adventures.seq))
         .innerJoin(mapFiles, and(eq(mapFiles.bookMap, adventureMaps.hash), mine(mapFiles)))
         .where(mine(campaigns, eq(mapFiles.file, file)));
-      return row?.known ?? undefined;
+      const now = row?.known?.prepared && row.prepared && knownOf(row.prepared);
+      const known = (now && now.prepared?.of === row.known?.prepared?.of ? now : row?.known) ?? undefined;
+      return known?.prepared ? { ...known, prepared: { ...known.prepared, hash: row!.hash } } : known;
     },
 
     /**

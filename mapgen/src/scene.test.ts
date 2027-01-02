@@ -1,4 +1,4 @@
-import { mapSceneSchema } from '@dungeon/shared';
+import { type MapWall, mapSceneSchema } from '@dungeon/shared';
 import { describe, expect, it } from 'vitest';
 import { layOut } from './layout';
 import { toScene } from './scene';
@@ -18,6 +18,7 @@ const layout = layOut(
   'scene',
 );
 const scene = toScene(layout);
+const kindOf = (wall: MapWall) => ('kind' in wall ? wall.kind : undefined);
 const pillars = layout.props.filter(({ kind }) => kind === 'pillar');
 
 describe('the scene of a layout', () => {
@@ -33,14 +34,14 @@ describe('the scene of a layout', () => {
       const light = scene.lights[i];
       expect(Math.floor((light?.x ?? 0) / 100)).toBe(col);
       expect(Math.floor((light?.y ?? 0) / 100)).toBe(row);
-      expect(light?.range).toBe(8);
+      expect(light).toMatchObject({ range: 8 });
     }
   });
 
   it('has the walls and doors of the layout in pixels', () => {
-    const lines = scene.walls.map(({ c, kind }) => `${kind} ${c.join()}`);
+    const lines = scene.walls.map((wall) => `${kindOf(wall)} ${wall.c.join()}`);
     for (const { c, kind } of layout.walls) expect(lines).toContain(`${kind} ${c.map((value) => value * 100).join()}`);
-    expect(new Set(scene.walls.map(({ kind }) => kind))).toEqual(new Set(['wall', 'door', 'secret', 'locked']));
+    expect(new Set(scene.walls.map(kindOf))).toEqual(new Set(['wall', 'door', 'secret', 'locked']));
   });
 
   it('closes each pillar in with walls inside its square', () => {

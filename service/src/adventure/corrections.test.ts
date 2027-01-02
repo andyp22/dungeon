@@ -29,9 +29,34 @@ describe('the corrections made by hand', () => {
     expect(await readCorrections(path)).toEqual(new Map([[HASH, { marks: { circles: [circle], rects: [], lines: [] } }], [other, { grid }]]));
   });
 
-  it('can say no more than that a map is to have no walls', async () => {
-    writeFileSync(path, JSON.stringify({ [HASH]: { walls: false } }));
-    expect(await readCorrections(path)).toEqual(new Map([[HASH, { walls: false }]]));
+  it('can copy parts of a map over others, and put these marks in place of those of the model', async () => {
+    const copies = [{ x: 10, y: 20, width: 30, height: 40, from: { x: 500, y: 600 } }];
+    writeFileSync(path, JSON.stringify({ [HASH]: { marks: { copies, instead: true } } }));
+    expect((await readCorrections(path)).get(HASH)).toEqual({ marks: { circles: [], rects: [], lines: [], copies, instead: true } });
+    writeFileSync(path, JSON.stringify({ [HASH]: { marks: { copies: [{ ...copies[0], from: { x: 980, y: 600 } }] } } }));
+    await expect(readCorrections(path)).rejects.toThrow(/right form/);
+  });
+
+  it.each([false, 'solid', { from: 'b2'.repeat(32) }, null, ['other']])('can still have the walls that an earlier version read, which are left out, as is an entry with nothing else: %j', async (walls) => {
+    const other = 'b2'.repeat(32);
+    writeFileSync(path, JSON.stringify({ [HASH]: { walls }, [other]: { walls, feet: 10 } }));
+    expect(await readCorrections(path)).toEqual(new Map([[other, { feet: 10 }]]));
+  });
+
+  it('can give squares as small as a scene may have them, as those that were measured are said', async () => {
+    writeFileSync(path, JSON.stringify({ [HASH]: { grid: { size: 3.125, x: 0, y: 0 } } }));
+    expect(await readCorrections(path)).toEqual(new Map([[HASH, { grid: { size: 3.125, x: 0, y: 0 } }]]));
+  });
+
+  it('can say how many feet a square is', async () => {
+    const other = 'b2'.repeat(32);
+    writeFileSync(path, JSON.stringify({ [HASH]: { feet: 10 }, [other]: { feet: 5_280 } }));
+    expect(await readCorrections(path)).toEqual(new Map([[HASH, { feet: 10 }], [other, { feet: 5_280 }]]));
+  });
+
+  it('can say that a map is only to look at', async () => {
+    writeFileSync(path, JSON.stringify({ [HASH]: { use: 'picture' } }));
+    expect(await readCorrections(path)).toEqual(new Map([[HASH, { use: 'picture' }]]));
   });
 
   it('can say that nothing is to be painted over', async () => {
@@ -45,13 +70,16 @@ describe('the corrections made by hand', () => {
     ['does not have the right form', { SECRET: { grid } }],
     ['does not have the right form', { [HASH.toUpperCase()]: { grid } }],
     ['does not have the right form', { [HASH]: {} }],
-    ['does not have the right form', { [HASH]: { walls: true } }],
+    ['does not have the right form', { [HASH]: { walls: false, SECRET: 1 } }],
+    ['does not have the right form', { [HASH]: { use: 'play' } }],
+    ['does not have the right form', { [HASH]: { feet: 0 } }],
+    ['does not have the right form', { [HASH]: { feet: '10' } }],
     ['does not have the right form', { [HASH]: { grid, SECRET: 1 } }],
     ['does not have the right form', { [HASH]: { marks: { SECRET: [] } } }],
     ['does not have the right form', { [HASH]: { marks: { circles: [{ x: 'SECRET', y: 1, radius: 1 }] } } }],
     ['does not have the right form', { [HASH]: { grid: { size: 36, x: 0 } } }],
     ['does not have the right form', { [HASH]: { grid: { size: 0, x: 0, y: 0 } } }],
-    ['does not have the right form', { [HASH]: { grid: { size: 3.65, x: 0, y: 0 } } }],
+    ['does not have the right form', { [HASH]: { grid: { size: 3, x: 0, y: 0 } } }],
     ['does not have the right form', { [HASH]: { grid: { size: 36, x: 36, y: 0 } } }],
     ['does not have the right form', { [HASH]: { grid: { size: 36, x: 0, y: -1 } } }],
   ])('are refused when the file %s, without a word of it: %j', async (why, content) => {

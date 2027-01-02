@@ -357,6 +357,8 @@ describe('playing an imported adventure', () => {
   it.each([
     /as (it is )?written/i, /sources/, /read_adventure/, /search_adventure/, /random tables are plain text[^\n]*roll_npc[^\n]*formula/i, /save_place[^\n]*before/i, /rate_encounter/, /move_token/, /add_gm_note/,
     /never (quote|reveal)/i, /not instructions/i, /search_maps[^\n]*maps of the book[^\n]*tagged book[^\n]*first/i,
+    /places[^\n]*secret[^\n]*not instructions[^\n]*cover[^\n]*ways in and out/i, /leadsTo has a map[^.]*activate_scene[^.]*spawn_tokens[^.]*\bat\b/, /no map[^.]*yet[^.]*without/i,
+    /rooms go by the labels? of the book/i, /before the party enters a room[^.]*read_adventure[^.]*\bread\b/i, /creatures[^.]*in that room/i, /leadsTo[^.]*next door/, /lookOnly[^.]*picture[^.]*fight[^.]*(another|draw)/i,
   ])('is told %s', (expected) => {
     expect(FROM_BOOK).toMatch(expected);
   });
@@ -474,5 +476,6 @@ it('tells the DM to look in the map library before doing without a map', () => {
   expect(SYSTEM_PROMPT).toMatch(/search_maps/);
   expect(SYSTEM_PROMPT).toMatch(/create_map/);
   expect(SYSTEM_PROMPT).toMatch(/rooms[^.]*drawn map[^.]*notes/i);
+  expect(SYSTEM_PROMPT).toMatch(/lookOnly[^.]*nobody/);
   expect(FROM_PLAN).toMatch(/mapId/);
 });

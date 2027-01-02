@@ -29,8 +29,17 @@ const MAX_PIXELS = 120_000_000;
 const SCENE_SQUARE = 72;
 const SCENE_SIDE = 4_000;
 
-/** The squares that are looked for, in pixels. Lines every 16 pixels cannot be told from the blocks of a JPEG. */
+/** The squares that are looked for, in pixels. */
 const SQUARE = { least: 17, most: 400 };
+/**
+ * Smaller ones are so near to the blocks of a JPEG, which are 8 pixels, or others if it was made another size, that they
+ * also have to be `clear`: at least this share of the picture is on each line, but for a few of them (`few`). On
+ * made-up maps it was 0.22 to 0.99 for lines, and at most 0.06 for blocks and for places between the lines.
+ */
+const SMALL = { least: 8, most: 16, clear: 0.2, few: 0.15, between: 0.1 };
+/** Lines so far apart are at the edges of the blocks of a JPEG for a long way, if they are no further from it than `NEAR_BLOCKS`. */
+const BLOCKS = [8, 16] as const;
+const NEAR_BLOCKS = 0.3;
 /** A pixel is on a line if it is darker, or lighter, by more than `by` of 255 than both that are `away` from it: lines are up to 5 pixels thick. */
 const LINE = { away: 3, by: 5 };
 /** The blocks of a JPEG are this large, and their edges are known by so many others on each side. */
@@ -77,6 +86,9 @@ export async function decode(bytes: Buffer): Promise<Canvas> {
 /** A part of a picture, in pixels. */
 export const cut = (canvas: Canvas, part: Part): Canvas => draw(canvas, part, part.width, part.height);
 
+/** Without what was cut off at the left and at the top, as `Shown.crop` has it. */
+export const withoutEdge = (canvas: Canvas, [left, top]: readonly [number, number]): Canvas => cut(canvas, { x: left, y: top, width: canvas.width - left, height: canvas.height - top });
+
 /** All of a picture in another size. */
 export const resized = (canvas: Canvas, width: number, height: number): Canvas => draw(canvas, { x: 0, y: 0, width: canvas.width, height: canvas.height }, width, height);
 
@@ -91,6 +103,8 @@ function greyOf(canvas: Canvas): Grey {
 /** For each column, or row: how much of it is on a line, and how strong the line is. */
 interface Profile {
   share: Float64Array;
+  /** The same with what is there at the edges of the blocks of a JPEG. */
+  all: Float64Array;
   strength: Float64Array;
 }
 interface Lines {
@@ -111,7 +125,7 @@ function withoutBlocks(profile: Float64Array): Float64Array {
 }
 
 function linesOf({ pixels, width, height }: Grey): { dark: Lines; light: Lines } {
-  const profile = (count: number): Profile => ({ share: new Float64Array(count), strength: new Float64Array(count) });
+  const profile = (count: number): Profile => ({ share: new Float64Array(count), all: new Float64Array(count), strength: new Float64Array(count) });
   const [dark, light] = [0, 1].map((): Lines => ({ columns: profile(width), rows: profile(height) })) as [Lines, Lines];
   const { away, by } = LINE;
   const add = ({ share, strength }: Profile, i: number, much: number) => {
@@ -134,13 +148,16 @@ function linesOf({ pixels, width, height }: Grey): { dark: Lines; light: Lines }
       }
     }
   }
-  const cleaned = ({ share, strength }: Profile, length: number): Profile => ({ share: withoutBlocks(share.map((n) => n / length)), strength: withoutBlocks(strength) });
+  const cleaned = ({ share, strength }: Profile, length: number): Profile => {
+    const all = share.map((n) => n / length);
+    return { share: withoutBlocks(all), all, strength: withoutBlocks(strength) };
+  };
   const both = ({ columns, rows }: Lines): Lines => ({ columns: cleaned(columns, height), rows: cleaned(rows, width) });
   return { dark: both(dark), light: both(light) };
 }
 
 /** After how many pixels the lines repeat, if they do as well as is asked. */
-function periodOf(share: Float64Array, least: number): number | null {
+function periodOf(share: Float64Array, least: number, range: { least: number; most: number } = SQUARE): number | null {
   const mean = share.reduce((sum, value) => sum + value, 0) / share.length;
   const profile = share.map((value) => value - mean);
   const energy = profile.reduce((sum, value) => sum + value * value, 0);
@@ -150,18 +167,22 @@ function periodOf(share: Float64Array, least: number): number | null {
     for (let i = 0; i + lag < profile.length; i++) sum += (profile[i] ?? 0) * (profile[i + lag] ?? 0);
     return sum / energy / (1 - lag / profile.length);
   };
-  const most = Math.min(SQUARE.most, Math.floor(profile.length / 3));
+  const most = Math.min(range.most, Math.floor(profile.length / 3));
   const scores = new Map<number, number>();
-  for (let lag = SQUARE.least - 1; lag <= most + 1; lag++) scores.set(lag, repeats(lag));
+  for (let lag = range.least - 1; lag <= most + 1; lag++) scores.set(lag, repeats(lag));
   const score = (lag: number) => scores.get(lag) ?? 0;
   // A size between two pixels has its repeats spread over both.
-  const near = (lag: number) => score(lag) + 0.5 * (score(lag - 1) + score(lag + 1));
+  const near = (lag: number) => {
+    const [before, after] = [score(lag - 1), score(lag + 1)];
+    // Of small ones, whose lines are thin and near each other, half of the repeats can be a pixel off.
+    return score(lag) + (range === SMALL ? Math.max(before, after) : 0.5 * (before + after));
+  };
   let bestNear = 0;
-  for (let lag = SQUARE.least; lag <= most; lag++) bestNear = Math.max(bestNear, near(lag));
+  for (let lag = range.least; lag <= most; lag++) bestNear = Math.max(bestNear, near(lag));
   if (bestNear < least) return null;
   // The shortest that repeats nearly as well as the best: the others are its multiples.
   let first = 0;
-  for (let lag = SQUARE.least; lag <= most && !first; lag++) {
+  for (let lag = range.least; lag <= most && !first; lag++) {
     if (near(lag) > NEARLY * bestNear && score(lag) >= score(lag - 1) && score(lag) >= score(lag + 1)) first = lag;
   }
   if (!first) return null;
@@ -190,19 +211,101 @@ function firstLine(strength: Float64Array, size: number): { at: number; strength
   return { at: from, strength: best };
 }
 
+/** How much of the picture is on each line, as places a little beside it count as well. With `parts`, those that are so many to one are given, without the first of each. */
+function seenOf(strength: Float64Array, share: Float64Array, size: number, parts = 1): number[] {
+  const seen: number[] = [];
+  const first = firstLine(strength, size).at || size;
+  for (let n = 0; Math.round(first + (n * size) / parts) < share.length - LINE.away; n++) {
+    const i = Math.round(first + (n * size) / parts);
+    if (parts === 1 || n % parts) seen.push(Math.max(share[i - 1] ?? 0, share[i]!, share[i + 1] ?? 0));
+  }
+  return seen.sort((a, b) => a - b);
+}
+
+/** Whether nearly every line of these can be seen along much of the picture. */
+const isClear = (lines: Profile, size: number): boolean => {
+  const seen = seenOf(lines.strength, lines.share, size);
+  return (seen[Math.floor(SMALL.few * seen.length)] ?? 0) >= SMALL.clear;
+};
+
+/** Whether there are lines between those of this size, as every so many of smaller squares are clear by chance. Of made-up ones 0.36 or more was seen, and 0.02 at most where there were none. */
+const isParted = (lines: Profile, size: number, smaller: number): boolean => {
+  const seen = seenOf(lines.strength, lines.share, size, Math.max(2, Math.round(size / smaller)));
+  return (seen[seen.length >> 1] ?? 0) >= SMALL.between;
+};
+
+/** How many of a smaller size can be as many of a larger, the smaller being 7 pixels or more. */
+const MULTIPLES = [[2, 3], [1, 2], [1, 3], [1, 4], [1, 5], [1, 6], [1, 7], [1, 8]] as const;
+
+/**
+ * Whether a smaller size explains the lines about as well: two thirds of this one, or a half, a third and so on. Those
+ * from `SQUARE.least` on were found before, as the shortest is taken. Near the size of the blocks of a JPEG lines were
+ * taken for theirs, so there all that is on them counts.
+ */
+const isMultiple = ({ strength, share, all }: Profile, size: number): boolean => MULTIPLES.some(([over, under]) => {
+  const smaller = (size * over) / under;
+  if (smaller >= SQUARE.least) return false;
+  const lines = BLOCKS.some((blocks) => Math.abs(smaller - blocks) < NEAR_BLOCKS) ? all : share;
+  const [between, on] = [seenOf(strength, lines, size * over, under), seenOf(strength, lines, size)];
+  return (between[between.length >> 1] ?? 0) > (on[on.length >> 1] ?? 0) / 2;
+});
+
+/** Of smaller squares the edges of the lines are in the middle between them. */
+const CROWDED = 12;
+/** A line so near to one of the grid is an edge of that. */
+const EDGE = 4;
+/**
+ * Whether there are as many lines again between those of this size, dark or light, wherever they are. Where those of small
+ * squares meet the blocks of a JPEG now and then, something repeats that is no multiple by a small number.
+ */
+const isCrowded = (own: Profile, all: readonly Profile[], size: number): boolean => {
+  const on = seenOf(own.strength, own.share, size);
+  // Of a faint grid half as much would be seen of nothing at all.
+  const [first, enough] = [firstLine(own.strength, size).at, Math.max((on[on.length >> 1] ?? 0) / 2, SMALL.between)];
+  let lines = 0;
+  for (let i = LINE.away; i < own.share.length - LINE.away; i++) {
+    const past = (((i - first) % size) + size) % size;
+    if (Math.min(past, size - past) > EDGE && all.some(({ share }) => share[i]! > enough && share[i]! >= share[i - 1]! && share[i]! > share[i + 1]!)) lines++;
+  }
+  return lines >= own.share.length / size;
+};
+
+/**
+ * The size of the squares by lines of one kind, if they have one. Of small ones every second or third line repeats as
+ * well, so those are looked for first. What repeats there but is not clear is a `doubt` of any larger size.
+ */
+function sizeOf({ columns, rows }: Lines, least: number, isWide: boolean): { size: number | null; doubt?: number | undefined } {
+  let doubt: number | undefined;
+  for (const range of [SMALL, SQUARE]) {
+    const [across, down] = [periodOf(columns.share, least, range), periodOf(rows.share, least, range)];
+    if (across === null || down === null || Math.abs(across / down - 1) > SQUARENESS) continue;
+    // The longer side shows more squares, and so tells it better.
+    const size = isWide ? across : down;
+    if (range === SQUARE || (isClear(columns, size) && isClear(rows, size))) return { size, doubt };
+    doubt = size;
+  }
+  return { size: null, doubt };
+}
+
 function gridOf(grey: Grey): Grid | null {
   const lines = linesOf(grey);
-  const found = (['dark', 'light'] as const).flatMap((kind) => {
-    const { columns, rows } = lines[kind];
-    const [across, down] = [periodOf(columns.share, REPEATS[kind]), periodOf(rows.share, REPEATS[kind])];
-    if (across === null || down === null || Math.abs(across / down - 1) > SQUARENESS) return [];
-    // The longer side shows more squares, and so tells it better.
-    const size = grey.width >= grey.height ? across : down;
+  const sizes = (['dark', 'light'] as const).map((kind) => ({ ...lines[kind], ...sizeOf(lines[kind], REPEATS[kind], grey.width >= grey.height) }));
+  // It stands if its own lines are clear, and none are between them.
+  const isDoubtful = ({ size, columns, rows }: (typeof sizes)[number]) => size !== null
+    && ([columns, rows].every((lines) => isMultiple(lines, size))
+      || (size >= CROWDED && (['columns', 'rows'] as const).every((side) => isCrowded(side === 'columns' ? columns : rows, [lines.dark[side], lines.light[side]], size)))
+      || (size > SMALL.most + 1 && sizes.some(({ doubt }) => doubt && [columns, rows].some((lines) => !isClear(lines, size) || isParted(lines, size, doubt)))));
+  const found = sizes.flatMap((one) => {
+    const { size, columns, rows } = one;
+    if (size === null) return [];
     const [x, y] = [firstLine(columns.strength, size), firstLine(rows.strength, size)];
-    return [{ grid: { size, x: x.at, y: y.at }, strength: x.strength / grey.height + y.strength / grey.width }];
+    return [{ grid: { size, x: x.at, y: y.at }, one, strength: x.strength / grey.height + y.strength / grey.width }];
   });
-  // Beside a light line it is darker than on it, and the other way round. The line itself is the stronger.
-  return found.sort((a, b) => b.strength - a.strength)[0]?.grid ?? null;
+  // Beside a light line it is darker than on it, and the other way round. The line itself is the stronger, but between small
+  // squares hardly. So what is beside it tells nothing if that is in doubt.
+  const [best] = found.sort((a, b) => b.strength - a.strength);
+  const counts = ({ grid, strength }: { grid: Grid; strength: number }) => grid === best!.grid || (grid.size <= SMALL.most + 1 && strength > best!.strength / 2);
+  return best && !found.some((one) => counts(one) && isDoubtful(one.one)) ? best.grid : null;
 }
 
 /** The sides of the small grey picture. */
@@ -255,20 +358,21 @@ export const mapIn = (canvas: Canvas, area: Part | null): Canvas => (area ? cut(
 /**
  * The picture as it is measured, painted and shown: cut to its map, which is given in thousandths, and no finer
  * than a scene needs. A grid that is `given`, all in thousandths of the width of that part, is taken for the measured one.
- * `lines` is how large the measured squares are on it all the same.
+ * `lines` is how large the measured squares are on it all the same, and `scale` how much smaller it was made.
  */
-export function working(canvas: Canvas, area: Part | null, given?: Grid): { canvas: Canvas; measured: Measured; lines: number | undefined } {
+export function working(canvas: Canvas, area: Part | null, given?: Grid): { canvas: Canvas; measured: Measured; lines: number | undefined; scale: number } {
   const whole = mapIn(canvas, area);
   const measured = measure(whole);
   const lines = measured.grid?.size;
   const across = (n: number) => (n * whole.width) / 1_000;
   if (given) measured.grid = { size: across(given.size), x: across(given.x), y: across(given.y) };
   const scale = Math.min(1, SCENE_SIDE / Math.max(whole.width, whole.height), measured.grid ? SCENE_SQUARE / measured.grid.size : 1);
-  if (scale === 1) return { canvas: whole, measured, lines };
+  if (scale === 1) return { canvas: whole, measured, lines, scale };
   const smaller = resized(whole, whole.width * scale, whole.height * scale);
   const { size, x, y } = measured.grid ?? { size: 0, x: 0, y: 0 };
   return {
     canvas: smaller,
+    scale,
     lines: lines && lines * scale,
     // The lines were clearer before.
     measured: { ...measured, width: smaller.width, height: smaller.height, grid: measured.grid && { size: size * scale, x: x * scale, y: y * scale } },

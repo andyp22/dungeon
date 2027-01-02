@@ -246,6 +246,8 @@ export const commands = {
         labels: z.array(z.strictObject({ id: foundryIdSchema, text: title, at: placeSchema, shown: z.boolean() })).max(LIMITS.creatures).optional(),
         /** The file of the picture, if the scene was made of a map. */
         map: mapFileSchema.nullable(),
+        /** It is only to look at: it has no squares, and nobody stands or fights on it. */
+        picture: z.literal(true).optional(),
         /** Those nobody has found, each at a square that touches it. For the DM alone. */
         secretDoors: z.array(z.strictObject({ id: foundryIdSchema, at: placeSchema })).max(LIMITS.creatures),
         /** Those that are locked and not secret. */
@@ -271,16 +273,18 @@ export const commands = {
    */
   activate_scene: {
     args: z.union([z.strictObject({ sceneId: foundryIdSchema }), z.strictObject({ entry: z.string().max(LIMITS.name) }), z.strictObject({ map: mapSceneSchema })]),
-    data: z.strictObject({ id: foundryIdSchema, name: title }),
+    /** `picture`: it is only to look at. */
+    data: z.strictObject({ id: foundryIdSchema, name: title, picture: z.literal(true).optional() }),
   },
   /**
    * Makes a secret door an ordinary one, which players see and can open. One that is ordinary already stays so.
    * Nothing in the walls of a map of a book tells of one, so what makes the way through comes with the command:
-   * what is cut out of the walls (`open`), the walls to add, and where the door is. What is done already stays so.
+   * what is cut out of the walls (`open`), the walls to add, where the door is, and whether it is `locked`. What is
+   * done already stays so, also a door that was unlocked since.
    */
   reveal_door: {
     args: z.union([z.strictObject({ sceneId: foundryIdSchema, doorId: foundryIdSchema }), z.strictObject({
-      sceneId: foundryIdSchema, open: z.array(wallPlaceSchema).min(1).max(LIMITS.doors), add: z.array(wallPlaceSchema).max(LIMITS.doors), door: wallPlaceSchema,
+      sceneId: foundryIdSchema, open: z.array(wallPlaceSchema).min(1).max(LIMITS.doors), add: z.array(wallPlaceSchema).max(LIMITS.doors), door: wallPlaceSchema, locked: z.literal(true).optional(),
     })]),
     data: z.strictObject({ at: placeSchema, locked: z.boolean() }),
   },

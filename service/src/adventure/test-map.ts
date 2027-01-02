@@ -1,6 +1,5 @@
 // Made-up maps for tests: blotches of colour that a seed settles, with a grid if one is asked for.
 import { type Canvas, createCanvas, loadImage } from '@napi-rs/canvas';
-import type { FloorPlan } from './floor-plan';
 import type { Marks } from './paint-out';
 import type { MapRow } from './versions';
 
@@ -33,7 +32,8 @@ function random(seed: number) {
   return () => (state = (state * 48_271) % 2_147_483_647) / 2_147_483_647;
 }
 
-export function testMap({ width = 1_000, height = 800, seed = 1, grid, from = 0, thick = 1, line = 'rgba(0, 0, 0, 0.45)', painted, black = [], mark, tiles }: Omit<MadeUp, 'jpeg'> = {}, kind: 'png' | 'jpg' | 'webp' = 'png'): Buffer {
+/** Such a map before it is saved, which takes longer than all the rest. */
+export function testDrawing({ width = 1_000, height = 800, seed = 1, grid, from = 0, thick = 1, line = 'rgba(0, 0, 0, 0.45)', painted, black = [], mark, tiles }: Omit<MadeUp, 'jpeg'> = {}): Canvas {
   const canvas = createCanvas(width, height);
   const ctx = canvas.getContext('2d');
   // Drawn as large as the picture, so that one of another size shows the same.
@@ -49,10 +49,17 @@ export function testMap({ width = 1_000, height = 800, seed = 1, grid, from = 0,
   ctx.setTransform(1, 0, 0, 1, 0, 0);
   if (painted) {
     const image = ctx.createImageData(width, height);
+    const { data } = image;
+    // Worked out once each, as there are millions of pixels.
+    const [across, along] = [Array.from({ length: width }, (_, x) => Math.sin(x / 90 + seed)), Array.from({ length: width + 2 * height }, (_, n) => 25 * Math.sin(n / 31))];
     for (let y = 0, at = 0; y < height; y++) {
+      const down = Math.cos(y / 70);
       for (let x = 0; x < width; x++, at += 4) {
-        const shade = 130 + 45 * Math.sin(x / 90 + seed) * Math.cos(y / 70) + 25 * Math.sin((x + 2 * y) / 31) + 50 * (next() - 0.5);
-        image.data.set([shade + 15, shade, shade - 25, 255], at);
+        const shade = 130 + 45 * across[x]! * down + along[x + 2 * y]! + 50 * (next() - 0.5);
+        data[at] = shade + 15;
+        data[at + 1] = shade;
+        data[at + 2] = shade - 25;
+        data[at + 3] = 255;
       }
     }
     ctx.putImageData(image, 0, 0);
@@ -74,16 +81,18 @@ export function testMap({ width = 1_000, height = 800, seed = 1, grid, from = 0,
     ctx.font = 'bold 40px sans-serif';
     ctx.fillText(mark, width / 2, height / 2);
   }
+  return canvas;
+}
+
+export function testMap(made: Omit<MadeUp, 'jpeg'> = {}, kind: 'png' | 'jpg' | 'webp' = 'png'): Buffer {
+  const canvas = testDrawing(made);
   return kind === 'png' ? canvas.toBuffer('image/png') : kind === 'jpg' ? canvas.toBuffer('image/jpeg', 85) : canvas.toBuffer('image/webp', 85);
 }
 
 /** The same, saved as a JPEG in between, so that it has the blocks of one. */
 export async function testScan({ jpeg = 60, ...made }: MadeUp): Promise<Canvas> {
-  const image = await loadImage(testMap(made));
-  const canvas = createCanvas(image.width, image.height);
-  const ctx = canvas.getContext('2d');
-  ctx.drawImage(image, 0, 0);
-  ctx.drawImage(await loadImage(canvas.toBuffer('image/jpeg', jpeg)), 0, 0);
+  const canvas = testDrawing(made);
+  canvas.getContext('2d').drawImage(await loadImage(canvas.toBuffer('image/jpeg', jpeg)), 0, 0);
   return canvas;
 }
 
@@ -147,51 +156,51 @@ export function testPlan(floor: number, { side = 2_000, wall = 0.004, grid, mark
   return kind === 'png' ? canvas.toBuffer('image/png') : canvas.toBuffer('image/jpeg', 85);
 }
 
-/** A picture that was looked at, and that players may see. */
-export const testRow = (hash: string, more: Partial<MapRow> = {}): MapRow => ({
-  hash, inPdf: false, used: true, width: 1_000, height: 800, grid: { size: 72, x: 0, y: 0 }, print: 'AAAA', isMap: true, forPlayers: true, gridDrawn: true, feet: 5,
-  place: 'A mill', description: 'By a river', area: null, marks: [NO_MARKS], byHand: null, clean: false, shown: null, floorPlan: null, planOf: null, ...more,
-});
-export const NO_MARKS: Marks = { circles: [], rects: [], lines: [] };
+type Wall = [x1: number, y1: number, x2: number, y2: number];
+/** The four walls of a room, in squares. */
+export const testRoom = (x1: number, y1: number, x2: number, y2: number): Wall[] => [[x1, y1, x2, y1], [x1, y2, x2, y2], [x1, y1, x1, y2], [x2, y1, x2, y2]];
 
-/** The squares of `testRooms`, in pixels, and its size in them. */
-export const ROOM_MAP = { size: 40, columns: 24, rows: 15 };
-type Box = [left: number, top: number, right: number, bottom: number];
-
-/** Light rooms in dark rock, given in squares, with doors drawn as brown lines. All may be larger, with the same on it. */
-export function testRooms({ rooms = [], doors = [], scale = 1, rock = '#2a2622', ground = '#d8ceb4', letter }: { rooms?: Box[]; doors?: Box[]; scale?: number; rock?: string; ground?: string; letter?: [string, number, number] }) {
-  const { size, columns, rows } = ROOM_MAP;
-  const canvas = createCanvas(columns * size * scale, rows * size * scale);
+/** Thin walls on paper, given in squares and as many pixels `thick`, and with `lines` those of a grid of squares of that size. */
+export function testWalls(square: number, walls: Wall[], { width, height, thick, frame, lines, line = '#222', of = 1, floor }: { width: number; height: number; thick: number; frame?: boolean; lines?: number; line?: string; of?: number; floor?: string }): Canvas {
+  const canvas = createCanvas(width, height);
   const ctx = canvas.getContext('2d');
-  ctx.scale(size * scale, size * scale);
-  ctx.fillStyle = rock;
-  ctx.fillRect(0, 0, columns, rows);
-  ctx.fillStyle = ground;
-  for (const [left, top, right, bottom] of rooms) ctx.fillRect(left, top, right - left, bottom - top);
-  ctx.strokeStyle = '#6b3e14';
-  ctx.lineWidth = 0.15;
-  for (const [x1, y1, x2, y2] of doors) {
-    ctx.beginPath();
-    ctx.moveTo(x1, y1);
-    ctx.lineTo(x2, y2);
-    ctx.stroke();
+  ctx.fillStyle = '#e8e0cc';
+  ctx.fillRect(0, 0, width, height);
+  if (floor) {
+    ctx.fillStyle = floor;
+    for (let n = 0; n < walls.length; n += 4) ctx.fillRect(walls[n]![0] * square, walls[n]![1] * square, (walls[n]![2] - walls[n]![0]) * square, (walls[n + 1]![3] - walls[n]![1]) * square);
   }
-  if (letter) {
-    ctx.fillStyle = '#a00';
-    ctx.font = 'bold 0.5px sans-serif';
-    ctx.fillText(...letter);
-  }
+  ctx.fillStyle = line;
+  for (let at = 0; lines && at < width; at += lines) for (const [x, y, w, h] of [[at, 0, of, height], [0, at, width, of]] as const) ctx.fillRect(x, y, w, h);
+  ctx.fillStyle = '#222';
+  for (const [x1, y1, x2, y2] of walls) ctx.fillRect(x1 * square, y1 * square, (x2 - x1) * square + thick, (y2 - y1) * square + thick);
+  if (frame) for (const [x, y, w, h] of [[10, 10, width - 20, 6], [10, height - 16, width - 20, 6], [10, 10, 6, height - 20], [width - 16, 10, 6, height - 20]] as const) ctx.fillRect(x, y, w, h);
   return canvas;
 }
 
-/** What a model says of such a map: rooms by their corners or their box, and doors, all given in squares. */
-export function testFloorPlan(rooms: { box?: Box; corners?: [number, number][]; label?: string; plan?: number; outdoors?: boolean }[], doors: { c: Box; kind?: 'door' | 'locked' | 'secret' }[] = []): FloorPlan {
-  const place = (x: number, y: number) => ({ x: (1_000 * x) / ROOM_MAP.columns, y: (1_000 * y) / ROOM_MAP.rows });
-  return {
-    inside: true,
-    rooms: rooms.map(({ box: [left, top, right, bottom] = [0, 0, 0, 0], corners = [[left, top], [right, top], [right, bottom], [left, bottom]], label = null, plan = 1, outdoors = false }) => ({
-      outline: corners.map(([x, y]) => place(x, y)), outdoors, label, plan,
-    })),
-    doors: doors.map(({ c: [x1, y1, x2, y2], kind = 'door' }) => ({ from: place(x1, y1), to: place(x2, y2), kind })),
-  };
+/** A picture that was looked at, and that players may see. */
+export const testRow = (hash: string, more: Partial<MapRow> = {}): MapRow => ({
+  hash, inPdf: false, used: true, width: 1_000, height: 800, grid: { size: 72, x: 0, y: 0 }, print: 'AAAA', isMap: true, forPlayers: true, gridDrawn: true, feet: 5,
+  place: 'A mill', description: 'By a river', area: null, marks: [NO_MARKS], byHand: null, clean: false, shown: null, planOf: null, ...more,
+});
+export const NO_MARKS: Marks = { circles: [], rects: [], lines: [] };
+
+type Box = [left: number, top: number, right: number, bottom: number];
+
+/** Light rooms in dark rock on a map of 24 by 15 squares, given in squares of 40 pixels, and with `lines` those. All may be larger, with the same on it. */
+export function testRooms({ rooms, scale = 1, lines }: { rooms: Box[]; scale?: number; lines?: boolean }): Canvas {
+  const [size, columns, rows] = [40 * scale, 24, 15];
+  const canvas = createCanvas(columns * size, rows * size);
+  const ctx = canvas.getContext('2d');
+  ctx.scale(size, size);
+  ctx.fillStyle = '#2a2622';
+  ctx.fillRect(0, 0, columns, rows);
+  ctx.fillStyle = '#d8ceb4';
+  for (const [left, top, right, bottom] of rooms) ctx.fillRect(left, top, right - left, bottom - top);
+  if (lines) {
+    ctx.fillStyle = 'rgba(0,0,0,0.5)';
+    for (let x = 0; x < columns; x++) ctx.fillRect(x, 0, 2 / size, rows);
+    for (let y = 0; y < rows; y++) ctx.fillRect(0, y, columns, 2 / size);
+  }
+  return canvas;
 }

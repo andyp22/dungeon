@@ -7,7 +7,7 @@ const accepts = (name: string, args: unknown) => parseCommand({ type: 'command',
 const reads = (message: object) => parseModuleMessage(JSON.stringify(message)).ok;
 
 it('has a protocol of its own', () => {
-  expect(PROTOCOL_VERSION).toBe(13);
+  expect(PROTOCOL_VERSION).toBe(16);
 });
 
 it.each([[ACTOR, true], [TOKEN, true], ['Goblin', false], [`${TOKEN}.${ACTOR}`, false], [`${ACTOR}.`, false]])('whether %s names a creature: %s', (id, valid) => {
@@ -101,6 +101,9 @@ it('has a door revealed by its id or by what to do to the walls, and not by both
   const [sceneId, doorId, door] = ['scene00000000001', 'wall000000000001', [1, 2, 3, 4]];
   const way = { open: [door], add: [], door };
   expect(accepts('reveal_door', { sceneId, ...way })).toBe(true);
+  // One that is there knows itself whether it is locked.
+  expect(accepts('reveal_door', { sceneId, ...way, locked: true })).toBe(true);
+  expect(accepts('reveal_door', { sceneId, doorId, locked: true })).toBe(false);
   for (const args of [{ sceneId }, { sceneId, doorId, ...way }, { sceneId, door }, { sceneId, ...way, open: [] }, { sceneId, ...way, door: [1, 2, 3] }, { sceneId, ...way, add: [[1, 2, 3, 0.5]] }]) expect(accepts('reveal_door', args)).toBe(false);
 });
 
@@ -127,5 +130,111 @@ describe('a map of the library to make a scene of', () => {
     ['words', { name: 'The traitor' }],
   ])('is refused with %s', (_case, changes) => {
     expect(parse(changes).ok).toBe(false);
+  });
+
+  const c = [0, 0, 100, 0];
+  const terrain = { c, move: 20, sight: 10, light: 10, sound: 0 };
+  const window = { c, move: 20, sight: 30, light: 40, sound: 20, dir: 1, threshold: { light: 10, sight: 2.5, sound: null, attenuation: true } };
+  const torch = {
+    x: 50, y: 60, rotation: 90, walls: true, vision: false,
+    config: {
+      dim: 40, bright: 20.5, angle: 57, alpha: 0.4, color: null, coloration: 10, luminosity: 0.5, attenuation: 0.5, saturation: -1, contrast: 1, shadows: 0, negative: false, priority: 0,
+      animation: { type: 'torch', speed: 0, intensity: 1, reverse: false }, darkness: { min: 0.2, max: 1 },
+    },
+  };
+
+  it.each<[string, object]>([
+    ['walls with settings of their own', { walls: [terrain, window, { ...window, door: 'closed' }, { ...terrain, door: 'open' }, { ...terrain, door: 'locked' }, map.walls[0]] }],
+    ['lights with settings of their own', { lights: [torch, { x: 1, y: 2, config: { dim: 10, bright: 0, animation: { type: null } } }, map.lights[0]] }],
+    ['a darkness', { darkness: 0.6 }],
+  ])('may have %s', (_case, changes) => {
+    expect(parse(changes)).toMatchObject({ ok: true, command: { args: { map: { ...map, ...changes } } } });
+  });
+
+  const named = (extension: string) => `${'0b'.repeat(16)}.${extension}`;
+  const tile = { file: named('webp'), x: -20, y: 30, width: 200, height: 100 };
+  const roof = {
+    ...tile, file: named('webm'), rotation: 359.5, elevation: 20, sort: 3, alpha: 0.9,
+    texture: { scaleX: -1, scaleY: 1.5, anchorX: 0.5, anchorY: 0.5, offsetX: 3, offsetY: -3, fit: 'contain', tint: '#ffaa00', alphaThreshold: 0.75 },
+    occlusion: { mode: 4, alpha: 0.2 }, restrictions: { light: true, weather: false }, video: { loop: true, autoplay: false, volume: 0.5 },
+  };
+  const sound = { file: named('ogg'), x: 100, y: 200, radius: 30.5, volume: 0.5 };
+  const stream = {
+    ...sound, file: named('opus'), easing: false, walls: true, repeat: true, darkness: { min: 0.2, max: 1 },
+    effects: { base: { type: 'lowpass', intensity: 1 }, muffled: { type: 'reverb', intensity: 10 } },
+  };
+
+  it('may have tiles and sounds with their settings', () => {
+    const changes = { tiles: [tile, roof, ...['png', 'jpg', 'svg', 'gif', 'avif', 'mp4'].map((kind) => ({ ...tile, file: named(kind) }))], sounds: [sound, stream, ...['mp3', 'wav', 'flac', 'm4a', 'webm'].map((kind) => ({ ...sound, file: named(kind) }))] };
+    expect(parse(changes)).toMatchObject({ ok: true, command: { args: { map: { ...map, ...changes } } } });
+  });
+
+  it.each<[string, object]>([
+    ['a name', { ...tile, name: 'The trapdoor' }],
+    ['what modules keep on it', { ...tile, flags: {} }],
+    ['the file name of the user', { ...tile, file: 'trapdoor.webp' }],
+    ['a path', { ...tile, file: `../${named('webp')}` }],
+    ['an address elsewhere', { ...tile, file: `https://example.com/${named('webp')}` }],
+    ['a sound as its picture', { ...tile, file: named('ogg') }],
+    ['words in its texture', { ...tile, texture: { src: 'trapdoor.webp' } }],
+    ['a way to fit that Foundry does not have', { ...tile, texture: { fit: 'the traitor' } }],
+    ['a way to fade that Foundry does not have', { ...tile, occlusion: { mode: 2, alpha: 0 } }],
+    ['no size', { ...tile, width: 0 }],
+    ['no end to its size', { ...tile, width: 1_000_000 }],
+  ])('is refused when a tile has %s', (_case, wrong) => {
+    expect(parse({ tiles: [wrong] }).ok).toBe(false);
+  });
+
+  it.each<[string, object]>([
+    ['a name', { ...sound, name: 'The ambush' }],
+    ['the path of the user', { ...sound, path: 'sounds/ambush.ogg' }],
+    ['a picture as its file', { ...sound, file: named('png') }],
+    ['an effect that Foundry does not have', { ...sound, effects: { base: { type: 'the ambush', intensity: 5 } } }],
+    ['a darkness the wrong way round', { ...sound, darkness: { min: 1, max: 0 } }],
+    ['a radius without end', { ...sound, radius: 100_000 }],
+  ])('is refused when a sound has %s', (_case, wrong) => {
+    expect(parse({ sounds: [wrong] }).ok).toBe(false);
+  });
+
+  it('is refused with more tiles or sounds than a map can have', () => {
+    const many = (count: number, of: object) => Array.from({ length: count }, () => of);
+    expect(parse({ tiles: many(500, tile), sounds: many(200, sound) }).ok).toBe(true);
+    expect(parse({ tiles: many(501, tile) }).ok).toBe(false);
+    expect(parse({ sounds: many(201, sound) }).ok).toBe(false);
+  });
+
+  it.each<[string, object]>([
+    ['a kind as well', { ...terrain, kind: 'wall' }],
+    ['a movement that Foundry does not have', { ...terrain, move: 10 }],
+    ['a sight that Foundry does not have', { ...terrain, sight: 15 }],
+    ['not all that it stops', { c, move: 20, sight: 10, light: 10 }],
+    ['a direction that Foundry does not have', { ...terrain, dir: 3 }],
+    ['a distance of nothing', { ...window, threshold: { ...window.threshold, sight: 0 } }],
+    ['a secret door, which players would be sent', { ...terrain, door: 'secret' }],
+    ['a sound', { ...terrain, doorSound: 'woodBasic' }],
+    ['a picture for its door', { ...terrain, animation: { texture: 'traitor.webp' } }],
+    ['notes', { ...terrain, flags: { x: 'traitor' } }],
+  ])('has no wall with %s', (_case, wall) => {
+    expect(parse({ walls: [wall] }).ok).toBe(false);
+  });
+
+  it.each<[string, object]>([
+    ['a range as well', { ...torch, range: 4 }],
+    ['that it is hidden', { ...torch, hidden: true }],
+    ['notes', { ...torch, flags: {} }],
+    ['words for an animation', { ...torch, config: { ...torch.config, animation: { type: 'the traitor' } } }],
+    ['a long word for an animation', { ...torch, config: { ...torch.config, animation: { type: 'a'.repeat(21) } } }],
+    ['a speed that Foundry does not have', { ...torch, config: { ...torch.config, animation: { type: 'torch', speed: 11 } } }],
+    ['a colour in words', { ...torch, config: { ...torch.config, color: 'traitor' } }],
+    ['a range below nothing', { ...torch, config: { ...torch.config, dim: -5 } }],
+    ['a range without end', { ...torch, config: { ...torch.config, bright: 1e9 } }],
+    ['a darkness that ends before it begins', { ...torch, config: { ...torch.config, darkness: { min: 0.7, max: 0.2 } } }],
+    ['another setting', { ...torch, config: { ...torch.config, note: 1 } }],
+  ])('has no light with %s', (_case, light) => {
+    expect(parse({ lights: [light] }).ok).toBe(false);
+  });
+
+  it.each([-0.1, 1.1, '0.5'])('has no darkness of %o', (darkness) => {
+    expect(parse({ darkness }).ok).toBe(false);
   });
 });

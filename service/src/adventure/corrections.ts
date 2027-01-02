@@ -1,31 +1,52 @@
 // What a person puts right of the maps of an adventure, in a file. The marks are stored with the map as well, so that they stay in force without it; the rest is only there.
 import { readFile } from 'node:fs/promises';
+import { MAP_LIMITS } from '@dungeon/shared';
 import { z } from 'zod';
 import { kindOf, nothing } from './failure';
 import { marksSchema } from './look';
-import type { Marks } from './paint-out';
+import type { HandMarks } from './paint-out';
 import type { Grid } from './picture';
 
 /** All of it in thousandths of the part of the picture that is the map. */
 export interface Correction {
   /** What is painted over before the marks that the model finds. Without any, what was given before is taken away. Not there: that stays. */
-  marks?: Marks | undefined;
+  marks?: HandMarks | undefined;
   /** In place of the measured one. All three of the width, so that it does not depend on how large the picture is. */
   grid?: Grid | undefined;
-  /** The map is shown without walls, whatever a model said of it. So are its other versions. */
-  walls?: false | undefined;
+  /** How many feet a square of it is, in place of what the model read. */
+  feet?: number | undefined;
+  /** It is only to look at, whatever its scale. That it is for play cannot be said, as that takes a scale. */
+  use?: 'picture' | undefined;
 }
 
-/** Smaller ones make more squares than a scene may have, and would take very long to paint by. */
-const LEAST_SQUARE = 4;
+/** Smaller ones make more squares than a scene may have. */
+const LEAST_SQUARE = 1_000 / MAP_LIMITS.squares;
+
+/** Two hundred miles. */
+const MOST_FEET = 1_056_000;
+
+const hashSchema = z.string().regex(/^[a-f0-9]{64}$/);
+
+const place = z.number().min(0).max(1_000);
+const size = z.number().positive().max(1_000);
+const copySchema = z
+  .strictObject({ x: place, y: place, width: size, height: size, from: z.strictObject({ x: place, y: place }) })
+  .refine(({ x, y, width, height, from }) => Math.max(x, from.x) + width <= 1_000 && Math.max(y, from.y) + height <= 1_000);
 
 const correctionSchema = z.strictObject({
-  marks: marksSchema.partial().transform(({ circles = [], rects = [], lines = [] }) => ({ circles, rects, lines })).optional(),
+  marks: marksSchema
+    .partial()
+    .extend({ copies: z.array(copySchema).max(100).optional(), instead: z.literal(true).optional() })
+    .transform(({ circles = [], rects = [], lines = [], copies, instead }) => ({ circles, rects, lines, ...(copies?.length && { copies }), ...(instead && { instead }) }))
+    .optional(),
   grid: z.strictObject({ size: z.number().min(LEAST_SQUARE), x: z.number().min(0), y: z.number().min(0) }).refine(({ size, x, y }) => x < size && y < size).optional(),
-  walls: z.literal(false).optional(),
-}).refine(({ marks, grid, walls }) => marks ?? grid ?? walls === false);
+  feet: z.number().min(1).max(MOST_FEET).optional(),
+  use: z.literal('picture').optional(),
+  /** Of an earlier version, which gave maps walls. Whatever it is, it is left out. */
+  walls: z.unknown().optional(),
+}).refine((correction) => Object.values(correction).some((value) => value !== undefined));
 /** By the hash of the picture, as `MapRow` has it. */
-const fileSchema = z.record(z.string().regex(/^[a-f0-9]{64}$/), correctionSchema);
+const fileSchema = z.record(hashSchema, correctionSchema);
 
 /** None if there is no such file. One that is wrong is refused, in words that quote nothing of it. */
 export async function readCorrections(path: string): Promise<ReadonlyMap<string, Correction>> {
@@ -46,5 +67,8 @@ export async function readCorrections(path: string): Promise<ReadonlyMap<string,
   }
   const read = fileSchema.safeParse(content);
   if (!read.success) throw refused('does not have the right form');
-  return new Map(Object.entries(read.data).map(([hash, { marks, grid, walls }]) => [hash, { ...(marks && { marks }), ...(grid && { grid }), ...(walls === false && { walls }) }]));
+  return new Map(Object.entries(read.data).flatMap(([hash, { marks, grid, feet, use }]) => {
+    const correction = { ...(marks && { marks }), ...(grid && { grid }), ...(feet !== undefined && { feet }), ...(use && { use }) };
+    return Object.keys(correction).length ? [[hash, correction] as const] : [];
+  }));
 }

@@ -10,6 +10,7 @@ async function main() {
     mapsDir: fileURLToPath(new URL('../../data/maps', import.meta.url)),
     paintedDir: fileURLToPath(new URL('../../art/maps', import.meta.url)),
     adventuresDir: fileURLToPath(new URL('../../data/adventures', import.meta.url)),
+    tilesDir: fileURLToPath(new URL('../../data/prepared-maps/files', import.meta.url)),
     log,
   });
   let asked = false;

@@ -2,12 +2,14 @@
  * The imported adventures. They belong to no game (see the schema), so every query here names its
  * adventure.
  */
-import { and, asc, eq, inArray, notInArray, isNotNull, sql } from 'drizzle-orm';
+import { and, asc, eq, inArray, notInArray, isNotNull, or, sql } from 'drizzle-orm';
 import type { AdventureFile } from '../adventure/folder';
-import type { MapRow, Shown, ShownWalls } from '../adventure/versions';
+import type { MapRow } from '../adventure/versions';
 import { nameKey } from '../dm/plan';
+import type { Prepared } from '../prepare/prepared';
 import type { Database } from './client';
-import { adventureFiles, adventureMaps, adventureSections, adventures } from './schema';
+import { adventureFiles, adventureMaps, adventureSections, adventures, marksNow } from './schema';
+import { storableJson } from './store';
 
 export interface Saved {
   /** An adventure of this name was there before. */
@@ -22,18 +24,14 @@ const AT_ONCE = 1_000;
 /** Postgres refuses a NUL, and in `jsonb` half of a pair of surrogates. */
 const storable = (text: string) => text.replaceAll('\u0000', '').toWellFormed();
 
-/** What is there stays when a map is saved again. */
-const KEPT = {
-  floorPlan: sql`coalesce(excluded.floor_plan, ${adventureMaps.floorPlan})`,
-  planOf: sql`coalesce(excluded.plan_of, ${adventureMaps.planOf})`,
-  shown: sql`case
-    when ${adventureMaps.shown} ? 'walls' and ${adventureMaps.shown}->'columns' = excluded.shown->'columns' and ${adventureMaps.shown}->'rows' = excluded.shown->'rows'
-    then jsonb_set(excluded.shown, '{walls}', ${adventureMaps.shown}->'walls')
-    else excluded.shown - 'walls' end`,
-};
-
 export function adventureStore(db: Database) {
   return {
+    /** Of the book itself, from the folder that it was imported from. */
+    async bookPath(adventure: number): Promise<string | undefined> {
+      const [book] = await db.select({ path: adventureFiles.path }).from(adventureFiles).where(and(eq(adventureFiles.adventure, adventure), eq(adventureFiles.role, 'book')));
+      return book?.path;
+    },
+
     /** All or nothing: what fails leaves the earlier import as it was. */
     replace(name: string, files: AdventureFile[]): Promise<Saved> {
       const clean = storable(name);
@@ -85,37 +83,56 @@ export function adventureStore(db: Database) {
     async maps(adventure: number): Promise<MapRow[]> {
       const rows = await db.select().from(adventureMaps).where(eq(adventureMaps.adventure, adventure)).orderBy(asc(adventureMaps.seq));
       return rows.map(({ grid, gridX, gridY, ...rest }) => {
-        const row: Omit<typeof rest, 'seq' | 'adventure'> & { seq?: number; adventure?: number } = rest;
+        const row: Omit<typeof rest, 'seq' | 'adventure' | 'prepared' | 'preparedMarks' | 'floorPlan'> & { seq?: number; adventure?: number; floorPlan?: unknown; prepared?: unknown; preparedMarks?: unknown } = rest;
+        // It is not for `saveMap`, which could else put an earlier one back.
+        delete row.prepared;
+        delete row.preparedMarks;
+        delete row.floorPlan;
         delete row.seq;
         delete row.adventure;
         return { ...row, grid: grid === null ? null : { size: grid, x: gridX ?? 0, y: gridY ?? 0 } };
       });
     },
 
-    /** The names of the copies for players that any adventure has. */
+    /** The number of each in the database, by its hash. It says nothing of what is on a map, so it can be shown to the user. */
+    async numbers(adventure: number): Promise<Map<string, number>> {
+      const rows = await db.select({ hash: adventureMaps.hash, seq: adventureMaps.seq }).from(adventureMaps).where(eq(adventureMaps.adventure, adventure));
+      return new Map(rows.map(({ hash, seq }) => [hash, seq]));
+    },
+
+    /** The names of the copies for players that any adventure has, those that the user drew on among them. */
     async copies(): Promise<Set<string>> {
-      const rows = await db.select({ shown: adventureMaps.shown }).from(adventureMaps).where(isNotNull(adventureMaps.shown));
-      return new Set(rows.flatMap(({ shown }) => shown?.file ?? []));
+      const { shown, prepared } = adventureMaps;
+      const rows = await db.select({ shown: sql<string | null>`${shown}->>'file'`, prepared: sql<string | null>`${prepared}->>'file'` }).from(adventureMaps).where(or(isNotNull(shown), isNotNull(prepared)));
+      return new Set(rows.flatMap((row) => [row.shown, row.prepared]).filter((file) => file !== null));
     },
 
     /**
-     * In place of what was known of that picture. But an answer that was paid for, and which one serves it, are never
-     * taken away. Nor are walls changed (`saveWalls` does), which only go with the squares that they are in.
+     * Keeps a map as the user prepared it, in place of what was kept of it before. Nothing else here changes it, but it is only offered while no other marks are known than now.
+     * False, and nothing changes, if its copy for players is not that of `prepared` any more, or not clean: these marks may then not be painted over on it.
      */
-    async saveMap(adventure: number, { hash, grid, ...map }: MapRow): Promise<void> {
-      const floorPlan = map.floorPlan && { ...map.floorPlan, rooms: map.floorPlan.rooms.map((room) => ({ ...room, label: room.label === null ? null : storable(room.label) })) };
-      const about = { ...map, floorPlan, place: storable(map.place), description: storable(map.description), grid: grid?.size ?? null, gridX: grid?.x ?? null, gridY: grid?.y ?? null };
-      await db.insert(adventureMaps).values({ adventure, hash, ...about }).onConflictDoUpdate({ target: [adventureMaps.adventure, adventureMaps.hash], set: { ...about, ...KEPT } });
+    async savePrepared(adventure: number, hash: string, prepared: Prepared): Promise<boolean> {
+      const it = and(eq(adventureMaps.adventure, adventure), eq(adventureMaps.hash, hash));
+      const kept = await db
+        .update(adventureMaps)
+        .set({ prepared: storableJson(prepared) as Prepared, preparedMarks: marksNow })
+        .where(and(it, eq(adventureMaps.clean, true), sql`${adventureMaps.shown}->>'file' = ${prepared.file}`))
+        .returning({ seq: adventureMaps.seq });
+      if (kept.length) return true;
+      if (!(await db.select({ seq: adventureMaps.seq }).from(adventureMaps).where(it)).length) throw new Error('There is no such map in this adventure');
+      return false;
     },
 
-    /** Gives a map walls, or takes them away, if it is still shown in those squares. */
-    async saveWalls(adventure: number, hash: string, walls: ShownWalls | null, { columns, rows }: Pick<Shown, 'columns' | 'rows'>): Promise<void> {
-      const clean = walls && 'rooms' in walls ? { ...walls, rooms: walls.rooms.map((room) => ({ ...room, label: storable(room.label) })) } : walls;
-      const { shown } = adventureMaps;
-      await db
-        .update(adventureMaps)
-        .set({ shown: clean ? sql`jsonb_set(${shown}, '{walls}', ${JSON.stringify(clean)}::jsonb)` : sql`${shown} - 'walls'` })
-        .where(and(eq(adventureMaps.adventure, adventure), eq(adventureMaps.hash, hash), sql`${shown} @> ${JSON.stringify({ columns, rows })}::jsonb`));
+    /** The prepared maps of an adventure, by their hash, also those that have to be taken anew. */
+    async prepared(adventure: number): Promise<Map<string, Prepared>> {
+      const rows = await db.select({ hash: adventureMaps.hash, prepared: adventureMaps.prepared }).from(adventureMaps).where(and(eq(adventureMaps.adventure, adventure), isNotNull(adventureMaps.prepared))).orderBy(asc(adventureMaps.seq));
+      return new Map(rows.flatMap(({ hash, prepared }) => (prepared ? [[hash, prepared] as const] : [])));
+    },
+
+    /** In place of what was known of that picture. But what an earlier version found out with answers that were paid for is never changed: `floor_plan` and `plan_of`. */
+    async saveMap(adventure: number, { hash, grid, planOf, ...map }: MapRow): Promise<void> {
+      const about = { ...map, place: storable(map.place), description: storable(map.description), grid: grid?.size ?? null, gridX: grid?.x ?? null, gridY: grid?.y ?? null };
+      await db.insert(adventureMaps).values({ adventure, hash, planOf, ...about }).onConflictDoUpdate({ target: [adventureMaps.adventure, adventureMaps.hash], set: about });
     },
   };
 }

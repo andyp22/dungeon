@@ -1,8 +1,8 @@
 import { type Canvas, createCanvas, loadImage } from '@napi-rs/canvas';
 import { describe, expect, it } from 'vitest';
 import { png } from '../maps/fixtures';
-import { alike, cut, decode, forModel, measure, working } from './picture';
-import { type MadeUp, testFloor, testMap, testScan } from './test-map';
+import { alike, cut, decode, forModel, measure, resized, working } from './picture';
+import { type MadeUp, testDrawing, testFloor, testMap, testScan } from './test-map';
 
 const read = async (made: MadeUp, kind?: 'png' | 'jpg' | 'webp') => measure(await decode(testMap(made, kind)));
 const plain = () => createCanvas(300, 300).toBuffer('image/png');
@@ -67,6 +67,95 @@ describe('the grid of a picture', () => {
     // In the middle of a thick line, or nearly.
     const middle = from + (((more as MadeUp).thick ?? 1) - 1) / 2;
     for (const at of [grid?.x ?? -9, grid?.y ?? -9]) expect(Math.abs(at - middle)).toBeLessThanOrEqual(1.5);
+  });
+
+  // Every second of these lines was once taken for all of them.
+  it.each<[number, MadeUp]>([
+    [9, {}], [10.5, {}], [12, {}], [14.6, {}], [10.5, { line: 'rgba(0, 0, 0, 0.2)' }], [13, { line: 'rgba(255, 255, 255, 0.5)' }],
+  ])('is measured down to small squares, of %d pixels: %j', async (size, more) => {
+    const made = { painted: true, width: 1_600, height: 1_200, grid: size, from: 5, ...more };
+    for (const canvas of [await decode(testMap(made)), await testScan({ ...made, jpeg: 40 }), await testScan({ ...made, jpeg: 80 })]) {
+      const { grid } = measure(canvas);
+      expect(Math.abs((grid?.size ?? 0) - size)).toBeLessThan(0.05);
+      for (const at of [grid?.x ?? -9, grid?.y ?? -9]) expect(Math.min(Math.abs(at - 5), size - Math.abs(at - 5))).toBeLessThanOrEqual(1.5);
+    }
+  }, 30_000);
+
+  it.each([8.6, 9.5, 9.75, 10.5, 11.25, 12.5, 13.5, 15.2])('is right or not there where a size ends between two pixels, never twice or half as large again: %d', async (size) => {
+    const found = [];
+    for (const line of ['rgba(255,255,255,0.3)', 'rgba(255,255,255,0.5)', 'rgba(0,0,0,0.3)', 'rgba(0,0,0,0.5)']) {
+      for (const painted of [false, true]) {
+        const made = { width: 1_500, height: 1_100, grid: size, from: 4, line, painted };
+        for (const canvas of [testDrawing(made), await testScan({ ...made, jpeg: 50 })]) found.push(measure(canvas).grid?.size ?? null);
+      }
+    }
+    for (const one of found) if (one !== null) expect(Math.abs(one - size)).toBeLessThan(0.1);
+    // Of dark lines on a clean picture it is known, but for those that lie near the blocks of a JPEG.
+    if (size > 9 && size < 15) expect(found[8]).not.toBeNull();
+  }, 30_000);
+
+  // At 8 and 16 pixels are the edges of the blocks of a JPEG.
+  it.each([8, 16])('is not there where nobody can tell its squares from the blocks of a JPEG, of %d pixels', async (grid) => {
+    for (const canvas of [await decode(testMap({ painted: true, grid })), await testScan({ painted: true, grid, jpeg: 50 })]) expect(measure(canvas).grid).toBeNull();
+  });
+
+  it.each([7.9, 8.1, 8.2, 8.3, 15.8, 15.9, 16.1, 16.2])('is right or not there near those sizes, never another: %d', async (size) => {
+    for (const canvas of [await decode(testMap({ painted: true, grid: size })), await testScan({ painted: true, grid: size, jpeg: 50 })]) {
+      const { grid } = measure(canvas);
+      if (grid) expect(Math.abs(grid.size - size)).toBeLessThan(0.05);
+    }
+  });
+
+  it('is found also where the lines are so faint that as much is seen between them', async () => {
+    const canvas = await testScan({ painted: true, width: 1_209, height: 1_000, seed: 823, jpeg: 60, grid: 53.154126651806024, from: 3, line: 'rgba(255,255,255,0.15)' });
+    const by = 0.6354097237975381;
+    expect(measure(resized(canvas, canvas.width * by, canvas.height * by)).grid?.size).toBeCloseTo(33.77, 1);
+  });
+
+  it.each([['rgba(255,255,255,0.5)', 128], ['rgba(0,0,0,0.3)', 327]])('is found from 17 pixels on, whatever is beside its lines of %s', async (line, seed) => {
+    expect(measure(await testScan({ painted: true, width: 1_686, height: 1_000, seed, jpeg: 40, grid: 17, from: 3, line })).grid?.size).toBe(17);
+  });
+
+  it('is found also where something else, which is in doubt, repeats beside its lines', async () => {
+    const canvas = await testScan({ painted: true, width: 1_320, height: 1_000, seed: 178, jpeg: 60, grid: 56.495429224207165, from: 3, line: 'rgba(255,255,255,0.15)' });
+    expect(measure(canvas).grid?.size).toBeCloseTo(56.5, 1);
+  });
+
+  it('is not half as large again when only light edges beside faint lines tell of it', async () => {
+    const canvas = await testScan({ painted: true, width: 1_481, height: 1_000, seed: 588, jpeg: 43, grid: 23.11, from: 3, line: 'rgba(0,0,0,0.15)' });
+    const { grid } = measure(resized(canvas, 1_481 * 0.54, 540));
+    if (grid) expect(Math.abs(grid.size - 23.11 * 0.54)).toBeLessThan(0.1);
+  });
+
+  it('is not four times as large where only every fourth line can be told from the blocks of a JPEG', async () => {
+    const canvas = await testScan({ painted: true, width: 1_568, height: 1_000, seed: 328, jpeg: 36, grid: 10.794194408133102, from: 9, line: 'rgba(0,0,0,0.15)' });
+    const { grid } = measure(resized(canvas, 1_568 * 1.4911849468905407, 1_491.1849468905407));
+    if (grid) expect(Math.abs(grid.size - 16.1)).toBeLessThan(0.1);
+  });
+
+  it.each([[1_325, 147, 52, 20.43, 0.7792], [1_593, 830, 54, 21.47, 0.7434]])('is not twice as large where every line but the second is lost among the blocks of a JPEG: %d', async (width, seed, jpeg, grid, by) => {
+    const canvas = await testScan({ width, height: 1_000, seed, jpeg, grid, from: 3, line: 'rgba(255,255,255,0.6)' });
+    const { grid: found } = measure(resized(canvas, width * by, 1_000 * by));
+    if (found) expect(Math.abs(found.size - grid * by)).toBeLessThan(0.1);
+  });
+
+  it('is still measured when the picture and the blocks of its JPEG were made larger', async () => {
+    const canvas = await testScan({ painted: true, width: 1_554, height: 1_000, seed: 75, jpeg: 49, grid: 75, from: 17, thick: 3, line: 'rgba(255,255,255,0.6)' });
+    expect(measure(resized(canvas, canvas.width * 1.2823, 1_282)).grid?.size).toBeCloseTo(96.17, 0);
+  });
+
+  it.each([1.2, 1.4, 1.6, 0.7])('is not taken from the blocks of a JPEG that was made another size: %d', async (by) => {
+    for (const made of [{ painted: true, jpeg: 50 }, { jpeg: 30 }, { painted: true, seed: 5, jpeg: 80 }]) {
+      const canvas = await testScan({ width: 1_600, height: 1_200, ...made });
+      expect(measure(resized(canvas, 1_600 * by, 1_200 * by)).grid).toBeNull();
+    }
+  });
+
+  it('is not taken from small tiles in one part, and those do not change what is measured', async () => {
+    for (const tiles of [9, 10, 12]) {
+      expect((await read({ tiles })).grid).toBeNull();
+      expect((await read({ tiles, grid: 60, width: 1_500, height: 1_200 })).grid?.size).toBe(60);
+    }
   });
 
   it('is measured when its lines are light', async () => {

@@ -1,5 +1,5 @@
 import { type CommandArgs, type CommandData, MODULE_ID } from '@dungeon/shared';
-import { activeScene, findCreature, flagOf, isOwnToken, readFight, startedCombat } from './creatures';
+import { activeScene, findCreature, flagOf, forPlay, isOwnToken, readFight, startedCombat } from './creatures';
 import { Rejection } from './rejection';
 
 export { readFight };
@@ -10,6 +10,8 @@ export async function startCombat(id: string, { fighters, surprised }: CommandAr
   if (!combat) {
     if (startedCombat()) throw new Rejection('A fight is under way already');
     const found = fighters.map(({ creatureId, initiative }) => ({ ...findCreature(creatureId), initiative }));
+    // Those without a token fight without a map, whatever is shown.
+    if (found.some(({ token }) => token)) forPlay(activeScene());
     const combatants = [];
     for (const { name, actor, token, initiative } of found) {
       // Not through the combat tracker, which would show what the monsters roll.

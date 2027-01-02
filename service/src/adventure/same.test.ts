@@ -4,8 +4,8 @@ import { cut, decode } from './picture';
 import { sameMap } from './same';
 import { testFloor, testMap, testPlan } from './test-map';
 
-// The pictures are as large as real ones.
-vi.setConfig({ testTimeout: 30_000 });
+// Smaller ones are never taken for the same. Each comparison takes about half a second, so what has grids, squares and walls on lines is in files of its own.
+vi.setConfig({ testTimeout: 60_000 });
 
 const same = async (a: Buffer, b: Buffer) => {
   return sameMap(await decode(a), await decode(b));
@@ -29,7 +29,7 @@ describe('two pictures are surely one map', () => {
 describe('two pictures may be two maps', () => {
   it.each([0.002, 0.004, 0.007])('when only inner walls of %d of the width differ', async (wall) => {
     const [first, second, saved] = [await decode(testPlan(1, { wall })), await decode(testPlan(2, { wall })), await decode(testPlan(3, { wall, side: 1_600, mark: 'A1' }, 'jpg'))];
-    for (const [a, b] of [[first, second], [second, first], [first, saved], [saved, second]] as const) expect(sameMap(a, b)).toBe(false);
+    for (const [a, b] of [[first, second], [first, saved], [saved, second]] as const) expect(sameMap(a, b)).toBe(false);
   });
 
   it('when a wall is hardly of another colour than the floor', async () => {

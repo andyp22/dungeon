@@ -1,7 +1,8 @@
 import { ABILITIES, COINS, SKILLS } from '@dungeon/shared';
 import { beforeEach, describe, expect, it, vi } from 'vitest';
 import { MapProblem } from '../maps/library';
-import { ANN, D20, ROOMS, MAP_SCENE, MIALEE, MIRA, SCENE, TORDEK, mapLibrary, memory, module } from './fakes';
+import { type Prepared, knownOf, sceneOf } from '../prepare/prepared';
+import { ANN, D20, GOBLINS, ROOMS, MAP_SCENE, MIALEE, MIRA, SCENE, TORDEK, mapLibrary, memory, module } from './fakes';
 import { createCommander } from './foundry';
 import type { SavedPlan } from '../db/store';
 import { MAX_CALLS, createToolExecutor, settleSteps } from './executor';
@@ -312,20 +313,6 @@ describe('a drawn map', () => {
       expect(await secrets()).toEqual([]);
     });
 
-    it('has the DM told of the ways that the map does not show apart from them, and one opened like them', async () => {
-      const gate = way(300);
-      maps.known.mockResolvedValue({ secretDoors: [{ ...one, at: { col: 2, row: 0 } }], unmarkedWays: [{ ...gate, at: { col: 6, row: 0 }, between: ['12', '13'] }], rooms: [] });
-      type Ways = { scene: { secretDoors: object[]; unmarkedWays?: { id: string }[] } };
-      const read = async () => (json(await executor().call('read_scene', {})) as Ways).scene;
-      const { secretDoors, unmarkedWays } = await read();
-      expect(secretDoors).toHaveLength(1);
-      expect(unmarkedWays).toEqual([{ id: expect.any(String) as string, at: { col: 6, row: 0 }, between: ['12', '13'] }]);
-      expect(json(await executor().call('reveal_secret_door', { door: unmarkedWays?.[0]?.id }))).toMatchObject({ locked: false });
-      expect(foundry.sent('reveal_door')).toMatchObject([{ args: { sceneId: SCENE, ...gate } }]);
-      foundry.state.scene = scene({ doors: [gate.door] });
-      expect(await read()).not.toHaveProperty('unmarkedWays');
-    });
-
     it('has one that is found given its way through the walls, once, and no longer lists it', async () => {
       const [, door] = await secrets();
       const find = ['reveal_secret_door', { door: door?.id }] as const;
@@ -341,11 +328,150 @@ describe('a drawn map', () => {
       expect(foundry.sent('reveal_door')).toHaveLength(1);
     });
 
+    it('has the DM told where the id is that opens one that is locked, as the one it gave is of no door', async () => {
+      foundry.answers.reveal_door = () => ({ at: { col: 2, row: 0 }, locked: true });
+      const [door] = await secrets();
+      const found = json(await executor().call('reveal_secret_door', { door: door?.id }));
+      expect(found).toMatchObject({ locked: true, note: expect.stringMatching(/locked.*unlock_door with the id that read_scene now gives/) as string });
+    });
+
     it('has the DM told of its rooms when it is put on the table, and not of the doors', async () => {
       foundry.answers.activate_scene = () => ({ id: SCENE, name: 'Map 000000' });
       maps.scene.mockImplementation(() => Promise.resolve({ file: FILE_OF_BOOK, ...MAP_SCENE }));
       expect(json(await executor().call('activate_scene', { map: 'book:1' }))).toEqual({ shown: 'Map 000000', map: 'book:1', rooms: [{ label: '12', middle: { col: 1, row: 1 } }], note: expect.stringMatching(/say where/) as string });
       expect(JSON.stringify(foundry.execute.mock.calls)).not.toMatch(/"12"|secret/);
+    });
+  });
+
+  describe('that the user prepared', () => {
+    const FILE_OF_BOOK = `${'e'.repeat(32)}.webp`;
+    type C = [number, number, number, number];
+    const BOOK = 'ab'.repeat(32);
+    const [HIDDEN, LOCKED]: [C, C] = [[200, 50, 200, 100], [400, 50, 400, 100]];
+    /** Three rooms in a row: a locked secret door, and then a locked one. */
+    const squares = (from: number) => [from, 4, from + 12, 4, from + 24, 4];
+    const PREPARED: Prepared = {
+      file: `${'f'.repeat(64)}.webp`, also: [], scene: { width: 600, height: 150, gridSize: 50, walls: [], lights: [], lit: true },
+      known: {
+        secretDoors: [{ open: [HIDDEN], add: [], door: HIDDEN, at: { col: 4, row: 1 }, locked: true }],
+        map: {
+          columns: 12, rows: 3, start: { col: 1, row: 1 },
+          rooms: [{ label: 'R12', middle: { col: 1, row: 1 }, squares: squares(0) }, { label: 'R13', middle: { col: 5, row: 1 }, squares: squares(4) }, { label: 'R14', middle: { col: 9, row: 1 }, squares: squares(8) }],
+          ways: [{ between: ['R12', 'R13'], by: 'secret', at: { col: 3, row: 1 } }, { between: ['R13', 'R14'], by: 'locked', at: { col: 7, row: 1 } }],
+        },
+        book: { file: BOOK, from: 2, to: 2 },
+      },
+    };
+    const lock = { id: 'wall000000000001', at: { col: 8, row: 1 } };
+    type Room = { label: string; read?: object; leadsTo: { room: string; by: string }[] };
+    type Read = { scene: { rooms: Room[]; secretDoors: { id: string; at: object }[] }; creatures: { name: string; room?: string }[] };
+    const read = async () => json(await executor().call('read_scene', {})) as unknown as Read;
+    const ways = (rooms: Room[]) => rooms.map(({ label, leadsTo }) => [label, ...leadsTo.map(({ room, by }) => `${by} ${room}`)]);
+    const onTable = (more: object = {}) => ({ ...foundry.state.scene, map: FILE_OF_BOOK, doors: [LOCKED], lockedDoors: [lock], ...more });
+    beforeEach(() => {
+      foundry.state.scene = onTable();
+      foundry.answers.activate_scene = () => ({ id: SCENE, name: 'Map 000000' });
+      foundry.answers.reveal_door = () => ({ at: { col: 4, row: 1 }, locked: true });
+      store.book = [{ file: BOOK, role: 'book', number: 4, title: 'R13. The Vault', above: [], also: [], page: 2, lastPage: 2, text: 'R13. The Vault\nTRAITOR gold.\nR12. The Hall\nBare.' }];
+      maps.known.mockImplementation((file) => Promise.resolve(file === FILE_OF_BOOK ? knownOf(PREPARED) : undefined));
+      maps.scene.mockImplementation(() => Promise.resolve({ file: FILE_OF_BOOK, ...sceneOf(PREPARED) }));
+    });
+
+    it('has the DM told in which room everyone is, where the book tells of it and what is next door', async () => {
+      foundry.creatures.splice(0, 9, { ...TORDEK, at: { col: 5, row: 2 } }, { ...MIRA, at: null }, { ...GOBLINS[0], at: { col: 19, row: 9 } });
+      const { scene, creatures } = await read();
+      expect(creatures.map(({ name, room }) => [name, room])).toEqual([['Tordek', 'R13'], ['Mira', undefined], ['Goblin 1', undefined]]);
+      expect(scene.rooms[1]).toEqual({
+        label: 'R13', middle: { col: 5, row: 1 }, read: { section: `${BOOK.slice(0, 12)}:4` },
+        leadsTo: [{ room: 'R12', by: 'secret', at: { col: 3, row: 1 } }, { room: 'R14', by: 'locked', at: { col: 7, row: 1 } }],
+      });
+      expect(scene.rooms[2]?.read).toMatchObject({ exact: false });
+      // The squares of the rooms and all else of the service stay in it.
+      expect(JSON.stringify(scene)).not.toMatch(/squares|prepared|gridSize|between|TRAITOR|eeee/);
+    });
+
+    it('has a secret door found with its lock, and the rooms then lead on as the doors are now', async () => {
+      const [door] = (await read()).scene.secretDoors;
+      expect(json(await executor().call('reveal_secret_door', { door: door?.id }))).toMatchObject({ locked: true });
+      expect(foundry.sent('reveal_door')).toMatchObject([{ args: { sceneId: SCENE, open: [HIDDEN], add: [], door: HIDDEN, locked: true } }]);
+      foundry.state.scene = onTable({ doors: [LOCKED, HIDDEN], lockedDoors: [{ id: 'wall000000000002', at: { col: 4, row: 1 } }] });
+      const { scene } = await read();
+      expect(scene.secretDoors).toEqual([]);
+      expect(ways(scene.rooms)).toEqual([['R12', 'locked R13'], ['R13', 'locked R12', 'door R14'], ['R14', 'door R13']]);
+    });
+
+    it('has its rooms told when it is put on the table, by the doors as they are there, and Foundry nothing of all that', async () => {
+      const show = async () => json(await executor().call('activate_scene', { map: 'book:1' })) as unknown as { rooms: Room[]; note?: string };
+      const first = await show();
+      expect(first).toMatchObject({ map: 'book:1', rooms: [{ label: 'R12', read: { section: `${BOOK.slice(0, 12)}:4` } }, {}, {}] });
+      expect(first).not.toHaveProperty('note');
+      expect(ways(first.rooms)[1]).toEqual(['R13', 'secret R12', 'locked R14']);
+      expect(foundry.sent('activate_scene')[0]?.args).toEqual({ map: { file: FILE_OF_BOOK, ...PREPARED.scene, start: { col: 1, row: 1 } } });
+      expect(JSON.stringify(foundry.execute.mock.calls)).not.toMatch(/R1[234]|secret|TRAITOR|abab|200,50/i);
+      // It is shown again after a door was found.
+      store.rows.length = 0;
+      foundry.state.scene = onTable({ doors: [LOCKED, HIDDEN], lockedDoors: [lock] });
+      expect(ways((await show()).rooms)[1]).toEqual(['R13', 'door R12', 'locked R14']);
+    });
+
+    it('has its rooms told as they were drawn when the scene cannot be read just then', async () => {
+      foundry.refuseNext('read_scene', 'failed');
+      const shown = json(await executor().call('activate_scene', { map: 'book:1' })) as unknown as { rooms: Room[] };
+      expect(ways(shown.rooms)[1]).toEqual(['R13', 'secret R12', 'locked R14']);
+    });
+
+    describe('with places that are marked on it', () => {
+      const PLACES = [{ name: 'R12 SECRET stairs to R40', squares: [0, 2, 12, 2] }, { name: 'SECRET altar', squares: [17, 1], text: 'SECRET words.' }, { name: 'SECRET glow', squares: [16, 3] }];
+      const marked = (places = PLACES): Prepared => ({ ...PREPARED, known: { ...PREPARED.known, places } });
+      const told = [
+        { name: 'R12 SECRET stairs to R40', room: 'R12', at: { col: 0, row: 0 }, size: '2 x 2', leadsTo: { room: 'R40', map: `book:${'c'.repeat(16)}`, at: { col: 2, row: 0 } } },
+        { name: 'SECRET altar', room: 'R13', at: { col: 5, row: 1 }, text: 'SECRET words.' },
+        { name: 'SECRET glow', room: 'R13', at: { col: 5, row: 1 }, size: '3 x 1' },
+      ];
+      beforeEach(() => {
+        maps.known.mockImplementation((file) => Promise.resolve(file === FILE_OF_BOOK ? knownOf(marked()) : undefined));
+        maps.scene.mockImplementation(() => Promise.resolve({ file: FILE_OF_BOOK, ...sceneOf(marked()) }));
+        store.prepared = [{ hash: 'c'.repeat(64), also: [], known: { secretDoors: [], places: [{ name: 'R40 stairs to R12', squares: [2, 1] }], map: { columns: 4, rows: 1, ways: [], rooms: [{ label: 'R40', middle: { col: 0, row: 0 }, squares: [0, 4] }] } } }];
+      });
+
+      it('has the DM told of them, where they lead, and who stands in which', async () => {
+        foundry.creatures.splice(0, 9, { ...TORDEK, at: { col: 5, row: 1 } }, { ...MIRA, at: null }, { ...GOBLINS[0], at: { col: 1, row: 1 } }, { ...GOBLINS[0], name: 'Goblin 2', at: { col: 9, row: 2 } });
+        const { scene, creatures } = (await read()) as unknown as { scene: { places: object[] }; creatures: { places?: string[] }[] };
+        expect(scene.places).toEqual(told);
+        expect(creatures.map((creature) => creature.places)).toEqual([['SECRET altar', 'SECRET glow'], undefined, ['R12 SECRET stairs to R40'], undefined]);
+        expect(JSON.stringify(scene)).not.toMatch(/squares/);
+      });
+
+      it('has them told when it is put on the table, and neither the players nor Foundry', async () => {
+        expect(json(await executor().call('activate_scene', { map: 'book:1' }))).toMatchObject({ shown: 'Map 000000', places: told });
+        await read();
+        expect(JSON.stringify(foundry.execute.mock.calls)).not.toMatch(/SECRET|R12|R40/);
+        expect(JSON.stringify(store.events)).not.toMatch(/SECRET|R12|R40/);
+      });
+
+      it('asks for the other maps only if a place may lead to one, and says nothing where there are none', async () => {
+        store.preparedMaps.mockClear();
+        maps.known.mockResolvedValue(knownOf(marked([PLACES[1]!])));
+        expect((await read()).scene).toMatchObject({ places: [told[1]] });
+        maps.known.mockResolvedValue(knownOf(PREPARED));
+        expect((await read()).scene).not.toHaveProperty('places');
+        expect(store.preparedMaps).not.toHaveBeenCalled();
+      });
+
+      it('is told plainly what they are', () => {
+        const about = (name: string) => TOOLS.find((tool) => tool.name === name)?.description;
+        expect(about('read_scene')).toMatch(/places[^.]*marked/);
+        expect(about('read_scene')).toMatch(/leadsTo of a place[^.]*activate_scene/);
+        expect(about('read_scene')).toMatch(/For you alone:[^.]*places/);
+        expect(about('activate_scene')).toMatch(/rooms and places/);
+      });
+    });
+
+    it('is told plainly how to use that', () => {
+      const about = (name: string) => TOOLS.find((tool) => tool.name === name)?.description;
+      expect(about('read_scene')).toMatch(/leadsTo[^.]*next/);
+      expect(about('read_scene')).toMatch(/read[^.]*read_adventure/);
+      expect(about('search_maps')).toMatch(/without lookOnly are for play[^:]*fight/);
     });
   });
 
@@ -950,6 +1076,12 @@ describe('the tools of a planned campaign', () => {
     expect(maps.has).toHaveBeenCalledWith('cellar.dd2vtt');
   });
 
+  it('give no id of a map that is only to look at, though it was chosen before that was known', async () => {
+    store.saved = plan();
+    maps.about.mockResolvedValue({ lookOnly: 'only to look at' });
+    expect(json(await executor().call('read_encounter', { name: 'Cellar' }))).not.toHaveProperty('mapId');
+  });
+
   it.each(['Gate', 'Bridge'])('refuse %s, which is not an encounter of this chapter, and name those that are', async (name) => {
     store.saved = plan();
     const { content, isError } = await executor().call('read_encounter', { name });
@@ -1004,6 +1136,12 @@ describe('a map from the library', () => {
     expect(store.events).toEqual([{ kind: 'scene', data: { scene: 'Map 000000' }, secret: { map: 'cellar.dd2vtt' }, hidden: false }]);
     // What the model is told of a step again holds no walls.
     expect(JSON.stringify(store.rows.map(({ input }) => input))).not.toContain('walls');
+  });
+
+  it('says what the DM has to know to use it', async () => {
+    const about = { scale: '5 feet a square', lookOnly: 'only to look at' };
+    maps.about.mockResolvedValueOnce(about);
+    expect(json(await executor().call(...show))).toEqual({ shown: 'Map 000000', map: 'cellar.dd2vtt', ...about });
   });
 
   it('is shown once when the turn is tried again', async () => {

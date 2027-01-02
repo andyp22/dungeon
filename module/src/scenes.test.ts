@@ -1,6 +1,6 @@
 import type { MapScene } from '@dungeon/shared';
 import { afterEach, describe, expect, it, vi } from 'vitest';
-import { findCreature } from './creatures';
+import { findCreature, readScene } from './creatures';
 import { DM, addToken, compendiumDocument, companionFlags, hexMap, makeActor, makeScene, stubWorld } from './fake-world';
 import { Rejection } from './rejection';
 import { activateScene, createCompanion, moveToken, readSceneWithLabels, revealDoor, revealLabel, spawn, unlockDoor } from './scenes';
@@ -309,7 +309,7 @@ describe('a secret door of a map that is in no way in its walls', () => {
   const map = { 'claude-dungeon-master': { map: `${'0a'.repeat(16)}.webp` } };
   type C = [number, number, number, number];
   type Way = { open: C[]; add: C[]; door: C };
-  function vault(walls: { c: number[]; door?: number; sight?: number }[]) {
+  function vault(walls: { c: number[]; door?: number; sight?: number; move?: number }[]) {
     const scene = makeScene({ flags: map, walls });
     stubWorld({ scenes: [scene] });
     return { scene, sceneId: scene.id, now: () => [...as(scene).walls].map(({ c, door }) => (door ? `door ${c.join()}` : c.join())).sort() };
@@ -355,6 +355,30 @@ describe('a secret door of a map that is in no way in its walls', () => {
     const { sceneId, now } = vault([...FACES, { c: [950, 600, 950, 500], door: 1 }]);
     await revealDoor({ sceneId, ...one });
     expect(now()).toEqual(WITH_ONE.map((wall) => (wall.startsWith('door') ? 'door 950,600,950,500' : wall)).sort());
+  });
+
+  it('leaves what is kept of a wall with settings of its own as that was', async () => {
+    const own = { move: 20, sight: 10, light: 30, sound: 0, dir: 1, threshold: { light: 10, sight: null, sound: null, attenuation: true } };
+    const { scene, sceneId, now } = vault([{ c: [900, 1_000, 900, 400], ...own }, { c: [1_000, 400, 1_000, 1_000], move: 0 }]);
+    await revealDoor({ sceneId, ...one });
+    expect(now()).toEqual(WITH_ONE.filter((wall) => wall !== '500,400,900,400'));
+    const made = scene.createEmbeddedDocuments.mock.calls[0]?.[1];
+    // The same way round, as a wall can stop from one side only.
+    expect(made).toEqual(expect.arrayContaining([
+      { door: 0, ds: 0, c: [900, 1_000, 900, 600], ...own }, { door: 0, ds: 0, c: [900, 500, 900, 400], ...own }, { door: 0, ds: 0, c: [1_000, 400, 1_000, 500], move: 0 },
+    ]));
+  });
+
+  it('is locked when it is found if it was said to be, and not again once it was unlocked', async () => {
+    const { scene, sceneId } = vault(FACES);
+    const args = { sceneId, ...one, locked: true as const };
+    expect(await revealDoor(args)).toEqual({ at: { col: 4, row: 1 }, locked: true });
+    expect(await revealDoor(args)).toEqual({ at: { col: 4, row: 1 }, locked: true });
+    const { lockedDoors = [] } = readScene().scene ?? {};
+    expect(lockedDoors).toMatchObject([{ at: { col: 4, row: 1 } }]);
+    await unlockDoor({ sceneId, doorId: lockedDoors[0]!.id });
+    expect(await revealDoor(args)).toEqual({ at: { col: 4, row: 1 }, locked: false });
+    expect([...as(scene).walls].filter(({ door }) => door).map(({ ds }) => ds)).toEqual([0]);
   });
 
   it('leaves what is kept of a wall as that was, and doors alone', async () => {
@@ -457,6 +481,63 @@ describe('a map from the library', () => {
     expect(inn).toMatchObject({ name: 'Inn', flags: {} });
   });
 
+  const named = (kind: string) => `${'0b'.repeat(16)}.${kind}`;
+  const inMaps = (kind: string) => `assets/claude-dungeon-master/maps/${named(kind)}`;
+  const tile = { file: named('webp'), x: 10, y: 20, width: 200, height: 100 };
+  const sound = { file: named('ogg'), x: 100, y: 200, radius: 30, volume: 0.5 };
+
+  it('has its tiles, which nobody moves by accident, and its sounds', async () => {
+    const { create } = stubWorld();
+    const fetched = served();
+    const roof = { ...tile, file: named('svg'), elevation: 20, texture: { scaleX: 2, fit: 'cover' as const }, occlusion: { mode: 1 as const, alpha: 0 } };
+    await activateScene({ map: { ...map, tiles: [tile, tile, roof], sounds: [{ ...sound, walls: false }] } }, from(GOBLIN));
+    const made = { x: 10, y: 20, width: 200, height: 100, locked: true, hidden: false };
+    expect(create.scene.mock.calls[0]?.[0]).toMatchObject({
+      tiles: [
+        { ...made, texture: { src: inMaps('webp') } },
+        { ...made, texture: { src: inMaps('webp') } },
+        { ...made, elevation: 20, texture: { scaleX: 2, fit: 'cover', src: inMaps('svg') }, occlusion: { mode: 1, alpha: 0 } },
+      ],
+      sounds: [{ path: inMaps('ogg'), x: 100, y: 200, radius: 30, volume: 0.5, walls: false, hidden: false }],
+    });
+    expect(JSON.stringify(create.scene.mock.calls[0]?.[0])).not.toContain('"file"');
+    // Each file is asked for once, also if it is there several times.
+    expect(fetched).toHaveBeenCalledTimes(4);
+  });
+
+  it('is made without a tile or sound whose file Foundry does not have', async () => {
+    const { create } = stubWorld();
+    vi.stubGlobal('fetch', vi.fn((src: string) => Promise.resolve({ ok: !/svg|ogg/.test(src) })));
+    await activateScene({ map: { ...map, tiles: [{ ...tile, file: named('svg') }, tile], sounds: [sound] } }, from(GOBLIN));
+    expect(create.scene.mock.calls[0]?.[0]).toMatchObject({ tiles: [{ texture: { src: inMaps('webp') } }], sounds: [] });
+  });
+
+  it('that is only to look at has no grid, and says of itself that it is that', async () => {
+    const { create } = stubWorld();
+    served();
+    const { id } = await activateScene({ map: { ...map, walls: [], lights: [], lit: true, picture: true } }, from(GOBLIN));
+    // Also when it is shown again by its own name.
+    expect(await activateScene({ sceneId: id }, from(GOBLIN))).toMatchObject({ id, picture: true });
+    // Nobody measures on it in feet.
+    expect(create.scene.mock.calls[0]?.[0]).toMatchObject({ grid: { type: 0, size: 100, distance: 1, units: '' }, tokenVision: false, flags: { 'claude-dungeon-master': { map: file, picture: true } } });
+    expect(readScene().scene).toMatchObject({ map: file, picture: true });
+    stubWorld({ scenes: [makeScene()] });
+    expect(readScene().scene).not.toHaveProperty('picture');
+  });
+
+  it('that is only to look at takes nobody on it, whatever else is asked', async () => {
+    const actor = makeActor({ type: 'character', hasPlayerOwner: true, name: 'Tordek' });
+    const scene = makeScene({ flags: { 'claude-dungeon-master': { map: file, picture: true } } });
+    stubWorld({ actors: [actor], scenes: [scene] });
+    const token = addToken(as(scene), { actorId: actor.id, actorLink: true });
+    await expect(spawn('c1', { entry: 'e', count: 1, disposition: 'hostile', onMap: true }, from(GOBLIN))).rejects.toThrow(/only to look at/);
+    await expect(moveToken({ creatureId: actor.id, path: [{ col: 3, row: 3 }] })).rejects.toThrow(/only to look at/);
+    expect(scene.createEmbeddedDocuments).not.toHaveBeenCalled();
+    expect(token.move).not.toHaveBeenCalled();
+    // Who is not on the map can still come in.
+    expect((await spawn('c2', { entry: 'e', count: 1, disposition: 'hostile', onMap: false }, from(GOBLIN))).creatures).toHaveLength(1);
+  });
+
   it('has squares of as many feet as the map says, and its lights reach as many squares', async () => {
     const { create } = stubWorld({ scenes: [makeScene()] });
     served();
@@ -480,6 +561,20 @@ describe('a map from the library', () => {
       walls: [{ c: [0, 0, 100, 0], door: 2 }, { c: [100, 0, 200, 0], door: 1, ds: 2 }],
       flags: { 'claude-dungeon-master': { map: file, start: { col: 3, row: 2 } } },
     });
+  });
+
+  it('has walls, doors and lights with the settings that they were drawn with, and a darkness', async () => {
+    const { create } = stubWorld({ scenes: [makeScene()] });
+    served();
+    const terrain = { c: [0, 0, 100, 0] as [number, number, number, number], move: 20 as const, sight: 10 as const, light: 10 as const, sound: 0 as const };
+    const far = { dir: 2 as const, threshold: { light: null, sight: 15, sound: null, attenuation: false } };
+    const light = { x: 50, y: 60, rotation: 90, walls: false, vision: true, config: { dim: 40, bright: 20, angle: 60, color: null, animation: { type: 'torch', speed: 3 }, darkness: { min: 0.3, max: 1 } } };
+    await activateScene({ map: { ...map, feet: 10, darkness: 0.7, walls: [terrain, { ...terrain, ...far }, { ...terrain, door: 'closed' }, { ...terrain, door: 'open' }, { ...terrain, ...far, door: 'locked' }], lights: [light, ...map.lights] } }, from(GOBLIN));
+    expect(create.scene.mock.calls[0]?.[0]).toMatchObject({ environment: { darknessLevel: 0.7, globalLight: { enabled: false } } });
+    const { walls, lights } = create.scene.mock.calls[0]?.[0] as { walls: object[]; lights: object[] };
+    expect(walls).toEqual([terrain, { ...terrain, ...far }, { ...terrain, door: 1, ds: 0 }, { ...terrain, door: 1, ds: 1 }, { ...terrain, ...far, door: 1, ds: 2 }]);
+    // Their ranges are in feet already.
+    expect(lights).toEqual([light, { x: 50, y: 60, config: { dim: 40, bright: 20, color: '#ffaa00', alpha: 0.5 } }]);
   });
 
   it('makes no scene when Foundry does not have the picture', async () => {

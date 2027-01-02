@@ -17,6 +17,24 @@ export interface Part {
   height: number;
 }
 
+/** What a person gives. */
+export interface HandMarks extends Marks {
+  /** Parts that are covered with another part of the map, after all else is painted out: in this order, each from the map as it is by then. */
+  copies?: (Part & { from: { x: number; y: number } })[] | undefined;
+  /** They take the place of all that the model found, and the map is checked anew. */
+  instead?: true | undefined;
+}
+
+export function copyParts(canvas: Canvas, copies: NonNullable<HandMarks['copies']>): void {
+  const ctx = canvas.getContext('2d');
+  const [across, down] = [(n: number) => Math.round((n * canvas.width) / 1_000), (n: number) => Math.round((n * canvas.height) / 1_000)];
+  for (const { x, y, width, height, from } of copies) {
+    const [left, top] = [across(from.x), down(from.y)];
+    const part = ctx.getImageData(left, top, Math.max(1, across(x + width) - across(x)), Math.max(1, down(y + height) - down(y)));
+    ctx.putImageData(part, across(x), down(y));
+  }
+}
+
 export const isEmpty = ({ circles, rects, lines }: Marks) => circles.length + rects.length + lines.length === 0;
 
 /** Marks that were given of parts of a picture, as marks of all of it. */
