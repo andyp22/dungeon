@@ -34,7 +34,7 @@ Do these as your Player user.
 The service made walls for these maps until 2027-01-01. That is taken out, so check that nothing else went with it.
 
 - [ ] `npm run adventure:maps -- <folder> --walls` should only print how the command is used, and `--walls` should not be in that text.
-- [ ] With `GM_PROVIDER=fake` set in the terminal, run `npm run adventure:maps -- <folder>`. It should take `data/adventure-corrections.json` as it is, also where it still says `walls`, say nothing of walls, and show at least as many maps as before. Pictures that still wait for a look fail on purpose.
+- [x] With `GM_PROVIDER=fake` set in the terminal, run `npm run adventure:maps -- <folder>`. It should take `data/adventure-corrections.json` as it is, also where it still says `walls`, say nothing of walls, and show at least as many maps as before. Pictures that still wait for a look fail on purpose.
 - [ ] `npm run maps:collect -- "<name of the adventure>"` should take your prepared maps as before.
 - [ ] Ask the DM for a map that you prepared. Your walls, doors and lights should be there, and the DM should still know in which room you are.
 - [ ] The DM should never say by itself that a wall hides something.
