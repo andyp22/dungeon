@@ -1,6 +1,6 @@
 # Phase 8, step 6b: a book's maps, prepared by the user in Foundry
 
-*Approved by the user on 2026-12-31. It takes the place of the plan of 2026-12-30, in which the service made the walls (see "What came before" at the end). Status: steps 1 to 6 are built, and the guide of step 9 is in the README. The user prepared the first map, number 360, on 2027-01-01, and `maps:collect` took it. What came of that is step 6c, which is built. The trial in play (step 7) is still to come, and step 8 waits for it.*
+*Approved by the user on 2026-12-31. It takes the place of the plan of 2026-12-30, in which the service made the walls (see "What came before" at the end). Status: steps 1 to 6 are built, and the guide of step 9 is in the README. The user prepared the first map, number 360, on 2027-01-01, and `maps:collect` took it. What came of that is step 6c, which is built. The trial in play (step 7) worked on 2027-01-01, so step 8 is next. What the DM could do by itself when a token stops somewhere is recorded under "For later".*
 
 Maps are named here by their number in the database, so that nothing is given away.
 
@@ -84,6 +84,21 @@ Decided by the user on 2027-01-01, after the first map was taken: they had marke
 **Numbers without a label** are said only for the numbers of this map: with 2A and 2B on it, 2C is said and 4D is not. Those that another prepared map has, or to which a region leads, are not said. The rest are said as possibly on another map.
 
 **The floor that was left out** was 952 pixels long, and the import took pictures from 1,000. It takes them from 900. `adventure:maps --page=<n>` has the model look at one page of the book only, so that a missing map does not cost a look at every other new picture. Its marks could not be painted over well by code, so the file with corrections can also say from where a part is to be copied (`copies`), and that the marks by hand take the place of the model's (`instead`), after which the map is checked anew. The 7 maps that were not made fit before can be put right in the same way.
+
+## For later: the DM reacts to where tokens stop
+
+*Asked about and recorded on 2027-01-01, after the trial in play. Not approved for building yet.*
+
+**Today:** outside a fight the module does not report moves (`watchActions` in `module/src/actions.ts`), and a move that is reported in a fight does not start a reply by itself outside of one. The DM sees where tokens stand when it calls `read_scene`. It always reads the active scene.
+
+**The options:**
+
+1. **Rooms.** When a party token stops in a room for the first time, the DM describes what can be seen from there, without a message of the player. The squares of the rooms are known already, so no regions are needed.
+2. **Doors.** A region in a doorway has the DM describe the view from the door, before the party goes in. Optional for the user, for doors where it matters.
+3. **Stairs.** When a party token stops on a region that leads to another prepared map (`2C Stairs to 2A`), the DM shows that map, puts the whole party at the other end and describes it. Walking across does nothing.
+4. **Teleports of the user's own.** Foundry's Teleport Token behaviour on a region makes the token anew on the other scene. The DM would notice a party token on another scene and follow. Option 3 is preferred: the behaviour moves only the token that stepped in, `maps:collect` does not take behaviours, so it has to be set up again in the campaign world, and its question to the player can show the names of the region and the scene.
+
+**Limits:** only party tokens that a player moves, not in a fight; a few seconds of quiet first, so that one walk gets one reply; a room that was described is not described again unless something changed; a setting turns it off, as every such description is a normal reply and costs tokens. What stands in a region stays with the service: the module reports squares, and the service compares.
 
 ## Not in this step
 
